@@ -45,16 +45,6 @@ object NodeLinkExporter {
         return if (s.contains(":") && !s.startsWith("[") && !s.endsWith("]")) "[$s]" else s
     }
 
-    private fun encodeBase64NoWrap(bytes: ByteArray): String {
-        return try {
-            val base64Class = Class.forName("java.util.Base64")
-            val encoder = base64Class.getMethod("getEncoder").invoke(null)
-            encoder.javaClass.getMethod("encodeToString", ByteArray::class.java).invoke(encoder, bytes) as String
-        } catch (_: Throwable) {
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
-        }
-    }
-
     private fun buildOptionalQuery(params: List<String>): String {
         val query = params.filter { it.isNotBlank() }.joinToString("&")
         return if (query.isNotEmpty()) "?$query" else ""

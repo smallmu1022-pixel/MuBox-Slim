@@ -496,19 +496,6 @@ internal suspend fun SingBoxService.urlTestGroup(
     return results
 }
 
-internal fun SingBoxService.closeRecentConnectionsBestEffort(reason: String) {
-    val ids = recentConnectionIds
-    if (ids.isEmpty()) return
-    var closed = 0
-    for (id in ids) {
-        if (id.isBlank()) continue
-        if (commandManager.closeConnection(id)) closed++
-    }
-    if (closed > 0) {
-        LogRepository.getInstance().addLog("INFO: closeConnection($reason) closed=$closed")
-    }
-}
-
 internal fun SingBoxService.resolveEgressNodeName(repo: ConfigRepository, tagOrSelector: String?): String? {
     if (tagOrSelector.isNullOrBlank()) return null
 

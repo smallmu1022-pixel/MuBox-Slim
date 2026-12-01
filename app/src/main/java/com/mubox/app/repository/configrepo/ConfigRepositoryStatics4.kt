@@ -730,12 +730,6 @@ internal fun ConfigRepository.Companion.normalizeLocalDns(value: String?): Strin
     }
 }
 
-internal fun ConfigRepository.Companion.isBareDnsDomain(value: String): Boolean {
-    if (value.contains("://") || value.contains("/")) return false
-    if (isIpAddressValue(value)) return false
-    return value.contains('.')
-}
-
 internal fun ConfigRepository.Companion.normalizeRemoteDns(value: String?): String {
     val trimmed = value?.trim().orEmpty()
     return trimmed.ifBlank { AppSettings.DEFAULT_REMOTE_DNS }

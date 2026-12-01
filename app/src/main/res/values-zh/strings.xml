@@ -74,10 +74,6 @@
     <string name="dashboard_update_subscription">更新订阅</string>
     <string name="dashboard_update_subscription_confirm">确定要更新所有订阅吗？</string>
     <string name="dashboard_latency_test">延迟测试</string>
-    <string name="dashboard_latency_test_confirm">确定要测试所有节点延迟吗？</string>
-    <string name="dashboard_start_test">开始测试</string>
-    <string name="dashboard_logs">运行日志</string>
-    <string name="dashboard_diagnostics">网络诊断</string>
     <string name="dashboard_select_profile">选择配置</string>
     <string name="dashboard_select_node">选择节点</string>
     <string name="dashboard_no_profile_selected">未选择配置</string>
@@ -190,15 +186,12 @@
 
     <!-- TUN Settings -->
     <string name="tun_settings_title">流量接管设置</string>
-    <string name="tun_settings_enable">启用 TUN</string>
-    <string name="tun_settings_enable_subtitle">开启后接管系统流量和经典 DNS；关闭后仅提供本地代理，系统 DNS 不受保护</string>
     <string name="tun_settings_capture_mode">流量接管模式</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>
     <string name="traffic_capture_mode_root">Root 透明代理</string>
     <string name="traffic_capture_mode_proxy_only">仅代理</string>
     <string name="root_mode_channel">Root 透明代理</string>
     <string name="root_mode_starting">正在启动 Root 透明代理</string>
-    <string name="root_mode_running">Root 透明代理运行中</string>
     <string name="root_mode_dns_title">系统 DNS</string>
     <string name="root_mode_dns_subtitle">Root 模式会统一接管系统 DNS；绕过应用的业务流量仍直连</string>
     <string name="root_mode_capability_failed">Root 能力不可用</string>
@@ -225,7 +218,6 @@
         <item quantity="other">已设置 %d 个</item>
     </plurals>
     <string name="tun_settings_follow_new_apps">新安装应用跟随当前规则</string>
-    <string name="tun_settings_follow_new_apps_subtitle">仅允许模式自动加入仅允许列表；排除模式自动加入排除列表</string>
     <string name="tun_settings_follow_allowlist_subtitle">新安装应用自动加入仅允许列表并由当前模式接管</string>
     <string name="tun_settings_follow_blocklist_subtitle">新安装应用自动加入排除列表并绕过当前模式</string>
     <string name="tun_settings_effective_scope">实际应用范围</string>
@@ -271,7 +263,6 @@
     <string name="profiles_qrcode_subscription">扫码订阅</string>
     <string name="profiles_file_import">文件导入</string>
     <string name="profiles_clipboard_import">剪贴板导入</string>
-    <string name="rulesets_select_target">选择目标</string>
     <string name="rulesets_tap_to_select">点击选择…</string>
     <string name="rulesets_rule_set_tag">规则集标签</string>
     <string name="profiles_file_empty">文件内容为空</string>
@@ -385,19 +376,13 @@
     <string name="node_detail_server_settings">服务器设置</string>
     <string name="node_detail_server_address">服务器地址</string>
     <string name="node_detail_server_port">服务器端口</string>
-    <string name="node_detail_encryption">加密方式</string>
     <string name="node_detail_password">密码</string>
-    <string name="node_detail_plugin_options">插件参数</string>
     <string name="node_detail_packet_encoding">包编码</string>
     <string name="node_detail_obfs_type">混淆类型</string>
     <string name="node_detail_obfs_password">混淆密码</string>
-    <string name="node_detail_congestion_control">拥塞控制</string>
-    <string name="node_detail_username">用户名</string>
-    <string name="node_detail_private_key">私钥</string>
     <string name="node_detail_idle_session_check">空闲会话检查间隔</string>
     <string name="node_detail_idle_session_timeout">空闲会话超时</string>
     <string name="node_detail_min_idle_sessions">最小空闲会话数</string>
-    <string name="node_detail_auth_string">认证字符串</string>
     <string name="node_detail_transport_settings">传输配置</string>
     <string name="node_detail_transport_protocol">传输协议</string>
     <string name="node_detail_transport_path">路径</string>
@@ -407,34 +392,16 @@
     <string name="node_detail_mux_subtitle">优化并发连接性能</string>
     <string name="node_detail_mux_max_connections">最大并发连接数</string>
     <string name="node_detail_common_settings">通用设置</string>
-    <string name="node_detail_plugin">插件 (可选)</string>
-    <string name="node_detail_udp_over_tcp">UDP over TCP</string>
     <string name="node_detail_uuid">UUID</string>
     <string name="node_detail_flow">Flow</string>
     <string name="node_detail_ports_jumping">端口跳跃</string>
     <string name="node_detail_upload_speed">上传速度 (Mbps)</string>
     <string name="node_detail_download_speed">下载速度 (Mbps)</string>
-    <string name="node_detail_udp_relay_mode">UDP 中继模式</string>
-    <string name="node_detail_heartbeat">心跳</string>
-    <string name="node_detail_zero_rtt">Zero RTT</string>
     <string name="node_detail_disable_sni">禁用 SNI</string>
     <string name="node_detail_host">Host</string>
-    <string name="node_detail_insecure_concurrency">不安全并发</string>
-    <string name="node_detail_extra_headers">额外请求头</string>
-    <string name="node_detail_extra_headers_hint">每行一个请求头，格式：Key: Value</string>
-    <string name="node_detail_peer_public_key">对端公钥</string>
-    <string name="node_detail_pre_shared_key">预共享密钥</string>
-    <string name="node_detail_local_address">本地地址 (CIDR)</string>
-    <string name="node_detail_allowed_ips">AllowedIPs</string>
-    <string name="node_detail_persistent_keepalive">Keepalive (秒)</string>
-    <string name="node_detail_mtu">MTU</string>
-    <string name="node_detail_reserved">Reserved (WARP)</string>
-    <string name="node_detail_passphrase">密码短语</string>
-    <string name="node_detail_host_key">主机密钥</string>
     <string name="node_detail_socks_version">SOCKS 版本</string>
     <string name="node_detail_username_optional">用户名 (可选)</string>
     <string name="node_detail_password_optional">密码 (可选)</string>
-    <string name="node_detail_hop_interval">跳跃间隔 (秒)</string>
     <string name="node_detail_ws_host">WebSocket Host</string>
     <string name="node_detail_ws_path">WebSocket 路径</string>
     <string name="node_detail_max_early_data">Max Early Data</string>
@@ -460,7 +427,6 @@
     <string name="node_detail_reality_short_id">Reality ShortId</string>
     <string name="node_detail_enable_ech">启用 ECH</string>
     <string name="node_detail_ech_config">ECH 配置 (Base64)</string>
-    <string name="node_detail_ech_key">ECH 密钥 (Base64)</string>
     <string name="node_detail_mux_protocol">多路复用协议</string>
     <string name="node_detail_min_streams">最小流数</string>
     <string name="node_detail_max_streams">最大流数</string>
@@ -479,7 +445,6 @@
     <string name="node_detail_tcp_fast_open">TCP Fast Open</string>
     <string name="node_detail_select_detour_node">选择前置代理节点</string>
     <string name="node_picker_no_detour">不使用前置代理</string>
-    <string name="node_detail_unknown_profile">未知配置 (%s)</string>
 
     <!-- Rule Sets -->
     <string name="rulesets_title">规则集管理</string>
@@ -647,8 +612,6 @@
     <string name="app_list_loading">正在加载应用列表…</string>
     <string name="app_list_loaded">已加载 %1$d / %2$d 个应用</string>
     <string name="app_list_search_hint">搜索应用或包名</string>
-    <string name="app_list_show_system">显示系统应用</string>
-    <string name="app_list_show_no_launcher">显示无启动入口应用</string>
     <string name="app_list_quick_select">常见</string>
 
     <!-- QR Scanner -->
@@ -679,7 +642,7 @@
     <string name="connection_settings_show_notification_speed">通知栏显示速度</string>
     <string name="connection_settings_show_notification_speed_subtitle">在通知栏实时显示上传和下载速度</string>
     <!-- About Dialog -->
-    <string name="about_version">应用版本: %1$s (%2$d)</string>
+    <string name="about_version">应用版本: %1$s</string>
     <string name="about_kernel_version">内核版本: %s</string>
     <string name="about_kernel_loading">加载中…</string>
     <string name="about_kernel_builtin">sing-box (内置)</string>
@@ -736,9 +699,6 @@
     <string name="latency_test_tcp">TCP 延迟</string>
     <string name="latency_test_rtt">真实延迟 (RTT)</string>
     <string name="latency_test_handshake">HTTP 握手延迟</string>
-    <string name="latency_test_url_test">URL Test</string>
-    <string name="latency_test_url_direct">URL 直测</string>
-    <string name="latency_test_tcping">TCPing</string>
     <string name="latency_method_tcp_ping">TCP Ping</string>
     <string name="latency_method_url_test">URL Test</string>
     <string name="latency_method_unknown">测速口径未知</string>
@@ -799,7 +759,6 @@
 
     <!-- Node Switch Messages -->
     <string name="node_switch_success">已切换到 %s</string>
-    <string name="node_switch_failed">切换到 %s 失败</string>
     <string name="node_metered_hot_reload_unsupported">高价保护节点不支持热重载</string>
     <string name="node_start_failed">启动失败: %s</string>
     <string name="nodes_no_valid_found">未找到有效节点</string>

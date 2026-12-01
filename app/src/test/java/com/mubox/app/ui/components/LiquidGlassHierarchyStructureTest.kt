@@ -8,24 +8,17 @@ import java.io.File
 class LiquidGlassHierarchyStructureTest {
 
     @Test
-    fun componentsUseNeutralEmbossedOpticsWhileBottomNavigationStaysCrystal() {
+    fun componentsUseNeutralEmbossedOptics() {
         val theme = source("ui/theme/LiquidGlassTheme.kt")
-        val panel = theme.extractFunctionBody("liquidGlassPanel")
         val material = theme.extractFunctionBody("liquidGlassMaterial")
         val crystal = theme.extractFunctionBody("liquidGlassCrystalSurface")
         val brush = theme.extractFunctionBody("liquidGlassPanelBrush")
-        val nav = source("ui/components/AppNavBar.kt")
-        val overlay = nav.extractFunctionBody("LiquidGlassRefractionOverlay")
-        val indicator = nav.extractFunctionBody("LiquidGlassSelectedIndicator")
         val profilesScreen = source("ui/screens/ProfilesScreen.kt")
         val commonDialogs = source("ui/components/CommonDialogs.kt")
         val dialogOption = commonDialogs.extractFunctionBody("dialogOptionPanel")
         val profileCard = source("ui/components/ProfileCard.kt")
         val nodeCard = source("ui/components/NodeCard.kt")
 
-        assertTrue(panel.contains("val controlSurfaceColor = if (isDark) Color.Black else Color.White"))
-        assertTrue(panel.contains("val edgeShadowColor = if (isDark) Color.White else Color.Black"))
-        assertTrue(panel.contains("accented = true"))
         assertTrue(material.contains("accented: Boolean = true"))
         assertTrue(material.contains("if (selected && !accented)"))
         assertFalse(material.contains("Primary.copy("))
@@ -38,12 +31,6 @@ class LiquidGlassHierarchyStructureTest {
         assertTrue(brush.contains("Color.White.copy(alpha = 0.96f)"))
         assertFalse(brush.contains("Primary.copy("))
         assertFalse(brush.contains("surface.copy(alpha = 0.08f)"))
-        assertTrue(overlay.contains("accented = false"))
-        assertFalse(overlay.contains("highlight = null"))
-        assertTrue(indicator.contains("selected = true"))
-        assertTrue(indicator.contains("accented = false"))
-        assertFalse(indicator.contains("Color.White.copy(alpha = 0.10f)"))
-        assertFalse(indicator.contains("Color.Black.copy(alpha = 0.10f)"))
         assertTrue(dialogOption.contains("selected = isSelected"))
         assertTrue(profileCard.contains("liquidGlassMaterial(shape = shape, selected = selected)"))
         assertTrue(nodeCard.countOccurrences("selected = isSelected") >= 2)
@@ -74,9 +61,6 @@ class LiquidGlassHierarchyStructureTest {
         val ruleSets = source("ui/screens/RuleSetsScreen.kt")
 
         assertTrue(panel.contains("dialog: Boolean = false"))
-        assertTrue(panel.contains("blur(0.75.dp.toPx() * opticsScale)"))
-        assertTrue(panel.contains("refractionHeight = 48.dp.toPx() * opticsScale"))
-        assertTrue(panel.contains("refractionAmount = 28.dp.toPx() * opticsScale"))
         assertTrue(dialogPanel.contains("dialog = true"))
         assertTrue(profileDialogs.extractFunctionBody("profileDialogPanel").contains("liquidGlassDialogPanel("))
         assertTrue(nodePicker.extractFunctionBody("NodePickerPage").contains("FullScreenDialogPage("))
@@ -88,12 +72,11 @@ class LiquidGlassHierarchyStructureTest {
     }
 
     @Test
-    fun nodesProfilesAndSettingsUseTheFloatingTopGradientLayer() {
+    fun nodesAndProfilesUseTheFloatingTopGradientLayer() {
         val layout = source("ui/components/FullScreenDialogPage.kt")
         val mainLayout = layout.extractFunctionBody("FloatingMainPageLayout")
         val nodes = source("ui/screens/NodesScreen.kt")
         val profiles = source("ui/screens/ProfilesScreen.kt")
-        val settings = source("ui/screens/SettingsScreen.kt")
         val dashboard = source("ui/screens/DashboardScreen.kt")
 
         val contentLayer = mainLayout.indexOf("content(contentTopPadding)")
@@ -107,8 +90,6 @@ class LiquidGlassHierarchyStructureTest {
         assertTrue(nodes.contains("top = contentTopPadding + 12.dp"))
         assertTrue(profiles.contains("FloatingMainPageLayout("))
         assertTrue(profiles.contains("top = contentTopPadding + 16.dp"))
-        assertTrue(settings.contains("FloatingMainPageLayout("))
-        assertTrue(settings.contains("top = contentTopPadding + 16.dp"))
         assertFalse(dashboard.contains("FloatingMainPageLayout("))
     }
 

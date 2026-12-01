@@ -157,28 +157,6 @@ object AppUpdateChecker {
         }
     }
 
-    /**
-     * 检查并在有新版时发一条通知（旧入口，保留兼容）。
-     */
-    suspend fun checkAndNotify(
-        context: Context,
-        forceNotify: Boolean = false
-    ): UpdateCheckResult {
-        val result = check(context)
-        if (result is UpdateCheckResult.UpdateAvailable) {
-            val notifyKey = result.latestVersion + ":" + (result.latestVersionCode?.toString() ?: "")
-            val lastNotifiedVersion = getLastNotifiedVersion(context)
-            if (forceNotify || lastNotifiedVersion != notifyKey) {
-                if (showUpdateNotification(context, result.latestVersion, result.releaseNotes, result.releaseUrl)) {
-                    setLastNotifiedVersion(context, notifyKey)
-                }
-            } else {
-                Log.d(TAG, "Already notified for version ${result.latestVersion}, skipping")
-            }
-        }
-        return result
-    }
-
     private fun getCurrentVersion(context: Context): String {
         return try {
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -495,10 +473,6 @@ object AppUpdateChecker {
         prefs.edit { putString(KEY_LAST_NOTIFIED_VERSION, version) }
     }
 
-    fun clearLastNotifiedVersion(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { remove(KEY_LAST_NOTIFIED_VERSION) }
-    }
 }
 
 sealed class UpdateCheckResult {

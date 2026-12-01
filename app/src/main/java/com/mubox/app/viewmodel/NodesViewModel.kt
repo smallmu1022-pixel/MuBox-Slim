@@ -297,14 +297,6 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(getApplication<Application>().getString(R.string.nodes_filter_applied))
     }
 
-    fun clearNodeFilter() {
-        val emptyFilter = NodeFilter()
-        viewModelScope.launch {
-            settingsRepository.setNodeFilter(emptyFilter)
-        }
-        emitToast(getApplication<Application>().getString(R.string.nodes_filter_cleared))
-    }
-
     fun clearLatency() {
         viewModelScope.launch {
 

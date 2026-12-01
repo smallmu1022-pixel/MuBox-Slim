@@ -105,25 +105,3 @@ fun liquidGlassDividerColor(defaultColor: Color): Color {
         defaultColor
     }
 }
-
-@Composable
-fun Modifier.liquidGlassTabRowPanel(
-    shape: Shape = RoundedCornerShape(20.dp),
-    shadowElevation: Dp = 8.dp
-): Modifier {
-    return if (isLiquidGlassTheme()) {
-        padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-            .liquidGlassPanel(shape = shape, shadowElevation = shadowElevation)
-    } else {
-        this
-    }
-}
-
-@Composable
-fun liquidGlassTabIndicatorColor(defaultColor: Color): Color {
-    return if (isLiquidGlassTheme()) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.86f)
-    } else {
-        defaultColor
-    }
-}

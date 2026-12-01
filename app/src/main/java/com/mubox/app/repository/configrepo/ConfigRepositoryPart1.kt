@@ -264,10 +264,6 @@ internal fun ConfigRepository.isNodeMeteredProtected(nodeId: String): Boolean {
 
 internal fun ConfigRepository.getLastConfigGenerationError(): String? = lastConfigGenerationError
 
-internal fun ConfigRepository.getRuntimeNodeMappings(): Map<String, RuntimeNodeRef> {
-    return NodeProtectionStore.runtimeMappings()
-}
-
 internal fun ConfigRepository.isMeteredNodeUseAuthorized(nodeId: String): Boolean {
     val node = getNodeById(nodeId) ?: return false
     return NodeProtectionStore.isUseAuthorized(

@@ -382,7 +382,6 @@ class SingBoxCore private constructor(context: Context) {
             false
         }
     }
-    fun isLibboxAvailable(): Boolean = libboxAvailable
     private suspend fun testOutboundLatencyWithOfflineTemporaryService(
         outbound: Outbound,
         settings: com.mubox.app.model.AppSettings? = null,
@@ -750,18 +749,5 @@ class SingBoxCore private constructor(context: Context) {
         }
     }
 
-    fun formatConfig(config: SingBoxConfig): String = gson.toJson(config)
-    fun hasActiveConnections(): Boolean {
-        if (!libboxAvailable) return false
-
-        return try {
-            BoxWrapperManager.isAvailable() && VpnStateStore.getActive()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to check active connections", e)
-            false
-        }
-    }
-    @Suppress("FunctionOnlyReturningConstant")
-    fun getActiveConnections(): List<ActiveConnection> = emptyList()
     fun cleanup() {}
 }

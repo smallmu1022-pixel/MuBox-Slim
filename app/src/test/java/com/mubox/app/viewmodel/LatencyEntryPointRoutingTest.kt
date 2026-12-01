@@ -16,7 +16,7 @@ class LatencyEntryPointRoutingTest {
             .substringBefore("internal fun DashboardViewModel.stopPingTestRuntime()")
         val batchTest = dashboardRuntime
             .substringAfter("internal fun DashboardViewModel.testAllNodesLatencyRuntime(")
-            .substringBefore("internal fun DashboardViewModel.getActiveProfileNameRuntime()")
+            .substringBefore("internal fun DashboardViewModel.getActiveNodeNameRuntime()")
 
         assertTrue(singleTest.contains("configRepository.testNodeLatency(targetNodeId)"))
         assertTrue(batchTest.contains("methodOverride = methodOverride"))

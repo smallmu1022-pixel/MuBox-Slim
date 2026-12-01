@@ -26,7 +26,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
@@ -47,7 +45,6 @@ import androidx.navigation.compose.rememberNavController
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.viewmodel.DashboardViewModel
 import com.mubox.app.model.ConnectionState
-import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.utils.LocaleHelper
 import com.mubox.app.utils.DeepLinkHandler
 import com.mubox.app.ipc.SingBoxRemote
@@ -57,10 +54,7 @@ import com.mubox.app.ui.components.AppDrawer
 import com.mubox.app.ui.navigation.AppNavigation
 import com.mubox.app.ui.theme.SingBoxTheme
 import com.mubox.app.ui.theme.appBackgroundBrush
-import com.mubox.app.ui.theme.LocalLiquidGlassBackdrop
 import com.mubox.app.ui.theme.liquidGlassBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import android.content.ComponentName
 import android.service.quicksettings.TileService
 import kotlinx.coroutines.delay
@@ -295,13 +289,9 @@ fun SingBoxApp() {
     }
 
     val appTheme = settings.appTheme
-    val appThemeStyle = AppThemeStyle.DEFAULT
 
     SingBoxTheme(appTheme = appTheme) {
         val navController = rememberNavController()
-        val useLiquidGlassNav = appThemeStyle == AppThemeStyle.LIQUID_GLASS
-        val liquidGlassContentBackdrop = rememberLayerBackdrop()
-        val liquidGlassComponentBackdrop = rememberLayerBackdrop()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
 
@@ -345,60 +335,27 @@ fun SingBoxApp() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (useLiquidGlassNav) {
-                                Modifier.layerBackdrop(liquidGlassComponentBackdrop)
-                            } else {
-                                Modifier
-                            }
-                        )
                         .liquidGlassBackdrop()
                 )
 
-                CompositionLocalProvider(
-                    LocalLiquidGlassBackdrop provides if (useLiquidGlassNav) {
-                        liquidGlassComponentBackdrop
-                    } else {
-                        null
-                    }
-                ) {
-                    Scaffold(
-                        containerColor = rootContainerColor,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0)
-                    ) { innerPadding ->
-                        val contentModifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
+                Scaffold(
+                    containerColor = rootContainerColor,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0)
+                ) { innerPadding ->
+                    val contentModifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
 
-                        if (useLiquidGlassNav) {
-                            Box(
-                                modifier = contentModifier
-                                    .layerBackdrop(liquidGlassContentBackdrop)
-                                    .background(rootContainerColor)
-                            ) {
-                                AppNavigation(
-                                    navController = navController,
-                                    dashboardViewModel = dashboardViewModel,
-                                    dashboardBottomContentPadding = 0.dp,
-                                    topLevelBottomContentPadding = 0.dp,
-                                    onMenuClick = { scope.launch { drawerState.open() } }
-                                )
-                            }
-                        } else {
-                            Surface(
-                                modifier = contentModifier,
-                                color = rootContainerColor
-                            ) {
-                                AppNavigation(
-                                    navController = navController,
-                                    dashboardViewModel = dashboardViewModel,
-                                    dashboardBottomContentPadding = 0.dp,
-                                    topLevelBottomContentPadding = 0.dp,
-                                    onMenuClick = { scope.launch { drawerState.open() } }
-                                )
-                            }
-                        }
-                }
+                    Surface(
+                        modifier = contentModifier,
+                        color = rootContainerColor
+                    ) {
+                        AppNavigation(
+                            navController = navController,
+                            dashboardViewModel = dashboardViewModel,
+                            onMenuClick = { scope.launch { drawerState.open() } }
+                        )
+                    }
             }
         }
         }

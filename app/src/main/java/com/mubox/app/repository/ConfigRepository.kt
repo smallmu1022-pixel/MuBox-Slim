@@ -145,8 +145,6 @@ class ConfigRepository(context: Context) {
         val requestId: String = "",
         val configDigest: String = "",
         val appRoutingDigest: String = "",
-        val rootRoutingSidecarPath: String = "",
-        val rootRoutingManifestPath: String = "",
         val rootRoutingSidecarJson: String = "",
         val rootRoutingSidecarDigest: String = "",
         val rootRoutingStaticPlanDigest: String = "",

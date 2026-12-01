@@ -40,11 +40,6 @@ class RuleSetViewModel(application: Application) : AndroidViewModel(application)
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    /**`r`n     * Parse SagerNet rule-set index and convert to HubRuleSet list.`r`n     */
-    fun isDownloaded(tag: String): Boolean {
-        return settings.value.ruleSets.any { it.tag == tag }
-    }
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 

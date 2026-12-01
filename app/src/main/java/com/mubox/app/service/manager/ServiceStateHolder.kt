@@ -215,10 +215,6 @@ object ServiceStateHolder {
         }
     }
 
-    fun clearLastError() {
-        _lastErrorFlow.value = null
-    }
-
     private val connectionOwnerCalls = AtomicLong(0)
     private val connectionOwnerInvalidArgs = AtomicLong(0)
     private val connectionOwnerUidResolved = AtomicLong(0)
@@ -286,11 +282,6 @@ object ServiceStateHolder {
         connectionOwnerPermissionDeniedLogged = false
     }
 
-    fun onServiceDestroyed() {
-        instance = null
-        isRunning = false
-        isStarting = false
-    }
 }
 
 data class ConnectionOwnerStatsSnapshot(

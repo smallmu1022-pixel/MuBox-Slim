@@ -363,24 +363,6 @@ class RuleSetRepository(context: Context) {
         }
     }
 
-    fun isRuleSetLocal(tag: String): Boolean {
-        return getRuleSetFile(tag).exists()
-    }
-
-    suspend fun hasLocalCache(): Boolean = withContext(Dispatchers.IO) {
-        val settings = settingsRepository.settings.first()
-
-        settings.ruleSets.filter { it.enabled }.all { ruleSet ->
-            when (ruleSet.type) {
-                RuleSetType.LOCAL -> File(ruleSet.path).isFile
-                RuleSetType.REMOTE -> {
-                    val file = getRuleSetFile(ruleSet.tag)
-                    isRemoteRuleSetCacheReady(ruleSet, file)
-                }
-            }
-        }
-    }
-
     @Suppress("CognitiveComplexMethod")
     suspend fun ensureRuleSetsReady(
         forceUpdate: Boolean = false,

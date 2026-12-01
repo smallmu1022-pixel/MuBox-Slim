@@ -3,7 +3,6 @@ package com.mubox.app.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Deep-blue palette used by dark theme and semantic components.
-val OLEDBlack = Color(0xFF071522)
 val Neutral950 = Color(0xFF091726)
 val Neutral900 = Color(0xFF102234)
 val Neutral800 = Color(0xFF1A3046)
@@ -11,7 +10,6 @@ val Neutral700 = Color(0xFF29445D)
 val Neutral600 = Color(0xFF47627B)
 val Neutral500 = Color(0xFF8297AC)
 val Neutral400 = Color(0xFFA9BACB)
-val Neutral200 = Color(0xFFDCE8F3)
 val PureWhite = Color(0xFFFFFFFF)
 
 // Blue-to-white light palette.
@@ -30,9 +28,4 @@ val Red500 = Color(0xFFEF4444)
 val AppBackground = Neutral950
 val SurfaceCard = Neutral900
 val SurfaceCardAlt = Color(0xFF142A40)
-val Divider = Neutral800
-val TextPrimary = PureWhite
-val TextSecondary = Neutral400
-val TextTertiary = Neutral600
-val AccentWhite = BrandBlueLight
 val Destructive = Red500

@@ -28,7 +28,6 @@ import com.mubox.app.ui.screens.DashboardScreen
 import com.mubox.app.ui.screens.NodeProtocolSelectScreen
 import com.mubox.app.ui.screens.NodesScreen
 import com.mubox.app.ui.screens.ProfilesScreen
-import com.mubox.app.ui.screens.SettingsScreen
 // New Screens
 import com.mubox.app.ui.screens.ProfileEditorScreen
 import com.mubox.app.ui.screens.NodeDetailScreen
@@ -53,7 +52,6 @@ sealed class Screen(val route: String) {
     object Dashboard : Screen("dashboard")
     object Nodes : Screen("nodes")
     object Profiles : Screen("profiles")
-    object Settings : Screen("settings")
 
     // Details & Wizards
     object ProfileEditor : Screen("profile_editor/{profileId}") {
@@ -94,7 +92,6 @@ private fun tabIndex(route: String?): Int {
         Screen.Dashboard.route -> 0
         Screen.Nodes.route -> 1
         Screen.Profiles.route -> 2
-        Screen.Settings.route -> 3
         else -> 0
     }
 }
@@ -114,21 +111,6 @@ fun getTabForRoute(route: String?): String {
         route == Screen.Profiles.route -> Screen.Profiles.route
         route.startsWith("profile_editor") -> Screen.Profiles.route
         route.startsWith("custom_profile_node_") -> Screen.Profiles.route
-
-        route == Screen.Settings.route -> Screen.Settings.route
-        route == Screen.RoutingSettings.route -> Screen.Settings.route
-        route == Screen.DnsSettings.route -> Screen.Settings.route
-        route == Screen.TunSettings.route -> Screen.Settings.route
-        route == Screen.ConnectionSettings.route -> Screen.Settings.route
-        route == Screen.RuleSets.route -> Screen.Settings.route
-        route == Screen.CustomRules.route -> Screen.Settings.route
-        route == Screen.DomainRules.route -> Screen.Settings.route
-        route == Screen.AppRouting.route -> Screen.Settings.route
-        route == Screen.RuleSetHub.route -> Screen.Settings.route
-        route == Screen.Diagnostics.route -> Screen.Settings.route
-        route == Screen.Logs.route -> Screen.Settings.route
-        route == Screen.TrafficStats.route -> Screen.Settings.route
-        route == Screen.ConnectionInfo.route -> Screen.Settings.route
 
         else -> Screen.Dashboard.route
     }
@@ -274,19 +256,6 @@ fun AppNavigation(
             popExitTransition = tabExitTransition
         ) {
             ProfilesScreen(
-                navController = navController,
-                bottomContentPadding = topLevelBottomContentPadding,
-                onMenuClick = onMenuClick
-            )
-        }
-        composable(
-            route = Screen.Settings.route,
-            enterTransition = tabEnterTransition,
-            exitTransition = tabExitTransition,
-            popEnterTransition = tabPopEnterTransition,
-            popExitTransition = tabExitTransition
-        ) {
-            SettingsScreen(
                 navController = navController,
                 bottomContentPadding = topLevelBottomContentPadding,
                 onMenuClick = onMenuClick

@@ -766,7 +766,6 @@ internal fun SingBoxService.onDestroyRuntime() {
     autoFailoverJob = null
     sameNodeRecoveryInFlight.set(false)
     autoFailoverSupervisorJob.cancel()
-    // cleanupSupervisorJob.cancel() // Allow cleanup to finish naturally
 
     if (SingBoxService.instance == this) {
         SingBoxService.instance = null
