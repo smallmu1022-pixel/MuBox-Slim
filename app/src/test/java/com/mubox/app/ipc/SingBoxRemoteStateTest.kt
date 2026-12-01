@@ -286,7 +286,7 @@ class SingBoxRemoteStateTest {
         val recoveryStart = source.indexOf("fun instantRecovery(")
         val recoveryBody = source.substring(
             recoveryStart,
-            source.indexOf("@Deprecated", recoveryStart)
+            source.indexOf("fun isBound()", recoveryStart)
         )
 
         assertTrue(syncBody.contains("ISingBoxService?): Boolean"))
