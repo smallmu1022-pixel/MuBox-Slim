@@ -281,6 +281,7 @@ class VpnTunAddressPlanTest {
     @org.junit.Test
     fun vpnDnsResolverRejectsTunLocalAddressFromLibbox() {
         val settings = AppSettings(
+            ipVersionMode = IpVersionMode.DUAL_STACK,
             localDns = "https://dns.alidns.com/dns-query",
             remoteDns = "https://1.1.1.1/dns-query"
         )

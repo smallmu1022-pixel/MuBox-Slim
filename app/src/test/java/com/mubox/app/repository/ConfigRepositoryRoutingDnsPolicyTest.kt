@@ -335,7 +335,7 @@ class ConfigRepositoryRoutingDnsPolicyTest {
             listOf("redirect-in-v4", "tproxy-in-v4", "redirect-in-v6", "tproxy-in-v6"),
             ConfigRepository.normalizeRuleSetInboundTags(
                 listOf("tun-in"),
-                AppSettings(trafficCaptureMode = com.mubox.app.model.TrafficCaptureMode.ROOT_TRANSPARENT)
+                AppSettings(ipVersionMode = com.mubox.app.model.IpVersionMode.DUAL_STACK, trafficCaptureMode = com.mubox.app.model.TrafficCaptureMode.ROOT_TRANSPARENT)
             )
         )
     }
