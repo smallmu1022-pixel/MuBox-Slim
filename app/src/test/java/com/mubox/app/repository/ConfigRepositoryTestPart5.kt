@@ -370,17 +370,18 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
     }
 
     @Test
-    override fun testResolveSubscriptionAttemptTimeoutBudgetUsesFullRemainingBudget() {
+    override fun testResolveSubscriptionAttemptTimeoutBudgetCapsPerAttemptTimeout() {
         val budget = ConfigRepository.resolveSubscriptionAttemptTimeoutBudget(
             totalBudgetSeconds = 30,
             elapsedMs = 0
         )
 
         assertNotNull(budget)
-        assertEquals(30L, budget?.connectTimeoutSeconds)
-        assertEquals(30L, budget?.readTimeoutSeconds)
-        assertEquals(30L, budget?.writeTimeoutSeconds)
-        assertEquals(30L, budget?.callTimeoutSeconds)
+        // 单次尝试封顶 10 秒：总预算 30 秒也不再全部分给一次尝试。
+        assertEquals(10L, budget?.connectTimeoutSeconds)
+        assertEquals(10L, budget?.readTimeoutSeconds)
+        assertEquals(10L, budget?.writeTimeoutSeconds)
+        assertEquals(10L, budget?.callTimeoutSeconds)
     }
 
     @Test

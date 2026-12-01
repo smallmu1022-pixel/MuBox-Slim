@@ -78,7 +78,7 @@ abstract class ConfigRepositoryTestBase {
 
     abstract fun testResolveSubscriptionUpdateBudgetSecondsFallsBackToDefaultWhenNonPositive()
 
-    abstract fun testResolveSubscriptionAttemptTimeoutBudgetUsesFullRemainingBudget()
+    abstract fun testResolveSubscriptionAttemptTimeoutBudgetCapsPerAttemptTimeout()
 
     abstract fun testResolveSubscriptionAttemptTimeoutBudgetRoundsUpRemainingBudget()
 
