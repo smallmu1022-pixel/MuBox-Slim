@@ -952,8 +952,6 @@ internal suspend fun ConfigRepository.generateConfigFile(
             requestId = requestId,
             configDigest = configDigest,
             appRoutingDigest = ConfigRepository.appRoutingDigest(sanitizedSettings),
-            rootRoutingSidecarPath = sidecarFile?.absolutePath.orEmpty(),
-            rootRoutingManifestPath = manifestFile?.absolutePath.orEmpty(),
             rootRoutingSidecarJson = sidecarJson,
             rootRoutingSidecarDigest = sidecarDigest,
             rootRoutingStaticPlanDigest = boundRootPlan?.staticPlanSha256.orEmpty(),

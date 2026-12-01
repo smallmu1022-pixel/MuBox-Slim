@@ -202,10 +202,6 @@ enum class LatencyTestMethod(@StringRes val displayNameRes: Int) {
     companion object {
         val selectable: List<LatencyTestMethod> = listOf(AUTO, URL_TEST, TCP_PING)
 
-        fun fromDisplayName(name: String): LatencyTestMethod {
-            // Deprecated: use enum name for storage
-            return entries.find { it.name == name }?.normalized() ?: AUTO
-        }
     }
 }
 
@@ -216,9 +212,6 @@ enum class IpVersionMode(@StringRes val displayNameRes: Int) {
     @SerializedName("IPV6_ONLY") IPV6_ONLY(R.string.ip_version_mode_ipv6_only);
 
     companion object {
-        fun fromDisplayName(name: String): IpVersionMode {
-            return entries.find { it.name == name } ?: DUAL_STACK
-        }
     }
 }
 
@@ -227,9 +220,6 @@ enum class VpnRouteMode(@StringRes val displayNameRes: Int) {
     @SerializedName("CUSTOM") CUSTOM(R.string.vpn_route_mode_custom);
 
     companion object {
-        fun fromDisplayName(name: String): VpnRouteMode {
-            return entries.find { it.name == name } ?: GLOBAL
-        }
     }
 }
 
@@ -239,9 +229,6 @@ enum class VpnAppMode(@StringRes val displayNameRes: Int) {
     @SerializedName("BLOCKLIST") BLOCKLIST(R.string.vpn_app_mode_blocklist);
 
     companion object {
-        fun fromDisplayName(name: String): VpnAppMode {
-            return entries.find { it.name == name } ?: ALL
-        }
     }
 }
 
@@ -253,9 +240,6 @@ enum class DnsStrategy(@StringRes val displayNameRes: Int) {
     @SerializedName("ONLY_IPV6") ONLY_IPV6(R.string.dns_strategy_only_ipv6);
 
     companion object {
-        fun fromDisplayName(name: String): DnsStrategy {
-            return entries.find { it.name == name } ?: AUTO
-        }
     }
 }
 
@@ -265,9 +249,6 @@ enum class RoutingMode(@StringRes val displayNameRes: Int) {
     @SerializedName("GLOBAL_DIRECT") GLOBAL_DIRECT(R.string.routing_mode_global_direct);
 
     companion object {
-        fun fromDisplayName(name: String): RoutingMode {
-            return entries.find { it.name == name } ?: RULE
-        }
     }
 }
 
@@ -277,9 +258,6 @@ enum class DefaultRule(@StringRes val displayNameRes: Int) {
     @SerializedName("BLOCK") BLOCK(R.string.default_rule_block);
 
     companion object {
-        fun fromDisplayName(name: String): DefaultRule {
-            return entries.find { it.name == name } ?: PROXY
-        }
     }
 }
 
@@ -289,9 +267,6 @@ enum class AppThemeMode(@StringRes val displayNameRes: Int) {
     @SerializedName("DARK") DARK(R.string.theme_dark);
 
     companion object {
-        fun fromDisplayName(name: String): AppThemeMode {
-            return entries.find { it.name == name } ?: SYSTEM
-        }
     }
 }
 
@@ -300,9 +275,6 @@ enum class AppThemeStyle {
     @SerializedName("LIQUID_GLASS") LIQUID_GLASS;
 
     companion object {
-        fun fromDisplayName(name: String): AppThemeStyle {
-            return entries.find { it.name == name } ?: DEFAULT
-        }
     }
 }
 
@@ -316,9 +288,6 @@ enum class AppLanguage(@StringRes val displayNameRes: Int, val localeCode: Strin
             return entries.find { it.localeCode == code } ?: SYSTEM
         }
 
-        fun fromDisplayName(name: String): AppLanguage {
-            return entries.find { it.name == name } ?: SYSTEM
-        }
     }
 }
 
@@ -331,9 +300,6 @@ enum class GhProxyMirror(val url: String, @StringRes val displayNameRes: Int) {
             return entries.find { url.startsWith(it.url) } ?: SAGERNET_ORIGIN
         }
 
-        fun fromDisplayName(name: String): GhProxyMirror {
-            return entries.find { it.name == name } ?: SAGERNET_ORIGIN
-        }
     }
 }
 
@@ -346,8 +312,5 @@ enum class BackgroundPowerSavingDelay(val delayMs: Long, @StringRes val displayN
     @SerializedName("NEVER") NEVER(Long.MAX_VALUE, R.string.power_saving_delay_never);
 
     companion object {
-        fun fromDisplayName(name: String): BackgroundPowerSavingDelay {
-            return entries.find { it.name == name } ?: MINUTES_30
-        }
     }
 }

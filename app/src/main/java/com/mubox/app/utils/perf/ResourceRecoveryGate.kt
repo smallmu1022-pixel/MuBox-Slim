@@ -13,7 +13,6 @@ internal enum class ResourceRecoveryPhase {
 }
 
 internal data class ResourceRecoveryRegisterResult(
-    val unchanged: Boolean = false,
     val rejected: Boolean = false,
     val cancelledAttemptId: Long? = null,
     val successorAttemptId: Long? = null
@@ -49,7 +48,7 @@ internal class ResourceRecoveryGate {
     fun register(candidate: ResourceGuardRegistration): ResourceRecoveryRegisterResult {
         val currentRegistration = registration
         if (currentRegistration.matches(candidate)) {
-            return ResourceRecoveryRegisterResult(unchanged = true)
+            return ResourceRecoveryRegisterResult()
         }
         if (currentRegistration != null &&
             currentRegistration.ownerId === candidate.ownerId &&

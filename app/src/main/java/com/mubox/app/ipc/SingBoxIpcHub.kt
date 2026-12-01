@@ -385,8 +385,6 @@ object SingBoxIpcHub {
         stateSnapshot.generation
     }
 
-    fun getLastStateUpdateTime(): Long = lastStateUpdateAtMs.get()
-
     private fun currentStateSnapshot(): VpnStateStore.RuntimeStateSnapshot {
         return synchronized(stateLock) {
             val snapshot = stateSnapshot

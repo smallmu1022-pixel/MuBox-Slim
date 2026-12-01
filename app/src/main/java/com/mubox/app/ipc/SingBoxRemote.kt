@@ -38,7 +38,6 @@ object SingBoxRemote {
     private const val RECONNECT_BACKOFF_MAX = 60000L
 
     private const val CALLBACK_TIMEOUT_MS = 8_000L
-    private const val RECOVERY_EXPECTED_DURATION_MS = 5_000L
     private const val READINESS_WATCHDOG_INTERVAL_MS = 1_000L
 
     private val _state = MutableStateFlow(ServiceState.STOPPED)
@@ -214,7 +213,6 @@ object SingBoxRemote {
         callback?.let(pendingRecoveryCallbacks::add)
         return RecoveryResult.Recovering(
             startTime = startTime,
-            expectedDuration = RECOVERY_EXPECTED_DURATION_MS
         )
     }
 
@@ -551,17 +549,6 @@ object SingBoxRemote {
         }
     }
 
-    private fun cleanupConnection() {
-        runCatching { binder?.unlinkToDeath(deathRecipient, 0) }
-        binder = null
-        service = null
-        bound = false
-        bindingInProgress = false
-        callbackRegistered = false
-        clearPendingUrlTestRequests()
-        clearPendingLatencyTests()
-    }
-
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             Log.i(TAG, "Service connected")
@@ -875,30 +862,6 @@ object SingBoxRemote {
         syncStateFromStore()
     }
 
-    fun rebindAndNotifyForeground(context: Context) {
-        Log.i(TAG, "rebindAndNotifyForeground: start (atomic rebind + foreground)")
-        contextRef = WeakReference(context.applicationContext)
-        reconnectAttempts = 0
-
-        pendingAppLifecycle = true
-
-        disconnect(context)
-
-        connect(context)
-
-        syncStateFromStore()
-    }
-
-    fun isCallbackStale(): Boolean {
-        if (lastCallbackReceivedAtMs == 0L) return false
-        val elapsed = SystemClock.elapsedRealtime() - lastCallbackReceivedAtMs
-        return elapsed > CALLBACK_TIMEOUT_MS
-    }
-
-    fun forceStoreSync() {
-        syncStateFromStore()
-    }
-
     fun instantRecovery(
         context: Context,
         callback: ((RecoveryResult) -> Unit)?
@@ -946,20 +909,11 @@ object SingBoxRemote {
         return recovering
     }
 
-    @Deprecated("Use instantRecovery(context, callback) to observe async recovery result")
-    fun instantRecovery(context: Context) {
-        instantRecovery(context, callback = null)
-    }
-
     fun isBound(): Boolean = connectionActive && bound && service != null
-
-    fun isConnectionActive(): Boolean = connectionActive
 
     fun unbind(context: Context) {
         disconnect(context)
     }
-
-    fun getLastSyncAge(): Long = System.currentTimeMillis() - lastSyncTimeMs
 
     fun notifyAppLifecycle(isForeground: Boolean) {
         val version = pendingLifecycleVersion + 1
@@ -987,27 +941,6 @@ object SingBoxRemote {
         const val KERNEL_ERROR = 2
         const val UNKNOWN_ERROR = 3
         const val IPC_ERROR = 4
-    }
-
-    suspend fun urlTestNodeDelay(groupTag: String, nodeTag: String, timeoutMs: Int): Int? {
-        val s = service ?: return null
-        if (!connectionActive || !bound) return null
-
-        val requestId = urlTestRequestId.incrementAndGet()
-        val deferred = CompletableDeferred<Int?>()
-        pendingUrlTestRequests[requestId] = deferred
-
-        return try {
-            s.requestUrlTestNodeDelay(requestId, groupTag, nodeTag, timeoutMs)
-            withTimeoutOrNull(timeoutMs.coerceIn(1000, 30000).toLong() + 1000L) {
-                deferred.await()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "urlTestNodeDelay request failed: requestId=$requestId", e)
-            null
-        } finally {
-            pendingUrlTestRequests.remove(requestId)
-        }
     }
 
     /**

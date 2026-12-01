@@ -92,11 +92,6 @@ internal fun ConfigRepository.setActiveNodeIdOnly(nodeId: String) {
     saveProfilesImmediate()
 }
 
-internal fun ConfigRepository.nodeDisplayName(nodeId: String, fallbackNodes: List<NodeUi>): String? {
-    return _nodes.value.find { it.id == nodeId }?.name
-        ?: fallbackNodes.find { it.id == nodeId }?.name
-}
-
 internal suspend fun ConfigRepository.setActiveNode(nodeId: String): Boolean {
     val result = setActiveNodeWithResult(nodeId)
     return result is ConfigRepository.NodeSwitchResult.Success || result is ConfigRepository.NodeSwitchResult.NotRunning

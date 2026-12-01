@@ -132,9 +132,6 @@ internal fun DashboardViewModel.testAllNodesLatencyRuntime(
     }
 }
 
-internal fun DashboardViewModel.getActiveProfileNameRuntime(): String? =
-    activeProfileId.value?.let { activeId -> profiles.value.find { it.id == activeId }?.name }
-
 internal fun DashboardViewModel.getActiveNodeNameRuntime(): String? {
     val selectedName = activeNodeId.value?.let { activeId ->
         configRepository.getNodeById(activeId)?.displayName

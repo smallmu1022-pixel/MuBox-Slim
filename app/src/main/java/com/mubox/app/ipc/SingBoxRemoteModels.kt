@@ -5,7 +5,6 @@ sealed class RecoveryResult {
 
     data class Recovering(
         val startTime: Long,
-        val expectedDuration: Long
     ) : RecoveryResult()
 
     data class Failed(

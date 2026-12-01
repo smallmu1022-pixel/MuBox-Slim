@@ -862,8 +862,6 @@ class RootTransparentForegroundService : Service() {
             requestId = requestId,
             configDigest = marker.configFileSha256,
             appRoutingDigest = marker.appRoutingSha256,
-            rootRoutingSidecarPath = sidecarFile.absolutePath,
-            rootRoutingManifestPath = manifestFile.absolutePath,
             rootRoutingSidecarJson = sidecarJson,
             rootRoutingSidecarDigest = marker.sidecarFileSha256,
             rootRoutingStaticPlanDigest = marker.staticPlanSha256,

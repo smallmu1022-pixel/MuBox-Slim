@@ -77,7 +77,6 @@ internal object RootNetfilterOwnership {
     const val RUNTIME_DIR = "/data/adb/mubox"
     const val OWNER_FILE = "$RUNTIME_DIR/netfilter-owner"
     const val STAGING_FILE = "$RUNTIME_DIR/netfilter-owner.staging"
-    const val CONFLICT_FILE = "$RUNTIME_DIR/cleanup_conflict"
     const val CLEANUP_SCRIPT = "$RUNTIME_DIR/cleanup-owned.sh"
 
     private const val SCHEMA = 1

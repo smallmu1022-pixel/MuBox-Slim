@@ -110,11 +110,6 @@ internal object RootGenerationStore {
         configFile(filesDir, marker)
     }
 
-    fun lastGoodConfigFile(filesDir: File): File? = readLastGoodStrict(filesDir)?.let { marker ->
-        validateArtifacts(filesDir, marker)
-        configFile(filesDir, marker)
-    }
-
     fun commit(filesDir: File, marker: RootGenerationMarker, configContent: String): Boolean {
         requireValid(marker)
         validateArtifacts(filesDir, marker)
@@ -189,11 +184,6 @@ internal object RootGenerationStore {
         }
         val content = configFile(filesDir, marker).readText(Charsets.UTF_8)
         writeCompatibilityCaches(filesDir, content, marker)
-    }
-
-    fun clearCurrent(filesDir: File): Boolean {
-        deleteIfFile(File(filesDir, CURRENT_MARKER_NAME))
-        return !File(filesDir, CURRENT_MARKER_NAME).exists()
     }
 
     fun deleteGeneration(filesDir: File, generation: Long): Boolean {

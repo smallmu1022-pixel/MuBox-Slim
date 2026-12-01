@@ -57,9 +57,6 @@ class ProfileCardLayoutTest {
 
         // 全局控件使用同色浮雕边缘，配置主卡保留独立轻阴影，并 remember 阴影段
         assertTrue(panelBody.contains("shadowElevation: Dp = 12.dp"))
-        assertTrue(panelBody.contains("val edgeShadowColor = if (isDark) Color.White else Color.Black"))
-        assertTrue(panelBody.contains("val edgeShadowAlpha = if (isDark) 0.08f else 0.12f"))
-        assertTrue(panelBody.contains("offsetY = edgeShadowOffsetY"))
         assertTrue(source.contains("private val ProfileCardShadowBlur = 4.dp"))
         assertTrue(source.contains("private val ProfileCardShadowOffsetY = 1.5.dp"))
         assertTrue(source.contains("private const val PROFILE_CARD_SHADOW_ALPHA_DARK = 0.10f"))

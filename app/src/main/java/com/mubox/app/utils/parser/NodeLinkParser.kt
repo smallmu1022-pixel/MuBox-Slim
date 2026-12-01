@@ -340,23 +340,4 @@ class NodeLinkParser(internal val gson: Gson) {
         }
     }
 
-    internal fun parseHostPort(hostPort: String): Pair<String, Int> {
-        val lastColon = hostPort.lastIndexOf(':')
-        val lastBracket = hostPort.lastIndexOf(']')
-
-        var server: String
-        var port: Int = 8388
-
-        if (lastColon > lastBracket) {
-            server = hostPort.substring(0, lastColon)
-            port = hostPort.substring(lastColon + 1).toIntOrNull() ?: 8388
-        } else {
-            server = hostPort
-        }
-
-        if (server.startsWith("[") && server.endsWith("]")) {
-            server = server.substring(1, server.length - 1)
-        }
-        return server to port
-    }
 }

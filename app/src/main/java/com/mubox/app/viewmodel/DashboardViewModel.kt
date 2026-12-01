@@ -1010,8 +1010,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         trafficMonitor.stop()
     }
 
-    fun getActiveProfileName(): String? = getActiveProfileNameRuntime()
-
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()
 
     override fun onCleared() {

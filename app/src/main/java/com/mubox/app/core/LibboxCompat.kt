@@ -22,20 +22,6 @@ object LibboxCompat {
         }
     }
 
-    fun isNaiveQuicSupported(): Boolean {
-        val normalized = getVersion().removePrefix("v")
-        val parts = normalized.substringBefore('-').split(".")
-        val major = parts.getOrNull(0)?.toIntOrNull()
-        val minor = parts.getOrNull(1)?.toIntOrNull()
-
-        return parts.size < 3 || major == null || minor == null ||
-            major > 1 || (major == 1 && minor >= 13)
-    }
-
-    private fun getVersion(): String {
-        return runCatching { Libbox.version() }.getOrDefault("unknown")
-    }
-
     private fun stringIterator(values: List<String>): StringIterator {
         return object : StringIterator {
             private var index = 0

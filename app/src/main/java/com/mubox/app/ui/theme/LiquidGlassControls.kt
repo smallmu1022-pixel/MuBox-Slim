@@ -205,11 +205,6 @@ fun Modifier.liquidGlassButtonPanel(
 }
 
 @Composable
-fun liquidGlassButtonContainerColor(defaultColor: Color): Color {
-    return liquidGlassTransparentContainerColor(defaultColor)
-}
-
-@Composable
 fun liquidGlassButtonContentColor(
     defaultColor: Color,
     liquidColor: Color = MaterialTheme.colorScheme.primary

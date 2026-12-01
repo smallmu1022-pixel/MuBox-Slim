@@ -74,10 +74,6 @@
     <string name="dashboard_update_subscription">Update</string>
     <string name="dashboard_update_subscription_confirm">Update all subscriptions?</string>
     <string name="dashboard_latency_test">Latency Test</string>
-    <string name="dashboard_latency_test_confirm">Test latency for all nodes?</string>
-    <string name="dashboard_start_test">Start Test</string>
-    <string name="dashboard_logs">Logs</string>
-    <string name="dashboard_diagnostics">Diagnostics</string>
     <string name="dashboard_select_profile">Select Profile</string>
     <string name="dashboard_select_node">Select Node</string>
     <string name="dashboard_no_profile_selected">No profile selected</string>
@@ -194,15 +190,12 @@
 
     <!-- TUN Settings -->
     <string name="tun_settings_title">Traffic Capture Settings</string>
-    <string name="tun_settings_enable">Enable TUN</string>
-    <string name="tun_settings_enable_subtitle">Captures system traffic and classic DNS; when disabled, local proxy mode does not protect system DNS</string>
     <string name="tun_settings_capture_mode">Traffic Capture Mode</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>
     <string name="traffic_capture_mode_root">Root Transparent Proxy</string>
     <string name="traffic_capture_mode_proxy_only">Proxy Only</string>
     <string name="root_mode_channel">Root Transparent Proxy</string>
     <string name="root_mode_starting">Starting Root transparent proxy</string>
-    <string name="root_mode_running">Root transparent proxy is running</string>
     <string name="root_mode_dns_title">System DNS</string>
     <string name="root_mode_dns_subtitle">Root mode captures system DNS globally; bypassed app traffic still connects directly</string>
     <string name="root_mode_capability_failed">Root capability unavailable</string>
@@ -232,7 +225,6 @@
         <item quantity="other">%d configured</item>
     </plurals>
     <string name="tun_settings_follow_new_apps">Apply current rule to new apps</string>
-    <string name="tun_settings_follow_new_apps_subtitle">Adds newly installed apps to the allowlist or blocklist based on the current mode</string>
     <string name="tun_settings_follow_allowlist_subtitle">New apps join the allowlist and enter the active capture mode</string>
     <string name="tun_settings_follow_blocklist_subtitle">New apps join the exclusion list and bypass the active capture mode</string>
     <string name="tun_settings_effective_scope">Applied app scope</string>
@@ -390,19 +382,13 @@
     <string name="node_detail_server_settings">Server Settings</string>
     <string name="node_detail_server_address">Server Address</string>
     <string name="node_detail_server_port">Server Port</string>
-    <string name="node_detail_encryption">Encryption Method</string>
     <string name="node_detail_password">Password</string>
-    <string name="node_detail_plugin_options">Plugin Options</string>
     <string name="node_detail_packet_encoding">Packet Encoding</string>
     <string name="node_detail_obfs_type">Obfs Type</string>
     <string name="node_detail_obfs_password">Obfs Password</string>
-    <string name="node_detail_congestion_control">Congestion Control</string>
-    <string name="node_detail_username">Username</string>
-    <string name="node_detail_private_key">Private Key</string>
     <string name="node_detail_idle_session_check">Idle Session Check Interval</string>
     <string name="node_detail_idle_session_timeout">Idle Session Timeout</string>
     <string name="node_detail_min_idle_sessions">Min Idle Sessions</string>
-    <string name="node_detail_auth_string">Auth String</string>
     <string name="node_detail_transport_settings">Transport Settings</string>
     <string name="node_detail_transport_protocol">Transport Protocol</string>
     <string name="node_detail_transport_path">Path</string>
@@ -412,34 +398,16 @@
     <string name="node_detail_mux_subtitle">Optimize concurrent connection performance</string>
     <string name="node_detail_mux_max_connections">Max Concurrent Connections</string>
     <string name="node_detail_common_settings">Common Settings</string>
-    <string name="node_detail_plugin">Plugin (Optional)</string>
-    <string name="node_detail_udp_over_tcp">UDP over TCP</string>
     <string name="node_detail_uuid">UUID</string>
     <string name="node_detail_flow">Flow</string>
     <string name="node_detail_ports_jumping">Ports (Jumping)</string>
     <string name="node_detail_upload_speed">Upload Speed (Mbps)</string>
     <string name="node_detail_download_speed">Download Speed (Mbps)</string>
-    <string name="node_detail_udp_relay_mode">UDP Relay Mode</string>
-    <string name="node_detail_heartbeat">Heartbeat</string>
-    <string name="node_detail_zero_rtt">Zero RTT</string>
     <string name="node_detail_disable_sni">Disable SNI</string>
     <string name="node_detail_host">Host</string>
-    <string name="node_detail_insecure_concurrency">Insecure Concurrency</string>
-    <string name="node_detail_extra_headers">Extra Headers</string>
-    <string name="node_detail_extra_headers_hint">One header per line, format: Key: Value</string>
-    <string name="node_detail_peer_public_key">Peer Public Key</string>
-    <string name="node_detail_pre_shared_key">Pre-Shared Key</string>
-    <string name="node_detail_local_address">Local Address (CIDR)</string>
-    <string name="node_detail_allowed_ips">AllowedIPs</string>
-    <string name="node_detail_persistent_keepalive">Keepalive (seconds)</string>
-    <string name="node_detail_mtu">MTU</string>
-    <string name="node_detail_reserved">Reserved (WARP)</string>
-    <string name="node_detail_passphrase">Passphrase</string>
-    <string name="node_detail_host_key">Host Key</string>
     <string name="node_detail_socks_version">SOCKS Version</string>
     <string name="node_detail_username_optional">Username (Optional)</string>
     <string name="node_detail_password_optional">Password (Optional)</string>
-    <string name="node_detail_hop_interval">Hop Interval (s)</string>
     <string name="node_detail_ws_host">WebSocket Host</string>
     <string name="node_detail_ws_path">WebSocket Path</string>
     <string name="node_detail_max_early_data">Max Early Data</string>
@@ -465,7 +433,6 @@
     <string name="node_detail_reality_short_id">Reality ShortId</string>
     <string name="node_detail_enable_ech">Enable ECH</string>
     <string name="node_detail_ech_config">ECH Config (Base64)</string>
-    <string name="node_detail_ech_key">ECH Key (Base64)</string>
     <string name="node_detail_mux_protocol">Mux Protocol</string>
     <string name="node_detail_min_streams">Min Streams</string>
     <string name="node_detail_max_streams">Max Streams</string>
@@ -484,7 +451,6 @@
     <string name="node_detail_tcp_fast_open">TCP Fast Open</string>
     <string name="node_detail_select_detour_node">Select Detour Node</string>
     <string name="node_picker_no_detour">Do not use a detour proxy</string>
-    <string name="node_detail_unknown_profile">Unknown Profile (%s)</string>
 
     <!-- Rule Sets -->
     <string name="rulesets_title">Rule Set Management</string>
@@ -501,7 +467,6 @@
     <string name="rulesets_select_profile">Select Profile</string>
     <string name="rulesets_select_node">Select Node</string>
     <string name="rulesets_select_inbound">Select Inbound</string>
-    <string name="rulesets_select_target">Select Target</string>
     <string name="rulesets_tap_to_select">Tap to select…</string>
     <string name="rulesets_rule_set_tag">Rule Set Tag</string>
     <string name="rulesets_type">Type</string>
@@ -660,8 +625,6 @@
     <string name="app_list_loading">Loading app list…</string>
     <string name="app_list_loaded">Loaded %1$d / %2$d apps</string>
     <string name="app_list_search_hint">Search app or package name</string>
-    <string name="app_list_show_system">Show system apps</string>
-    <string name="app_list_show_no_launcher">Show apps without launcher</string>
     <string name="app_list_quick_select">Common</string>
 
     <!-- QR Scanner -->
@@ -692,7 +655,7 @@
     <string name="connection_settings_show_notification_speed">Show Speed in Notification</string>
     <string name="connection_settings_show_notification_speed_subtitle">Display real-time upload and download speed in notification</string>
     <!-- About Dialog -->
-    <string name="about_version">App Version: %1$s (%2$d)</string>
+    <string name="about_version">App Version: %1$s</string>
     <string name="about_kernel_version">Kernel Version: %s</string>
     <string name="about_kernel_loading">Loading…</string>
     <string name="about_kernel_builtin">sing-box (built-in)</string>
@@ -749,9 +712,6 @@
     <string name="latency_test_tcp">TCP Latency</string>
     <string name="latency_test_rtt">Real RTT</string>
     <string name="latency_test_handshake">HTTP Handshake</string>
-    <string name="latency_test_url_test">URL Test</string>
-    <string name="latency_test_url_direct">URL Test (Core)</string>
-    <string name="latency_test_tcping">TCPing</string>
     <string name="latency_method_tcp_ping">TCP Ping</string>
     <string name="latency_method_url_test">URL Test</string>
     <string name="latency_method_unknown">Method unknown</string>
@@ -813,7 +773,6 @@
 
     <!-- Node Switch Messages -->
     <string name="node_switch_success">Switched to %s</string>
-    <string name="node_switch_failed">Failed to switch to %s</string>
     <string name="node_metered_hot_reload_unsupported">High-cost protected nodes do not support hot reload</string>
     <string name="node_start_failed">Start failed: %s</string>
     <string name="nodes_no_valid_found">No valid nodes found</string>

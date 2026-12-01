@@ -304,12 +304,6 @@ class SettingsStore private constructor(context: Context) {
         }
     }
 
-    fun updateSettings(update: (AppSettings) -> AppSettings) {
-        scope.launch {
-            updateSettingsLocked(update)
-        }
-    }
-
     suspend fun updateSettingsAndWait(update: (AppSettings) -> AppSettings): Boolean {
         return updateSettingsLocked(update)
     }
@@ -363,15 +357,4 @@ class SettingsStore private constructor(context: Context) {
         settingsDao.hasSettings()
     }
 
-    suspend fun resetSettings() {
-        writeMutex.withLock {
-            try {
-                settingsDao.deleteSettings()
-                _settings.value = AppSettings()
-                Log.i(TAG, "Settings reset to defaults")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to reset settings", e)
-            }
-        }
-    }
 }

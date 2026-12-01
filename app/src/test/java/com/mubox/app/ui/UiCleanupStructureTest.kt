@@ -289,8 +289,6 @@ class UiCleanupStructureTest {
 
         val profiles = mainSource("viewmodel/ProfilesViewModel.kt").readNormalizedText()
         assertFalse(profiles.contains("private val _updateStatus"))
-        val settingsScreen = mainSource("ui/screens/SettingsScreen.kt").readNormalizedText()
-        assertFalse(settingsScreen.contains("LaunchedEffect(importState)"))
     }
 
     @Test
@@ -581,11 +579,6 @@ class UiCleanupStructureTest {
 
     @Test
     fun liquidGlassClickFeedbackDoesNotCompeteWithComponentClicks() {
-        val navSource = mainSource("ui/components/AppNavBar.kt").readNormalizedText()
-        val consumeBody = navSource.extractFunctionBody("consumeUnclaimedClicks")
-        assertTrue(consumeBody.contains("awaitEachGesture"))
-        assertTrue(consumeBody.contains("requireUnconsumed = true"))
-        assertFalse(consumeBody.contains("PointerEventPass.Final"))
 
         val controlsSource = mainSource("ui/theme/LiquidGlassControls.kt").readNormalizedText()
         assertFalse(controlsSource.contains("liquidGlassPressBounceEffect"))

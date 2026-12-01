@@ -526,10 +526,6 @@ class SettingsRepository(context: Context) {
         settingsStore.updateSettingsAndWait { it.copy(nodeFilter = value) }
     }
 
-    suspend fun getNodeFilter(): NodeFilter {
-        return settings.value.nodeFilter
-    }
-
     fun getNodeFilterFlow(): Flow<NodeFilter> {
         return settings.map { it.nodeFilter }
     }
@@ -552,10 +548,6 @@ class SettingsRepository(context: Context) {
 
     suspend fun setNodeColumnCount(value: Int) {
         settingsStore.updateSettingsAndWait { it.copy(nodeColumnCount = value) }
-    }
-
-    fun getNodeColumnCount(): Flow<Int> {
-        return settings.map { it.nodeColumnCount }
     }
 
     suspend fun checkAndMigrateRuleSets() {

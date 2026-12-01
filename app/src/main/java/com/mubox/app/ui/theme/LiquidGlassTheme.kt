@@ -40,18 +40,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mubox.app.model.AppThemeStyle
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 
 val LocalAppThemeStyle = staticCompositionLocalOf { AppThemeStyle.DEFAULT }
-val LocalLiquidGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 @Composable
 fun isLiquidGlassTheme(): Boolean {
@@ -77,100 +67,14 @@ fun liquidGlassStrongContentColor(defaultColor: Color): Color {
 }
 
 @Composable
-@Suppress("LongMethod", "CognitiveComplexMethod")
 fun Modifier.liquidGlassPanel(
     shape: Shape = RoundedCornerShape(16.dp),
     selected: Boolean = false,
     dialog: Boolean = false,
     enabled: Boolean = true,
-    shadowElevation: Dp = 12.dp,
-    hazeState: HazeState? = null,
-    forceBackdropUpdates: Boolean = false
+    shadowElevation: Dp = 12.dp
 ): Modifier {
-    if (!isLiquidGlassTheme()) {
-        return this
-    }
-
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val backdrop = LocalLiquidGlassBackdrop.current
-    val controlSurfaceColor = if (isDark) Color.Black else Color.White
-    val controlSurfaceTint = controlSurfaceColor.copy(alpha = if (isDark) 0.84f else 0.88f)
-    val dialogSurfaceTint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.08f)
-    val activeSurfaceTint = if (dialog) dialogSurfaceTint else controlSurfaceTint
-    val edgeShadowColor = if (isDark) Color.White else Color.Black
-    val edgeShadowAlpha = if (isDark) 0.08f else 0.12f
-    val edgeShadowBlurRadius = if (isDark) shadowElevation / 2 else shadowElevation
-    val edgeShadowOffsetY = if (isDark) 0.dp - shadowElevation / 3 else shadowElevation / 2
-    val backdropEffect = when {
-        backdrop != null -> Modifier.drawBackdrop(
-            backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                val opticsScale = (size.minDimension / 64.dp.toPx()).coerceIn(0.25f, 1f)
-                vibrancy()
-                if (dialog) {
-                    blur(0.75.dp.toPx() * opticsScale)
-                    lens(
-                        refractionHeight = 48.dp.toPx() * opticsScale,
-                        refractionAmount = 28.dp.toPx() * opticsScale,
-                        chromaticAberration = false
-                    )
-                } else {
-                    blur(0.5.dp.toPx() * opticsScale)
-                    lens(
-                        refractionHeight = 40.dp.toPx() * opticsScale,
-                        refractionAmount = 60.dp.toPx() * opticsScale,
-                        chromaticAberration = false
-                    )
-                }
-            },
-            // 控件材料自行塑形，关闭 Backdrop 默认绘制的白色高光边。
-            highlight = null,
-            shadow = null,
-            onDrawSurface = { drawRect(activeSurfaceTint) }
-        )
-        hazeState != null -> Modifier
-            .clip(shape)
-            .hazeEffect(
-                state = hazeState,
-                style = liquidGlassHazeStyle(isDark = isDark)
-            ) {
-                // 弹窗独立窗口无法读取主窗口采样时，保留逐帧 Haze 回退。
-                forceInvalidateOnPreDraw = forceBackdropUpdates
-                expandLayerBounds = true
-            }
-        else -> Modifier.background(activeSurfaceTint, shape)
-    }
-    val baseModifier = this
-        .hollowShadow(
-            shape = shape,
-            color = edgeShadowColor,
-            alpha = edgeShadowAlpha,
-            blurRadius = edgeShadowBlurRadius,
-            offsetY = edgeShadowOffsetY
-        )
-        .then(backdropEffect)
-        .liquidGlassMaterial(
-            shape = shape,
-            selected = selected,
-            dialog = dialog,
-            accented = true,
-            backdropVisible = true
-        )
-    return if (!enabled) baseModifier.alpha(0.56f) else baseModifier
-}
-
-@Composable
-private fun liquidGlassHazeStyle(isDark: Boolean): HazeStyle {
-    val background = MaterialTheme.colorScheme.background
-    val blurRadius = with(LocalDensity.current) { 20f.toDp() }
-    return HazeStyle(
-        backgroundColor = background.copy(alpha = if (isDark) 0.58f else 0.50f),
-        tint = HazeTint(Color.White.copy(alpha = if (isDark) 0.012f else 0.02f)),
-        blurRadius = blurRadius,
-        noiseFactor = 0f,
-        fallbackTint = HazeTint(background.copy(alpha = 0.72f))
-    )
+    return this
 }
 
 @Composable

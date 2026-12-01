@@ -63,14 +63,6 @@ object LocaleHelper {
         return context.createConfigurationContext(configuration)
     }
 
-    fun getLanguageDisplayName(language: AppLanguage): String {
-        return when (language) {
-            AppLanguage.SYSTEM -> "System Default"
-            AppLanguage.CHINESE -> "简体中文"
-            AppLanguage.ENGLISH -> "English"
-        }
-    }
-
     fun wrap(context: Context, language: AppLanguage): Context {
         return setLocale(context, language)
     }

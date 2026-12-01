@@ -8,7 +8,6 @@ import com.mubox.app.repository.LogRepository
  *
  * ```
  * L.connection("HotSwitch", "Starting hot switch to node: $nodeTag")
- * L.vpn("Lifecycle", "VPN service started")
  * L.error("Health", "Health check failed", exception)
  * ```
  */
@@ -40,32 +39,12 @@ object L {
         log(Category.CONNECTION, tag, message, level)
     }
 
-    fun vpn(tag: String, message: String, level: Int = Log.INFO) {
-        log(Category.VPN, tag, message, level)
-    }
-
-    fun config(tag: String, message: String, level: Int = Log.INFO) {
-        log(Category.CONFIG, tag, message, level)
-    }
-
-    fun network(tag: String, message: String, level: Int = Log.INFO) {
-        log(Category.NETWORK, tag, message, level)
-    }
-
     fun error(tag: String, message: String, throwable: Throwable? = null) {
         log(Category.ERROR, tag, message, Log.ERROR, throwable)
     }
 
     fun warn(tag: String, message: String, throwable: Throwable? = null) {
         log(Category.ERROR, tag, message, Log.WARN, throwable)
-    }
-
-    fun debug(tag: String, message: String) {
-        log(Category.DEBUG, tag, message, Log.DEBUG)
-    }
-
-    fun info(tag: String, message: String) {
-        log(Category.INFO, tag, message, Log.INFO)
     }
 
     private fun log(
@@ -130,15 +109,4 @@ object L {
         log(category, tag, "$prefix $message", level)
     }
 
-    /**
-     * State change logging
-     * Example: L.stateChange("VPN", "STOPPED", "STARTING")
-     */
-    fun stateChange(tag: String, from: String, to: String, category: Category = Category.VPN) {
-        log(category, tag, "$from → $to", Log.INFO)
-    }
-
-    fun metric(tag: String, name: String, value: Number, unit: String = "", category: Category = Category.NETWORK) {
-        log(category, tag, "$name: $value $unit".trim(), Log.DEBUG)
-    }
 }

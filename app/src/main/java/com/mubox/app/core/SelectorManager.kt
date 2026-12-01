@@ -81,10 +81,8 @@ object SelectorManager {
     private var pendingSelectionTarget: String? = null
 
     private val _selectedOutbound = MutableStateFlow<String?>(null)
-    val selectedOutbound: StateFlow<String?> = _selectedOutbound.asStateFlow()
 
     private val _canHotSwitch = MutableStateFlow(false)
-    val canHotSwitchFlow: StateFlow<Boolean> = _canHotSwitch.asStateFlow()
     private val kernelSelectionTracker = KernelSelectionTracker()
     private val selectionMutex = Mutex()
 

@@ -408,8 +408,6 @@ object VpnStateStore {
         return maxOf(incremented, monotonicCandidate.coerceAtLeast(1L))
     }
 
-    fun getLastManualStopAtMs(): Long = mmkv.decodeLong(KEY_LAST_MANUAL_STOP_AT_MS, 0L)
-
     fun getMode(): CoreMode {
         val raw = mmkv.decodeString(KEY_CORE_MODE, CoreMode.NONE.name) ?: CoreMode.NONE.name
         return runCatching { CoreMode.valueOf(raw) }.getOrDefault(CoreMode.NONE)
@@ -612,8 +610,6 @@ object VpnStateStore {
     fun setAutoFailoverQuarantinedTags(value: String?) {
         mmkv.encode(KEY_AUTO_FAILOVER_QUARANTINED_TAGS, value ?: "")
     }
-
-    fun getLastAutoFailoverNodeTag(): String = mmkv.decodeString(KEY_LAST_AUTO_FAILOVER_NODE_TAG, "") ?: ""
 
     fun setLastAutoFailoverNodeTag(tag: String?) {
         mmkv.encode(KEY_LAST_AUTO_FAILOVER_NODE_TAG, tag ?: "")

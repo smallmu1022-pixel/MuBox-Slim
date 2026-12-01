@@ -127,7 +127,4 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun getNodeDisplayName(nodeId: String): String {
-        return _uiState.value.nodeNames[nodeId] ?: nodeId
-    }
 }

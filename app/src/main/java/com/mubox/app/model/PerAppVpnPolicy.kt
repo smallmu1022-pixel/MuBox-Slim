@@ -60,7 +60,6 @@ data class PerAppVpnPolicy(
 
 data class PerAppVpnScope(
     val capturedPackages: Set<String>,
-    val excludedPackages: Set<String>,
     val builderAllowedPackages: Set<String>,
     val builderDisallowedPackages: Set<String>
 )
@@ -89,7 +88,6 @@ object PerAppVpnScopeResolver {
         return when (policy.mode) {
             VpnAppMode.ALL -> PerAppVpnScope(
                 capturedPackages = installedPackages,
-                excludedPackages = setOf(selfPackage),
                 builderAllowedPackages = emptySet(),
                 builderDisallowedPackages = setOf(selfPackage)
             )
@@ -97,7 +95,6 @@ object PerAppVpnScopeResolver {
                 val captured = packagesSharingUid(policy.allowlist) - selfPackage
                 PerAppVpnScope(
                     capturedPackages = captured,
-                    excludedPackages = installedPackages - captured,
                     builderAllowedPackages = policy.allowlist.filterTo(linkedSetOf(), installedByPackage::containsKey),
                     builderDisallowedPackages = emptySet()
                 )
@@ -107,7 +104,6 @@ object PerAppVpnScopeResolver {
                     if (selfUid == null) emptySet() else uidPackages[selfUid].orEmpty()
                 PerAppVpnScope(
                     capturedPackages = installedPackages - excluded,
-                    excludedPackages = excluded,
                     builderAllowedPackages = emptySet(),
                     builderDisallowedPackages = policy.blocklist
                         .filterTo(linkedSetOf(), installedByPackage::containsKey) + selfPackage

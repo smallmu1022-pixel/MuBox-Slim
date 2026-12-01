@@ -91,7 +91,6 @@ fun AboutDialog(onDismiss: () -> Unit) {
     val linkColor = MaterialTheme.colorScheme.primary
 
     val appVersion = remember { com.mubox.app.utils.VersionInfo.getAppVersionName(context) }
-    val appVersionCode = remember { com.mubox.app.utils.VersionInfo.getAppVersionCode(context) }
 
     val kernelLoadingMsg = stringResource(R.string.about_kernel_loading)
     val kernelBuiltinMsg = stringResource(R.string.about_kernel_builtin)
@@ -118,7 +117,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
 
     val annotatedString = buildAnnotatedString {
         append("MuBox for Android\n\n")
-        append(stringResource(R.string.about_version, appVersion, appVersionCode))
+        append(stringResource(R.string.about_version, appVersion))
         append("\n")
         append(stringResource(R.string.about_kernel_version, singBoxVersion))
         append("\n\n")

@@ -44,14 +44,6 @@ object OutboundFixer {
         }
     }
 
-    fun clearTcpKeepAliveCache() {
-        synchronized(this) {
-            cachedTcpKeepAliveEnabled = null
-            cachedTcpKeepAliveInterval = null
-            cachedConnectTimeout = null
-        }
-    }
-
     private val REGEX_INTERVAL_DIGITS = Regex("^\\d+$")
     private val REGEX_INTERVAL_DECIMAL = Regex("^\\d+\\.\\d+$")
     private val REGEX_INTERVAL_UNIT = Regex("^\\d+(\\.\\d+)?[smhSMH]$")
