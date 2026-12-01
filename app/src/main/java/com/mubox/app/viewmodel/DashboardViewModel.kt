@@ -1072,6 +1072,15 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /**
+     * 手动重新拉取出口 IP（点 IP 触发）。仅已连接时有效；
+     * 失败显示“获取失败”，可再点。拉取中保持旧值，不闪烁。
+     */
+    fun refreshExitIpManually() {
+        if (_connectionState.value != ConnectionState.Connected) return
+        refreshExitIp()
+    }
+
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()
 
     override fun onCleared() {

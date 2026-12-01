@@ -420,7 +420,8 @@ fun DashboardScreen(
                     durationMs = stats.duration,
                     exitIpState = exitIpState,
                     ipHidden = settings.hideExitIp,
-                    onToggleIpVisibility = { settingsViewModel.setHideExitIp(!settings.hideExitIp) }
+                    onToggleIpVisibility = { settingsViewModel.setHideExitIp(!settings.hideExitIp) },
+                    onRefreshExitIp = { viewModel.refreshExitIpManually() }
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -517,13 +518,15 @@ fun QuickActionButton(
  * 定稿小尺寸：标签 10sp、数值 12sp、整行约 36dp，比流量卡矮一截，不撑满。
  * 未连接时时长 00:00:00、IP 显示“—”；获取失败显示“获取失败”。
  * 眼睛只在拿到 IP 后出现，点一下隐藏（遮后两段），状态存 Settings 持久化。
+ * 点 IP（或“获取失败”）可手动重新拉取一次；未连接时点 IP 无效。
  */
 @Composable
 private fun ExitIpRow(
     durationMs: Long,
     exitIpState: ExitIpState,
     ipHidden: Boolean,
-    onToggleIpVisibility: () -> Unit
+    onToggleIpVisibility: () -> Unit,
+    onRefreshExitIp: () -> Unit
 ) {
     StandardCard(modifier = Modifier.fillMaxWidth(), border = null) {
         Row(
@@ -576,7 +579,18 @@ private fun ExitIpRow(
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        // 已拿到 IP 或获取失败时，点 IP 手动重新拉取一次；
+                        // 未连接（“—”）时不响应点击。
+                        modifier = if (exitIpState is ExitIpState.Available || exitIpState is ExitIpState.Failed) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = false, radius = 12.dp),
+                                onClick = onRefreshExitIp
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
                     if (exitIpState is ExitIpState.Available) {
                         // 不用 IconButton：它强制 48dp 最小触摸区，会把行高撑大；
