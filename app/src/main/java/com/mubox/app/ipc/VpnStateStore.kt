@@ -63,6 +63,10 @@ object VpnStateStore {
     private const val KEY_SELECTED_NODE_ID = "selected_node_id"
     private const val KEY_VPN_LAST_ERROR = "vpn_last_error"
     private const val KEY_VPN_MANUALLY_STOPPED = "vpn_manually_stopped"
+    // VPN 接通时刻（SystemClock.elapsedRealtime()，自开机单调时钟）。
+    // 存在 MMKV（多进程）中：主进程被杀、:bg 仍连着时，新进程可读回原锚点；
+    // 仅 VPN 真断开才清零。<= 0 表示无有效锚点。
+    private const val KEY_VPN_CONNECTED_SINCE_ELAPSED_MS = "vpn_connected_since_elapsed_ms"
     private const val KEY_RUNTIME_STATE_SNAPSHOT = "runtime_state_snapshot"
     private const val SNAPSHOT_JSON_GENERATION = "generation"
     private const val SNAPSHOT_JSON_STATE_ORDINAL = "stateOrdinal"
@@ -179,6 +183,22 @@ object VpnStateStore {
         updateRuntimeStateSnapshot(
             state = if (active) ServiceState.RUNNING else ServiceState.STOPPED
         )
+    }
+
+    /**
+     * VPN 接通时刻锚点（elapsedRealtime）。主界面已连接时长 = now - 该值，
+     * 每秒只渲染，不由 UI 持有：切后台、界面重组、主进程被杀重建都不会归零；
+     * 进程被杀后若 VPN 还连着，新进程读回同一锚点继续计时。
+     */
+    fun getConnectedSinceElapsedMs(): Long =
+        mmkv.decodeLong(KEY_VPN_CONNECTED_SINCE_ELAPSED_MS, 0L)
+
+    fun setConnectedSinceElapsedMs(value: Long) {
+        mmkv.encode(KEY_VPN_CONNECTED_SINCE_ELAPSED_MS, value)
+    }
+
+    fun clearConnectedSinceElapsedMs() {
+        mmkv.encode(KEY_VPN_CONNECTED_SINCE_ELAPSED_MS, 0L)
     }
 
     fun getPending(): String = mmkv.decodeString(KEY_VPN_PENDING, "") ?: ""

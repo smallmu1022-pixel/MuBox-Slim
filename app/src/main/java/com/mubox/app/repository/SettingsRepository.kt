@@ -151,6 +151,10 @@ class SettingsRepository(context: Context) {
         settingsStore.updateSettingsAndWait { it.copy(autoConnect = value) }
     }
 
+    suspend fun setHideExitIp(value: Boolean) {
+        settingsStore.updateSettingsAndWait { it.copy(hideExitIp = value) }
+    }
+
     suspend fun setNetworkAutoSwitchEnabled(value: Boolean) {
         settingsStore.updateSettingsAndWait { it.copy(networkAutoSwitchEnabled = value) }
     }

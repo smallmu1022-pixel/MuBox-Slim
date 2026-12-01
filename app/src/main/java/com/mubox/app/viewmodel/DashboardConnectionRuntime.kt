@@ -13,6 +13,7 @@ import com.mubox.app.model.ConnectionState
 import com.mubox.app.model.ConnectionStats
 import com.mubox.app.model.LatencyTestMethod
 import com.mubox.app.ipc.SingBoxRemote
+import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.service.VpnTileService
 import com.mubox.app.service.manager.VpnStopInitiator
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,7 @@ internal suspend fun DashboardViewModel.stopVpnRuntime() {
     startServiceDispatched = false
     _connectionState.value = ConnectionState.Idle
     _connectedAtElapsedMs.value = null
+    VpnStateStore.clearConnectedSinceElapsedMs()
     if (!startWasNotDispatched) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {

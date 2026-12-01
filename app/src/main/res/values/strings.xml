@@ -82,6 +82,11 @@
     <string name="dashboard_no_nodes_available">暂无可用节点</string>
     <string name="dashboard_test_complete">测试完成</string>
     <string name="dashboard_config_generation_failed">配置生成失败</string>
+    <string name="dashboard_connected_duration">已连接</string>
+    <string name="dashboard_exit_ip">出口 IP</string>
+    <string name="dashboard_exit_ip_failed">获取失败</string>
+    <string name="dashboard_exit_ip_show">显示 IP</string>
+    <string name="dashboard_exit_ip_hide">隐藏 IP</string>
 
     <!-- Settings -->
     <string name="settings_title">设置</string>

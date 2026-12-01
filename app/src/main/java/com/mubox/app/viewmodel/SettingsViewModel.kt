@@ -199,6 +199,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setAutoConnect(value) }
     }
 
+    fun setHideExitIp(value: Boolean) {
+        viewModelScope.launch { repository.setHideExitIp(value) }
+    }
+
     fun setNetworkAutoSwitchEnabled(value: Boolean) {
         viewModelScope.launch { repository.setNetworkAutoSwitchEnabled(value) }
     }
