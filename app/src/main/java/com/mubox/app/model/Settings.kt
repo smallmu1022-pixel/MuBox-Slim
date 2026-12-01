@@ -17,6 +17,8 @@ data class AppSettings(
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
     @SerializedName("appLanguage") val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     @SerializedName("showNotificationSpeed") val showNotificationSpeed: Boolean = true,
+    // 主界面出口 IP 眼睛开关：true = 隐藏（遮后两段），持久化，随设置保存。
+    @SerializedName("hideExitIp") val hideExitIp: Boolean = false,
     @SerializedName("acquireWakeLock") val acquireWakeLock: Boolean = false,
 
     @SerializedName("tunEnabled") val tunEnabled: Boolean = true,

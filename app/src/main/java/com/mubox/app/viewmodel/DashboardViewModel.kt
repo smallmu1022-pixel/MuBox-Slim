@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import java.util.Locale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mubox.app.model.ConnectionState
@@ -31,6 +32,7 @@ import com.mubox.app.service.VpnTileService
 import com.mubox.app.service.manager.VpnStopInitiator
 import com.mubox.app.core.SingBoxCore
 import com.mubox.app.utils.perf.PerfTracer
+import com.mubox.app.utils.ExitIpFetcher
 import com.mubox.app.repository.*
 import com.mubox.app.viewmodel.shared.NodeDisplaySettings
 import kotlinx.coroutines.Job
@@ -125,6 +127,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // Stats
     internal val _statsBase = MutableStateFlow(ConnectionStats(0, 0, 0, 0, 0))
     internal val _connectedAtElapsedMs = MutableStateFlow<Long?>(null)
+
+    // 出口 IP 状态：未连接时 Unavailable（显示“—”）；获取失败时 Failed；
+    // 成功时 Available(ip)。获取中保持旧值，不闪烁。
+    private val _exitIpState = MutableStateFlow<ExitIpState>(ExitIpState.Unavailable)
+    val exitIpState: StateFlow<ExitIpState> = _exitIpState.asStateFlow()
+    private var exitIpFetchJob: Job? = null
+    private var lastExitIpFetchKey: Pair<Long, String?>? = null
     @Volatile internal var statsUiActive = false
     internal val trafficMonitor = DashboardTrafficMonitor(viewModelScope) { snapshot ->
         _statsBase.update { current ->
@@ -317,6 +326,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 ) {
                     VpnTileService.persistVpnState(false)
+                    // IPC 已确认服务停了，MMKV 里的旧锚点一并清掉，避免下次接通误认领
+                    VpnStateStore.clearConnectedSinceElapsedMs()
                 }
 
                 val trustedInitialState = resolveTrustedDashboardConnectionState(
@@ -353,6 +364,28 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 .collect {
                     stopPingTest()
                 }
+        }
+
+        // 出口 IP：仅在首次连接成功、切换节点后获取一次，不轮询。
+        // 触发键 =（连接锚点，节点 Id）：锚点变 = 新一次接通；节点变 = 运行中换节点。
+        viewModelScope.launch {
+            combine(connectionState, activeNodeId, _connectedAtElapsedMs) { state, nodeId, connectedAt ->
+                Triple(state, nodeId, connectedAt)
+            }.distinctUntilChanged().collect { (state, nodeId, connectedAt) ->
+                if (state != ConnectionState.Connected || connectedAt == null) {
+                    exitIpFetchJob?.cancel()
+                    exitIpFetchJob = null
+                    lastExitIpFetchKey = null
+                    if (_exitIpState.value != ExitIpState.Unavailable) {
+                        _exitIpState.value = ExitIpState.Unavailable
+                    }
+                    return@collect
+                }
+                val key = connectedAt to nodeId
+                if (key == lastExitIpFetchKey) return@collect
+                lastExitIpFetchKey = key
+                refreshExitIp()
+            }
         }
     }
     /**
@@ -448,7 +481,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
                 if (_connectionState.value != ConnectionState.Connected) {
                     _connectionState.value = ConnectionState.Connected
-                    _connectedAtElapsedMs.value = SystemClock.elapsedRealtime()
+                    // 计时锚点：认领 MMKV 里已有的（主进程被杀重建、VPN 还连着时继续旧计时），
+                    // 没有才按当前时刻打点并持久化；只有真断开才清零重打。
+                    val nowElapsedMs = SystemClock.elapsedRealtime()
+                    val persistedAnchor = VpnStateStore.getConnectedSinceElapsedMs()
+                    val anchor = if (persistedAnchor > 0L && persistedAnchor <= nowElapsedMs) {
+                        persistedAnchor
+                    } else {
+                        VpnStateStore.setConnectedSinceElapsedMs(nowElapsedMs)
+                        nowElapsedMs
+                    }
+                    _connectedAtElapsedMs.value = anchor
                     startTrafficMonitor()
                 }
             }
@@ -521,6 +564,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         if (_connectionState.value != ConnectionState.Idle) {
             _connectionState.value = ConnectionState.Idle
             _connectedAtElapsedMs.value = null
+            VpnStateStore.clearConnectedSinceElapsedMs()
             stopTrafficMonitor()
             trafficMonitor.resetSession()
             stopPingTest()
@@ -1010,6 +1054,33 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         trafficMonitor.stop()
     }
 
+    /**
+     * 拉一次出口 IP（走本地代理，见 ExitIpFetcher）。失败不抛，由 UI 显示“获取失败”。
+     * 若中途已断开，直接丢弃结果，不写回旧值。获取中保持旧值，不闪烁。
+     */
+    private fun refreshExitIp() {
+        exitIpFetchJob?.cancel()
+        exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val proxyPort = settingsRepository.settings.value.proxyPort
+            val ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            if (_connectionState.value != ConnectionState.Connected) return@launch
+            _exitIpState.value = if (ip.isNullOrBlank()) {
+                ExitIpState.Failed
+            } else {
+                ExitIpState.Available(ip)
+            }
+        }
+    }
+
+    /**
+     * 手动重新拉取出口 IP（点 IP 触发）。仅已连接时有效；
+     * 失败显示“获取失败”，可再点。拉取中保持旧值，不闪烁。
+     */
+    fun refreshExitIpManually() {
+        if (_connectionState.value != ConnectionState.Connected) return
+        refreshExitIp()
+    }
+
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()
 
     override fun onCleared() {
@@ -1018,4 +1089,20 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         stopTrafficMonitor()
         stopPingTest()
     }
+}
+
+/** 主界面出口 IP 的三种显示态：未连接（显示“—”）、获取失败、已拿到 IP。 */
+sealed interface ExitIpState {
+    data object Unavailable : ExitIpState
+    data object Failed : ExitIpState
+    data class Available(val ip: String) : ExitIpState
+}
+
+/** 已连接时长格式化为 HH:MM:SS（超过 99 小时继续进位，不截断）。 */
+internal fun formatConnectedDurationHms(durationMs: Long): String {
+    val totalSeconds = (durationMs.coerceAtLeast(0L) / 1000)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 }

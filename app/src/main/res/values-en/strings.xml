@@ -82,6 +82,11 @@
     <string name="dashboard_no_nodes_available">No nodes available</string>
     <string name="dashboard_test_complete">Test complete</string>
     <string name="dashboard_config_generation_failed">Config generation failed</string>
+    <string name="dashboard_connected_duration">Connected</string>
+    <string name="dashboard_exit_ip">Exit IP</string>
+    <string name="dashboard_exit_ip_failed">Failed to fetch</string>
+    <string name="dashboard_exit_ip_show">Show IP</string>
+    <string name="dashboard_exit_ip_hide">Hide IP</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
