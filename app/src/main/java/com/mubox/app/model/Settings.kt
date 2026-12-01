@@ -23,7 +23,7 @@ data class AppSettings(
 
     @SerializedName("tunEnabled") val tunEnabled: Boolean = true,
     @SerializedName("trafficCaptureMode") val trafficCaptureMode: TrafficCaptureMode? = TrafficCaptureMode.VPN,
-    @SerializedName("ipVersionMode") val ipVersionMode: IpVersionMode = IpVersionMode.DUAL_STACK,
+    @SerializedName("ipVersionMode") val ipVersionMode: IpVersionMode = IpVersionMode.IPV4_ONLY,
     // Throughput defaults:
     // - 1280 is IPv6 minimum MTU, safe but often reduces throughput.
     @SerializedName("tunMtu") val tunMtu: Int = 1500,
