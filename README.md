@@ -12,13 +12,13 @@
 
 </div>
 
-自编裁剪的 sing-box 内核 + 应用层同步精简，只保留六个协议：**VLESS、Hysteria2、Trojan、AnyTLS、SOCKS、HTTP**。其余协议已彻底移除；订阅中遇到被移除的节点会自动跳过并计数，不影响整表导入。
+自编裁剪的 sing-box 内核 + 应用层同步精简，只保留 **VLESS、Hysteria2、Trojan、AnyTLS、SOCKS、HTTP** 六种协议；其余协议彻底移除，订阅中遇到被移除的节点会自动跳过并计数，不影响整表导入。
 
-当前版本 **v1.0.9**：内核升级到 sing-box 1.15.0-alpha.15，启用全新的 sing-tun TCP/IP 栈（替代 gVisor）；TUN 栈选择已移除，默认即新栈。
+当前版本 **v1.0.9**：基于 sing-box 1.15.0-alpha.15，启用全新 sing-tun TCP/IP 栈（替代 gVisor）；TUN 栈选择已移除，默认即新栈。
 
 ## 下载
 
-到 [Releases](https://github.com/smallmu1022-pixel/MuBox-Slim/releases) 下载最新 APK；已装用户可在 App 内检查更新直接升级。
+到 [Releases](https://github.com/smallmu1022-pixel/MuBox-Slim/releases) 下载最新 APK。v1.0.5 及之后版本为同一签名，可在 App 内检查更新覆盖安装；v1.0.4 及更早版本换过签名，需先备份订阅和配置、卸载旧版后再安装。
 
 | 项目 | 说明 |
 |:---|:---|
@@ -32,14 +32,14 @@
 
 | 协议 | 链接格式 | 支持特性 |
 |:---|:---|:---|
-| **VLESS** | `vless://` | REALITY、Vision（XTLS Flow）、uTLS 指纹、**enc 后量子加密（mlkem768x25519plus）** |
+| **VLESS** | `vless://` | REALITY、Vision（XTLS Flow）、uTLS 指纹 |
 | **Hysteria2** | `hysteria2://` | QUIC、端口跳跃、拥塞控制 |
 | **Trojan** | `trojan://` | TLS、Mux、Trojan-Go 兼容 |
 | **AnyTLS** | `anytls://` | 通用 TLS 封装、流量混淆 |
 | **SOCKS** | `socks5://` / `socks://` | SOCKS5 代理 |
 | **HTTP** | `http://` / `https://` | HTTP / HTTPS 代理 |
 
-已移除的协议（原版有、精简版无）：VMess、Shadowsocks、Hysteria（一代）、TUIC、WireGuard、SSH、Naive、Snell、Tor、ShadowTLS、ssmapi。导入含这些节点的订阅时会自动跳过并给出计数，其余节点正常导入。
+已移除的协议（原版有、精简版无）：VMess、Shadowsocks、Hysteria（一代）、TUIC、WireGuard、SSH、Naive、Snell、Tor、ShadowTLS、ssmapi、MASQUE、Tailcat。导入含这些节点的订阅时会自动跳过并给出计数，其余节点正常导入。
 
 ## 与原版 KunBox 对比
 
@@ -49,7 +49,7 @@
 | arm64 安装包 | 约 27.4 MB | 约 18.7 MB（−32%） |
 | 架构 | arm64＋32 位双包 | 仅 arm64 单包 |
 | 最低系统 | Android 7.0 | Android 16 |
-| 内核 | sing-box 官方全量 | 自编裁剪 1.15.0-alpha.15＋自维护补丁（含 VLESS enc 加密支持） |
+| 内核 | sing-box 官方全量 | 自编裁剪 1.15.0-alpha.15＋自维护补丁 |
 | 签名 | 原作者签名 | Slim 独立签名（与原版、MuBox 互不覆盖） |
 
 ## 保留功能
@@ -58,7 +58,7 @@
 
 ## 局域网订阅
 
-订阅不一定非要放在公网上：放在家里 NAS、路由器或小主机上的订阅（`http://192.168.x.x:端口/...` 这类局域网地址）可直接导入与更新，导入、更新、重定向全流程均已真机验证。放行范围严格限定在局域网网段，公网明文（http）订阅仍然禁止。
+订阅不一定非要放在公网上：放在家里 NAS、路由器或小主机上的订阅（`http://192.168.x.x:端口/...` 这类局域网地址）可直接导入与更新。该路径代码链路已核对，真机联网、认证、重定向与压缩响应等场景仍待回归。放行范围严格限定在局域网网段，公网明文（http）订阅仍然禁止。
 
 ## 来源与致谢
 
