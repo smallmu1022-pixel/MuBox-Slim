@@ -653,6 +653,10 @@ internal fun ConfigRepository.Companion.resolveSubscriptionUpdateBudgetSeconds(c
         ?: AppSettings().subscriptionUpdateTimeout.toLong()
 }
 
+// 单次订阅尝试的超时上限（秒）：某个 UA 响应慢时，不把整段预算耗光，
+// 尽快换下一个 UA；总预算仍由订阅更新超时设置控制。
+internal val SUBSCRIPTION_PER_ATTEMPT_TIMEOUT_SECONDS = 10L
+
 internal fun ConfigRepository.Companion.resolveSubscriptionAttemptTimeoutBudget(
     totalBudgetSeconds: Long,
     elapsedMs: Long
@@ -662,11 +666,12 @@ internal fun ConfigRepository.Companion.resolveSubscriptionAttemptTimeoutBudget(
     if (remainingMs <= 0L) return null
 
     val remainingSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+    val perAttemptSeconds = minOf(remainingSeconds, SUBSCRIPTION_PER_ATTEMPT_TIMEOUT_SECONDS).coerceAtLeast(1L)
     return SubscriptionAttemptTimeoutBudget(
-        connectTimeoutSeconds = remainingSeconds,
-        readTimeoutSeconds = remainingSeconds,
-        writeTimeoutSeconds = remainingSeconds,
-        callTimeoutSeconds = remainingSeconds
+        connectTimeoutSeconds = perAttemptSeconds,
+        readTimeoutSeconds = perAttemptSeconds,
+        writeTimeoutSeconds = perAttemptSeconds,
+        callTimeoutSeconds = perAttemptSeconds
     )
 }
 

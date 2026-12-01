@@ -9,6 +9,7 @@ import com.mubox.app.database.entity.NodeLatencyEntity
 import com.mubox.app.database.entity.ProfileEntity
 import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.model.*
+import com.mubox.app.utils.parser.NodeLinkParser
 import com.mubox.app.utils.parser.SubscriptionManager
 import java.io.File
 import java.net.SocketTimeoutException
@@ -398,6 +399,10 @@ internal fun ConfigRepository.parseSubscriptionResponse(
         Log.w(ConfigRepository.TAG, "Failed to parse subscription response with UA '$userAgent'")
         return ConfigRepositorySubscriptionAttemptResult()
     }
+    if (config.outbounds.none { it.type.lowercase() in NodeLinkParser.SUPPORTED_PROXY_OUTBOUND_TYPES }) {
+        Log.w(ConfigRepository.TAG, "Subscription response has no usable nodes with UA '$userAgent'")
+        return ConfigRepositorySubscriptionAttemptResult(parsedButNoValidNodes = true)
+    }
 
     val headerUserInfo = parseSubscriptionUserInfo(subscriptionUserInfoHeader, responseBody)
     val outboundUserInfo = parseUserInfoFromOutbounds(config.outbounds)
@@ -646,6 +651,7 @@ internal fun ConfigRepository.fetchAndParseSubscription(
     onProgress: (String) -> Unit = {},
     onStageChanged: (SubscriptionUpdateStage) -> Unit = {}): ConfigRepositoryFetchResult? {
     var lastError: Exception? = null
+    var sawNoValidNodes = false
     val host = ConfigRepository.extractSubscriptionHost(url) ?: "unknown"
     val rememberedUserAgent = getRememberedSubscriptionUserAgent(url)
     val userAgents = buildSubscriptionUserAgents(url)
@@ -705,6 +711,12 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 clearSubscriptionUserAgentFailure(host, userAgent)
                 return fetchResult
             }
+            if (attemptResult.parsedButNoValidNodes) {
+                sawNoValidNodes = true
+                // 该 UA 拿到的格式里没有可用节点：记一次失败，
+                // 下次拉取不再优先试它（熔断 10 分钟），直接试能用的 UA。
+                recordSubscriptionUserAgentFailure(host, userAgent)
+            }
             if (attemptResult.shouldStopFallback) {
                 lastError = attemptResult.terminalError
                 logSubscriptionFallbackStopped(
@@ -733,6 +745,9 @@ internal fun ConfigRepository.fetchAndParseSubscription(
     lastError?.let {
         Log.e(ConfigRepository.TAG, "All User-Agent attempts failed", it)
         throw it
+    }
+    if (sawNoValidNodes) {
+        throw Exception(context.getString(R.string.nodes_no_valid_found))
     }
     return null
 }

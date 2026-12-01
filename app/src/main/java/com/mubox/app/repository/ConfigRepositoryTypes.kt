@@ -43,7 +43,9 @@ data class ConfigRepositoryFetchResult(
 data class ConfigRepositorySubscriptionAttemptResult(
     val fetchResult: ConfigRepositoryFetchResult? = null,
     val shouldStopFallback: Boolean = false,
-    val terminalError: Exception? = null
+    val terminalError: Exception? = null,
+    // 本次已解析出配置，但其中没有瘦身版可用的节点（只剩分组选择器等）。
+    val parsedButNoValidNodes: Boolean = false
 )
 
 data class ConfigRepositoryRunOutboundsContext(

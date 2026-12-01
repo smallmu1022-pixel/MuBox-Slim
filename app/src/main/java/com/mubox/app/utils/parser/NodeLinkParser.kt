@@ -26,6 +26,13 @@ class NodeLinkParser(internal val gson: Gson) {
             "ssh", "naive", "snell", "tor", "shadowtls", "ssmapi"
         )
 
+        // 瘦身版可用的出站协议（与 extractNodesFromConfig 的 proxyTypes 一致）。
+        // 订阅拉取是否成功，应以“是否含可用节点”判定，而非“是否有出站”：
+        // 只剩分组选择器的配置也算非空，会误让 UA 轮询提前停止。
+        internal val SUPPORTED_PROXY_OUTBOUND_TYPES = setOf(
+            "vless", "trojan", "hysteria2", "anytls", "http", "socks"
+        )
+
         internal val REMOVED_LINK_SCHEMES = linkedMapOf(
             "vmess://" to "VMess",
             "ss://" to "Shadowsocks",
