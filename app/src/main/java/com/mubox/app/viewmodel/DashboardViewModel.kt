@@ -1092,7 +1092,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 }
 
 /** 主界面出口 IP 的三种显示态：未连接（显示“—”）、获取失败、已拿到 IP。 */
-internal sealed interface ExitIpState {
+sealed interface ExitIpState {
     data object Unavailable : ExitIpState
     data object Failed : ExitIpState
     data class Available(val ip: String) : ExitIpState
