@@ -22,6 +22,7 @@ class RootPacketPlanBehaviorTest {
     @Suppress("LongMethod")
     fun tcpUdpAndDnsStayInTheirUidLaneWhileGenericUsesProxy() {
         val settings = AppSettings(
+            ipVersionMode = com.mubox.app.model.IpVersionMode.DUAL_STACK,
             trafficCaptureMode = TrafficCaptureMode.ROOT_TRANSPARENT,
             routingMode = RoutingMode.RULE
         )

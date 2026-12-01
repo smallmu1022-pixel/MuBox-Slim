@@ -524,7 +524,7 @@ abstract class ConfigRepositoryTestPart8 : ConfigRepositoryTestPart7() {
 
     @Test
     fun testRootCaptureRulesUseTproxyInbound() {
-        val settings = AppSettings(trafficCaptureMode = TrafficCaptureMode.ROOT_TRANSPARENT)
+        val settings = AppSettings(ipVersionMode = IpVersionMode.DUAL_STACK, trafficCaptureMode = TrafficCaptureMode.ROOT_TRANSPARENT)
         val routeRules = ConfigRepository.buildHijackDnsRulesStatic(settings)
         val dnsRules = ConfigRepository.buildTunFakeIpDnsRulesStatic(true, settings)
 
