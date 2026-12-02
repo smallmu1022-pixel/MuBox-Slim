@@ -191,7 +191,7 @@ class VpnNotificationManager(
 
         if (state.isStopping) {
             return buildNotificationBuilder()
-                .setContentTitle("MuBox VPN")
+                .setContentTitle(state.activeNodeName ?: "MuBox VPN")
                 .setContentText(context.getString(R.string.connection_disconnecting))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setOngoing(true)
@@ -253,7 +253,7 @@ class VpnNotificationManager(
         }
 
         return buildNotificationBuilder()
-            .setContentTitle("MuBox VPN - $nodeName")
+            .setContentTitle(nodeName)
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(mainPendingIntent)
