@@ -171,25 +171,20 @@ internal suspend fun CommandManager.awaitCommandLogStream(
                 disconnected.onAwait { true to it }
             }
         }
+        // 日志通道是事件驱动推送（核心有日志行时才推 writeLogs），稳态下长
+        // 时间无日志是正常的，不能按 15 秒静默判死刑——否则每次安静 15 秒
+        // 就会抛错重连日志流、翻一次 readiness，首页跟着闪（预览版日志里
+        // 每 15-30 秒一次日志心跳超时就是这么来的）。
+        // 这里的 15 秒等待只保留作循环节拍：每次醒来执行下面的
+        // requireBaseCommandHeartbeats（STATUS 心跳检查），不能改成无限等待。
+        // 日志流真断开时仍有 disconnected() 回调走 return 触发重连，不依赖
+        // 这条静默检查；commandLogHeartbeatAtMs 的打点保留，供诊断快照的
+        // logAge 使用。
         if (result == null) {
-            val stale = synchronized(runtimeAccess) {
+            synchronized(runtimeAccess) {
                 if (!isCommandLogSessionActiveLocked(generation)) {
                     throw CancellationException("Command runtime changed")
                 }
-                // Suspend/resume can expire the coroutine timer before queued heartbeats are consumed.
-                CommandManager.isCommandHeartbeatStale(
-                    commandLogHeartbeatAtMs.takeIf { it > 0L } ?: commandSessionStartedAtMs,
-                    SystemClock.uptimeMillis(),
-                    CommandManager.COMMAND_LOG_HEARTBEAT_TIMEOUT_MS
-                )
-            }
-            if (stale) {
-                val diagnostic = controlChannelDiagnosticSnapshot(generation)
-                Log.e(CommandManager.TAG, "[COMMAND_DIAG] event=heartbeat_timeout $diagnostic")
-                LogRepository.getInstance().addAlwaysLog(
-                    "ERROR [COMMAND_DIAG] event=heartbeat_timeout $diagnostic"
-                )
-                error("Command log heartbeat timeout")
             }
         }
         if (result?.first == true) return result.second
