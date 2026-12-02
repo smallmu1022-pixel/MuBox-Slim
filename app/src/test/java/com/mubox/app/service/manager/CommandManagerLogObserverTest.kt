@@ -17,11 +17,15 @@ class CommandManagerLogObserverTest {
             .readText(Charsets.UTF_8)
         val stream = source.substringAfter("internal suspend fun CommandManager.awaitCommandLogStream(")
             .substringBefore("internal fun CommandManager.requireBaseCommandHeartbeats")
-        val timeout = stream.substringAfter("if (result == null)")
-        assertTrue(timeout.contains("CommandManager.isCommandHeartbeatStale("))
-        assertTrue(timeout.contains("SystemClock.uptimeMillis()"))
-        assertTrue(timeout.contains("if (stale)"))
+        // 日志通道静默不再判死刑：15 秒等待只作循环节拍，超时仅确认会话是否还在，
+        // 不再做静默检查、不再抛错、不再写心跳超时诊断。
+        assertTrue(stream.contains("withTimeoutOrNull(CommandManager.COMMAND_LOG_HEARTBEAT_TIMEOUT_MS)"))
         assertTrue(stream.contains("requireBaseCommandHeartbeats(generation)"))
+        assertTrue(stream.contains("if (!isCommandLogSessionActiveLocked(generation))"))
+        assertTrue(stream.contains("throw CancellationException(\"Command runtime changed\")"))
+        assertTrue(!stream.contains("Command log heartbeat timeout"))
+        assertTrue(!stream.contains("event=heartbeat_timeout"))
+        assertTrue(!stream.contains("CommandManager.isCommandHeartbeatStale("))
     }
 
     @Test
