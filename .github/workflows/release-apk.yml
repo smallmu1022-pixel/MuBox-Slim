@@ -166,6 +166,8 @@ jobs:
           printf '%s\n' "$CERT" | grep -qi "$EXPECTED_CERT_SHA256" || { echo 'signer fingerprint mismatch' >&2; exit 1; }
 
       - name: Generate version.json manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK=$(find dist -type f -name '*.apk' -print -quit)
@@ -173,7 +175,11 @@ jobs:
           APK_NAME=$(basename "$APK")
           APK_SIZE=$(stat -c%s "$APK")
           APK_SHA256=$(sha256sum "$APK" | awk '{print $1}')
-          python3 - "$APK_NAME" "$APK_SIZE" "$APK_SHA256" <<'PYEOF'
+          # The release (with its Chinese notes) is published before the tag
+          # triggers this workflow; read its body so the in-app updater can
+          # show it. Missing release or empty body falls back to null.
+          NOTES=$(gh api "repos/${{ github.repository }}/releases/tags/${{ github.ref_name }}" --jq '.body // ""' 2>/dev/null || echo "")
+          python3 - "$APK_NAME" "$APK_SIZE" "$APK_SHA256" "$NOTES" <<'PYEOF'
           import json, os, sys
           manifest = {
               "versionCode": int(os.environ["VERSION_CODE"]),
@@ -181,7 +187,7 @@ jobs:
               "apkName": sys.argv[1],
               "apkSize": int(sys.argv[2]),
               "apkSha256": sys.argv[3],
-              "notes": None,
+              "notes": sys.argv[4] if sys.argv[4] else None,
               "releaseUrl": "https://github.com/smallmu1022-pixel/MuBox-Slim/releases/tag/" + os.environ["VERSION_NAME"],
           }
           with open("dist/version.json", "w", encoding="utf-8") as f:
