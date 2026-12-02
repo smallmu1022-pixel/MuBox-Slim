@@ -203,10 +203,18 @@ internal fun CommandManager.requireBaseCommandHeartbeats(generation: Long) {
             throw CancellationException("Command runtime changed")
         }
         val now = SystemClock.uptimeMillis()
+        // 只有 STATUS 是周期性推送的心跳通道（内核约每秒推一次流量状态）；
+        // GROUP / CONNECTIONS 是事件驱动推送（分组变化、连接变化时才推），
+        // 稳态下长时间无推送是正常的，不能按 15 秒静默判死刑——
+        // 否则每次重建会话后 15 秒就会误判通道丢失、重建会话、无限循环，
+        // 首页在“已连接/保护中”之间来回闪。
+        // 通道真断开时仍有 disconnected() 回调走 markBaseCommandHealth(ready=false)
+        // 触发恢复，不依赖这条静默检查。
         CommandManager.BaseCommandChannel.entries.filter { channel ->
-            CommandManager.isBaseCommandChannelStale(
-                baseCommandHeartbeatAtMs[channel], commandSessionStartedAtMs, now
-            )
+            channel == CommandManager.BaseCommandChannel.STATUS &&
+                CommandManager.isBaseCommandChannelStale(
+                    baseCommandHeartbeatAtMs[channel], commandSessionStartedAtMs, now
+                )
         }.also { stale ->
             if (stale.isNotEmpty()) {
                 readyBaseCommandChannels.removeAll(stale.toSet())

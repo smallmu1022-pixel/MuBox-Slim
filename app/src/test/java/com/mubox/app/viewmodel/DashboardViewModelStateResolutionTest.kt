@@ -19,9 +19,14 @@ class DashboardViewModelStateResolutionTest {
             .readText(Charsets.UTF_8)
         val stateSetter = source.substringAfter("internal fun setConnectionState(newState: ConnectionState)")
             .substringBefore("internal fun performDisconnect()")
-        val connectingBranch = stateSetter.substringAfter("if (newState == ConnectionState.Connecting)")
-            .substringBefore("if (_connectionState.value != newState)")
+        // Connecting 已是独立的 when 分支（旧的 else 内嵌 if (newState == ...) 已拆掉）
+        val connectingBranch = stateSetter.substringAfter("ConnectionState.Connecting -> {")
+            .substringBefore("else -> {")
+        // 宽限期只在真正切入 Connecting 时打点，重复心跳不续期
         assertTrue(connectingBranch.contains("if (_connectionState.value != ConnectionState.Connecting)"))
+        // 已连接时的瞬时 Connecting 先防抖：重复心跳直接返回，不续宽限期、不翻状态
+        assertTrue(connectingBranch.contains("if (pendingConnectingJob?.isActive == true) return"))
+        assertTrue(connectingBranch.contains("delay(CONNECTING_DEBOUNCE_MS)"))
         assertFalse(stateSetter.contains("if (newState == ConnectionState.Disconnecting"))
         val readyBranch = source.substringAfter("INFO [Startup] ui_ready service_wait_ms=")
             .substringBefore("val err = SingBoxRemote.lastError.value")

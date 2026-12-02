@@ -70,6 +70,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         internal const val TAG = "DashboardViewModel"
         internal const val START_STOPPED_CONFIRM_MS = 5_000L
         internal const val START_MONITOR_TIMEOUT_MS = 60_000L
+        internal const val CONNECTING_DEBOUNCE_MS = 2_000L
         private const val START_REBIND_INTERVAL_MS = 2_000L
 
         internal fun shouldReportStartError(currentError: String?): Boolean {
@@ -375,10 +376,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 if (state != ConnectionState.Connected || connectedAt == null) {
                     exitIpFetchJob?.cancel()
                     exitIpFetchJob = null
-                    lastExitIpFetchKey = null
-                    if (_exitIpState.value != ExitIpState.Unavailable) {
-                        _exitIpState.value = ExitIpState.Unavailable
+                    if (connectedAt == null) {
+                        // 真断开（连接锚点已清零）：清掉已取的 IP，下次接通重新拉
+                        lastExitIpFetchKey = null
+                        if (_exitIpState.value != ExitIpState.Unavailable) {
+                            _exitIpState.value = ExitIpState.Unavailable
+                        }
+                    } else if (_exitIpState.value !is ExitIpState.Available) {
+                        // 瞬时抖动且还没拿到 IP：只清键，回来后重新拉
+                        lastExitIpFetchKey = null
                     }
+                    // 瞬时抖动且已有 IP：键和显示都保留，回来后不再重复拉取
                     return@collect
                 }
                 val key = connectedAt to nodeId
@@ -395,6 +403,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     // 2025-fix: 用于处理连接状态变更的防抖 Job
     private var pendingIdleJob: Job? = null
+    private var pendingConnectingJob: Job? = null
     internal var startGraceUntilElapsedMs: Long? = null
     private var refreshStateJob: Job? = null
     internal var startCoreJob: Job? = null
@@ -477,6 +486,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 // 如果有挂起的"变更为Idle"的任务，立即取消，说明是虚惊一场
                 pendingIdleJob?.cancel()
                 pendingIdleJob = null
+                // 瞬时 Connecting 抖动也在宽限期内恢复了，同样算虚惊一场
+                pendingConnectingJob?.cancel()
+                pendingConnectingJob = null
                 startGraceUntilElapsedMs = null
 
                 if (_connectionState.value != ConnectionState.Connected) {
@@ -496,6 +508,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             ConnectionState.Idle -> {
+                pendingConnectingJob?.cancel()
+                pendingConnectingJob = null
                 // 如果当前是已连接，不要立即断开，而是延迟执行
                 if (_connectionState.value == ConnectionState.Connected) {
                     // 如果已经在等待断开，不要重复创建
@@ -543,16 +557,38 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     performDisconnect()
                 }
             }
-            else -> {
-                // 其他状态（Connecting/Disconnecting/Error）直接更新
-                pendingIdleJob?.cancel()
-                if (newState == ConnectionState.Connecting) {
-                    if (_connectionState.value != ConnectionState.Connecting) {
-                        startGraceUntilElapsedMs = SystemClock.elapsedRealtime() + START_MONITOR_TIMEOUT_MS
+            ConnectionState.Connecting -> {
+                // 已连接时短暂的 Connecting 抖动先等一等（控制通道重建等瞬时波动），
+                // 2 秒内恢复就当没发生过，避免首页来回闪、出口 IP 重复拉取。
+                if (_connectionState.value == ConnectionState.Connected) {
+                    if (pendingConnectingJob?.isActive == true) return
+                    pendingConnectingJob = viewModelScope.launch {
+                        delay(CONNECTING_DEBOUNCE_MS)
+                        pendingConnectingJob = null
+                        // 宽限期结束仍未恢复，才真正翻成 Connecting
+                        if (_connectionState.value == ConnectionState.Connected &&
+                            resolveDashboardConnectionState(SingBoxRemote.state.value) != ConnectionState.Connected
+                        ) {
+                            _connectionState.value = ConnectionState.Connecting
+                            startGraceUntilElapsedMs = SystemClock.elapsedRealtime() + START_MONITOR_TIMEOUT_MS
+                        }
                     }
-                } else {
-                    startGraceUntilElapsedMs = null
+                    return
                 }
+                pendingIdleJob?.cancel()
+                if (_connectionState.value != ConnectionState.Connecting) {
+                    startGraceUntilElapsedMs = SystemClock.elapsedRealtime() + START_MONITOR_TIMEOUT_MS
+                }
+                if (_connectionState.value != newState) {
+                    _connectionState.value = newState
+                }
+            }
+            else -> {
+                // 其他状态（Disconnecting/Error）直接更新
+                pendingIdleJob?.cancel()
+                pendingConnectingJob?.cancel()
+                pendingConnectingJob = null
+                startGraceUntilElapsedMs = null
                 if (_connectionState.value != newState) {
                     _connectionState.value = newState
                 }
