@@ -279,7 +279,7 @@ class ConfigRepositoryRoutingP1Test {
     }
 
     @Test
-    fun globalModesIgnoreEveryUserRuleFamily() {
+    fun globalProxyIgnoresEveryUserRuleFamily() {
         val base = listOf(RouteRule(action = "sniff"))
         val userRule = listOf(RouteRule(domain = listOf("example.cn"), outbound = "direct"))
 
@@ -292,18 +292,8 @@ class ConfigRepositoryRoutingP1Test {
             customRuleSetRules = userRule,
             defaultRuleCatchAll = listOf(RouteRule(outbound = "PROXY"))
         )
-        val directRules = ConfigRepository.selectRunRouteRulesStatic(
-            settings = AppSettings(routingMode = RoutingMode.GLOBAL_DIRECT),
-            baseRules = base,
-            bypassLanRules = userRule,
-            customDomainRules = userRule,
-            appRoutingRules = userRule,
-            customRuleSetRules = userRule,
-            defaultRuleCatchAll = listOf(RouteRule(outbound = "PROXY"))
-        )
 
         assertEquals(base, proxyRules)
-        assertEquals(base + RouteRule(outbound = "direct"), directRules)
     }
 
     @Test

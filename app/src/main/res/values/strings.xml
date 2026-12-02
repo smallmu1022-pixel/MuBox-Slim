@@ -658,9 +658,8 @@
     <string name="main_restart">重启</string>
 
     <!-- Enum: RoutingMode -->
-    <string name="routing_mode_rule">规则模式</string>
+    <string name="routing_mode_rule">智能分流</string>
     <string name="routing_mode_global_proxy">全局代理</string>
-    <string name="routing_mode_global_direct">全局直连</string>
 
     <!-- Enum: DefaultRule -->
     <string name="default_rule_direct">直连</string>

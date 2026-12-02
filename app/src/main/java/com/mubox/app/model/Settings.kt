@@ -247,8 +247,7 @@ enum class DnsStrategy(@StringRes val displayNameRes: Int) {
 
 enum class RoutingMode(@StringRes val displayNameRes: Int) {
     @SerializedName("RULE") RULE(R.string.routing_mode_rule),
-    @SerializedName("GLOBAL_PROXY") GLOBAL_PROXY(R.string.routing_mode_global_proxy),
-    @SerializedName("GLOBAL_DIRECT") GLOBAL_DIRECT(R.string.routing_mode_global_direct);
+    @SerializedName("GLOBAL_PROXY") GLOBAL_PROXY(R.string.routing_mode_global_proxy);
 
     companion object {
     }

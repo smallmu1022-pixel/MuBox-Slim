@@ -671,9 +671,8 @@
     <string name="main_restart">Restart</string>
 
     <!-- Enum: RoutingMode -->
-    <string name="routing_mode_rule">Rule Mode</string>
+    <string name="routing_mode_rule">Smart Split</string>
     <string name="routing_mode_global_proxy">Global Proxy</string>
-    <string name="routing_mode_global_direct">Global Direct</string>
 
     <!-- Enum: DefaultRule -->
     <string name="default_rule_direct">Direct</string>

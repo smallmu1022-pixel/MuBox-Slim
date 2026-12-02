@@ -107,7 +107,7 @@ class SingBoxCoreLatencyPathTest {
         ) { server ->
             ConfigRepository.sanitizeInjectedDnsServerForRuntime(
                 server = server,
-                routingMode = RoutingMode.GLOBAL_DIRECT,
+                routingMode = RoutingMode.RULE,
                 proxyDetourTag = "direct"
             )
         }

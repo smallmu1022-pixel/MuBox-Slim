@@ -12,6 +12,7 @@ import com.mubox.app.model.AppSettings
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.LatencyTestMethod
 import com.mubox.app.model.RuleSetOutboundMode
+import com.mubox.app.model.RoutingMode
 import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.repository.normalizeExclusiveAppAssignments
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ class SettingsStore private constructor(context: Context) {
         internal fun migrateSettings(version: Int, settings: AppSettings): AppSettings {
             // Normalize nullable legacy data before any copy-based migrations; explicit saved choices remain unchanged.
             var result = normalizeLatencyTestMethod(settings)
+            result = normalizeRoutingMode(result)
             result = migrateEarlySettings(version, result)
             result = migrateRoutingAndDnsSettings(version, result)
             result = migrateFakeIpRange(version, result)
@@ -197,6 +199,16 @@ class SettingsStore private constructor(context: Context) {
             if (normalized == current) return settings
             Log.i(TAG, "Normalized legacy latency test method $current -> $normalized")
             return settings.copy(latencyTestMethod = normalized)
+        }
+
+        private fun normalizeRoutingMode(settings: AppSettings): AppSettings {
+            // Gson reads an enum value removed in a later version as null; a plain
+            // read of the field is safe, but any `when` on it would crash, so
+            // recover here first.
+            val current: RoutingMode? = runCatching { settings.routingMode }.getOrNull()
+            if (current != null) return settings
+            Log.w(TAG, "Recovering missing routing mode to RULE")
+            return settings.copy(routingMode = RoutingMode.RULE)
         }
 
         private fun recoverLatencyTestUrl(settings: AppSettings): AppSettings {

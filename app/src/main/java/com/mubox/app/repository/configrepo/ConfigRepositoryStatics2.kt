@@ -222,7 +222,6 @@ internal fun ConfigRepository.Companion.selectRunRouteRulesStatic(
 ): List<RouteRule> {
     return when (settings.routingMode) {
         RoutingMode.GLOBAL_PROXY -> baseRules
-        RoutingMode.GLOBAL_DIRECT -> baseRules + listOf(RouteRule(outbound = "direct"))
         RoutingMode.RULE -> baseRules + bypassLanRules + appRoutingRules + customDomainRules +
             customRuleSetRules + defaultRuleCatchAll
     }

@@ -56,16 +56,9 @@ private typealias RequestLocalNetworkPermission = ((() -> Unit) -> Unit)
 
 private fun handleRoutingModeSelect(
     mode: RoutingMode,
-    settingsViewModel: SettingsViewModel,
-    requestLocalNetworkPermission: RequestLocalNetworkPermission
+    settingsViewModel: SettingsViewModel
 ) {
-    if (mode == RoutingMode.GLOBAL_DIRECT) {
-        requestLocalNetworkPermission {
-            settingsViewModel.setRoutingMode(mode)
-        }
-    } else {
-        settingsViewModel.setRoutingMode(mode)
-    }
+    settingsViewModel.setRoutingMode(mode)
 }
 
 private fun handleDefaultRuleSelect(
@@ -167,7 +160,7 @@ fun RoutingSettingsScreen(
             selectedIndex = RoutingMode.entries.indexOf(settings.routingMode).coerceAtLeast(0),
             onSelect = { index ->
                 val mode = RoutingMode.entries[index]
-                handleRoutingModeSelect(mode, settingsViewModel, requestLocalNetworkPermission)
+                handleRoutingModeSelect(mode, settingsViewModel)
                 showModeDialog = false
             },
             onDismiss = { showModeDialog = false }

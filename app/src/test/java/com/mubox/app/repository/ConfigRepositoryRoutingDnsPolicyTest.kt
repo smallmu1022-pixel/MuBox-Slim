@@ -409,9 +409,6 @@ class ConfigRepositoryRoutingDnsPolicyTest {
 
     @Test
     fun routingModesShareTheSameUserRuleScopesForRouteAndDns() {
-        assertFalse(ConfigRepository.shouldApplyCustomAndAppRules(RoutingMode.GLOBAL_DIRECT))
-        assertFalse(ConfigRepository.shouldApplyRuleSetRules(RoutingMode.GLOBAL_DIRECT))
-
         assertFalse(ConfigRepository.shouldApplyCustomAndAppRules(RoutingMode.GLOBAL_PROXY))
         assertFalse(ConfigRepository.shouldApplyRuleSetRules(RoutingMode.GLOBAL_PROXY))
 

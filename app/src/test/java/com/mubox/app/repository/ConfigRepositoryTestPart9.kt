@@ -77,14 +77,15 @@ open class ConfigRepositoryTestPart9 : ConfigRepositoryTestPart8() {
     }
 
     @Test
-    override fun testSanitizeInjectedDnsServerSkipsInGlobalDirectMode() {
+    override fun testSanitizeInjectedDnsServerSkipsDirectTaggedServer() {
         val server = com.mubox.app.model.DnsServer(
             tag = "leak", type = "udp", server = "1.1.1.1"
         )
         val result = ConfigRepository.sanitizeInjectedDnsServerForRuntime(
             server = server,
-            routingMode = RoutingMode.GLOBAL_DIRECT,
-            proxyDetourTag = "node-hk"
+            routingMode = RoutingMode.RULE,
+            proxyDetourTag = "node-hk",
+            directDnsServerTags = setOf("leak")
         )
         assertNull(result.detour)
     }
