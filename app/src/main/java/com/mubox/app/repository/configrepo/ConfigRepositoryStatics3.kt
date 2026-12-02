@@ -364,7 +364,6 @@ internal fun ConfigRepository.Companion.buildIcmpEchoRulesStatic(settings: AppSe
     if (!settings.icmpEchoRoutingEnabled) return emptyList()
 
     return when (settings.routingMode) {
-        RoutingMode.GLOBAL_DIRECT -> listOf(RouteRule(networkRaw = listOf("icmp"), outbound = "direct"))
         RoutingMode.GLOBAL_PROXY -> listOf(RouteRule(networkRaw = listOf("icmp"), outbound = "direct"))
         RoutingMode.RULE -> when (settings.defaultRule) {
             DefaultRule.DIRECT -> listOf(RouteRule(networkRaw = listOf("icmp"), outbound = "direct"))
@@ -851,7 +850,6 @@ internal fun ConfigRepository.Companion.resolveRunDnsFinalServerForTest(
     directServerTag: String = "local"): String {
     return when (routingMode) {
         RoutingMode.GLOBAL_PROXY -> stableRemoteServerTag
-        RoutingMode.GLOBAL_DIRECT -> directServerTag
         RoutingMode.RULE -> when (defaultRule) {
             DefaultRule.PROXY -> proxyServerTag
             DefaultRule.DIRECT -> directServerTag
@@ -868,8 +866,7 @@ internal fun ConfigRepository.Companion.sanitizeInjectedDnsServerForRuntime(
     val normalizedServer = normalizeInjectedDnsServer(server)
     val serverTag = normalizedServer.tag?.trim().orEmpty()
     val t = normalizedServer.type?.lowercase().orEmpty()
-    val shouldKeepDirect = routingMode == RoutingMode.GLOBAL_DIRECT ||
-        (serverTag.isNotBlank() && serverTag in directDnsServerTags)
+    val shouldKeepDirect = serverTag.isNotBlank() && serverTag in directDnsServerTags
     val shouldPreserve = shouldKeepDirect ||
         !normalizedServer.detour.isNullOrBlank() ||
         t in setOf("fakeip", "local", "hosts", "dhcp", "resolved")

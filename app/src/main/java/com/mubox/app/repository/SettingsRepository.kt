@@ -738,6 +738,10 @@ class SettingsRepository(context: Context) {
             val normalized = imported.copy(
                 trafficCaptureMode = imported.resolvedTrafficCaptureMode(),
                 tunEnabled = imported.resolvedTrafficCaptureMode() == TrafficCaptureMode.VPN,
+                // A backup written before the mode was removed may still carry the
+                // deleted value; Gson reads it as null, so fall back to RULE here
+                // instead of letting a null routing mode reach memory.
+                routingMode = runCatching { imported.routingMode }.getOrNull() ?: RoutingMode.RULE,
                 appThemeStyle = AppThemeStyle.DEFAULT,
                 fakeIpRange = normalizeFakeIpRange(imported),
                 proxyPort = sanitizeProxyPort(imported.proxyPort),

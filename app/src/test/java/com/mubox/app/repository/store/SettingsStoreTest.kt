@@ -9,6 +9,7 @@ import com.mubox.app.model.AppInfo
 import com.mubox.app.model.AppRule
 import com.mubox.app.model.LatencyTestMethod
 import com.mubox.app.model.RuleSetOutboundMode
+import com.mubox.app.model.RoutingMode
 import com.mubox.app.model.TrafficCaptureMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -221,6 +222,15 @@ class SettingsStoreTest {
         val migrated = SettingsStore.migrateSettings(version = SettingsEntity.CURRENT_VERSION, settings = settings)
 
         assertEquals(AppSettings.DEFAULT_FAKE_IP_RANGE, migrated.fakeIpRange)
+    }
+
+    @Test
+    fun testMigrateSettingsRecoversNullRoutingModeToRule() {
+        val settings = Gson().fromJson("""{"routingMode":null}""", AppSettings::class.java)
+
+        val migrated = SettingsStore.migrateSettings(version = SettingsEntity.CURRENT_VERSION, settings = settings)
+
+        assertEquals(RoutingMode.RULE, migrated.routingMode)
     }
 
     @Test

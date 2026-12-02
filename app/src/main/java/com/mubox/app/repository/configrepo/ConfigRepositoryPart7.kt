@@ -75,7 +75,6 @@ internal fun ConfigRepository.resolveRunDnsFinalServer(
     directServerTag: String = "local"): String {
     return when (routingMode) {
         RoutingMode.GLOBAL_PROXY -> stableRemoteServerTag
-        RoutingMode.GLOBAL_DIRECT -> directServerTag
         RoutingMode.RULE -> when (defaultRule) {
             DefaultRule.PROXY -> proxyServerTag
             DefaultRule.DIRECT -> directServerTag
@@ -161,7 +160,7 @@ internal fun ConfigRepository.buildRunDns(
     )
     dnsServers.add(localServer)
     val remoteResolver = ConfigRepository.buildDnsResolverForAddress(remoteDnsAddr)
-    val remoteDetour = if (settings.routingMode != RoutingMode.GLOBAL_DIRECT) proxyDetourTag else null
+    val remoteDetour = proxyDetourTag
     val remoteServer = ConfigRepository.buildDnsServer(
         address = remoteDnsAddr,
         tag = "remote",

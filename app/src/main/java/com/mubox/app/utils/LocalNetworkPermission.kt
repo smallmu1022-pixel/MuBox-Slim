@@ -47,7 +47,6 @@ object LocalNetworkPermission {
 
     fun requiresLocalNetworkAccess(settings: AppSettings): Boolean {
         if (settings.allowLan || settings.bypassLan) return true
-        if (settings.routingMode == RoutingMode.GLOBAL_DIRECT) return true
         if (settings.routingMode == RoutingMode.RULE && settings.defaultRule == DefaultRule.DIRECT) return true
         if (settings.customRules.any { it.enabled && customRuleRequiresLocalNetworkAccess(it) }) return true
         if (settings.ruleSets.any { it.enabled && it.outboundMode == RuleSetOutboundMode.DIRECT }) return true

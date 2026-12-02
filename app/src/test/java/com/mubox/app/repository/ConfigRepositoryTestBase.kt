@@ -364,5 +364,5 @@ abstract class ConfigRepositoryTestBase {
 
     abstract fun testSanitizeInjectedDnsServerSkipsFakeip()
 
-    abstract fun testSanitizeInjectedDnsServerSkipsInGlobalDirectMode()
+    abstract fun testSanitizeInjectedDnsServerSkipsDirectTaggedServer()
 }

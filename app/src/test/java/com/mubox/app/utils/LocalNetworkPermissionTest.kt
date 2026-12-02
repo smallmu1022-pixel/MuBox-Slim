@@ -97,14 +97,6 @@ class LocalNetworkPermissionTest {
             LocalNetworkPermission.requiresLocalNetworkAccess(
                 AppSettings(
                     bypassLan = false,
-                    routingMode = RoutingMode.GLOBAL_DIRECT
-                )
-            )
-        )
-        assertTrue(
-            LocalNetworkPermission.requiresLocalNetworkAccess(
-                AppSettings(
-                    bypassLan = false,
                     routingMode = RoutingMode.RULE,
                     defaultRule = DefaultRule.DIRECT
                 )

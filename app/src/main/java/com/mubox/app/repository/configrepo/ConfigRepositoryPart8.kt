@@ -600,7 +600,6 @@ internal fun ConfigRepository.buildIcmpEchoRules(settings: AppSettings): List<Ro
     if (!settings.icmpEchoRoutingEnabled) return emptyList()
 
     return when (settings.routingMode) {
-        RoutingMode.GLOBAL_DIRECT -> listOf(RouteRule(networkRaw = listOf("icmp"), outbound = "direct"))
         RoutingMode.GLOBAL_PROXY -> {
             Log.w(ConfigRepository.TAG, "ICMP echo proxy outbound is limited; fallback to direct routing")
             listOf(RouteRule(networkRaw = listOf("icmp"), outbound = "direct"))

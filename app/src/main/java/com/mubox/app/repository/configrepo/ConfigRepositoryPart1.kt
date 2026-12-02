@@ -817,7 +817,7 @@ internal fun ConfigRepository.buildLatencyRuntimeContext(
     ) { server ->
         ConfigRepository.sanitizeInjectedDnsServerForRuntime(
             server = server,
-            routingMode = RoutingMode.GLOBAL_DIRECT,
+            routingMode = RoutingMode.RULE,
             proxyDetourTag = "direct",
             directDnsServerTags = directDnsTags
         )
