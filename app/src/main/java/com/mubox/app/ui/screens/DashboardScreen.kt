@@ -142,7 +142,6 @@ fun DashboardScreen(
         activeNodeName
     }
 
-    var showModeDialog by remember { mutableStateOf(false) }
     val currentMode = stringResource(settings.routingMode.displayNameRes)
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -177,29 +176,6 @@ fun DashboardScreen(
         viewModel.toastEvents.collectLatest { message ->
             AppNotificationManager.showMessage(context, message)
         }
-    }
-
-    if (showModeDialog) {
-        val options = RoutingMode.entries.map { stringResource(it.displayNameRes) }
-        SingleSelectDialog(
-            title = stringResource(R.string.dashboard_routing_mode),
-            options = options,
-            selectedIndex = RoutingMode.entries.indexOf(settings.routingMode).coerceAtLeast(0),
-            onSelect = { index ->
-                val selectedMode = RoutingMode.entries[index]
-                scope.launch {
-                    settingsViewModel.setRoutingModeAndWait(
-                        selectedMode,
-                        notifyRestartRequired = false
-                    )
-                    if (connectionState == ConnectionState.Connected || connectionState == ConnectionState.Connecting) {
-                        viewModel.restartVpn()
-                    }
-                }
-                showModeDialog = false
-            },
-            onDismiss = { showModeDialog = false }
-        )
     }
 
     if (showUpdateDialog) {
@@ -327,7 +303,22 @@ fun DashboardScreen(
                     ModeChip(
                         mode = currentMode,
                         indicatorColor = indicatorColor
-                    ) { showModeDialog = true }
+                    ) {
+                        scope.launch {
+                            val nextMode = if (settings.routingMode == RoutingMode.RULE) {
+                                RoutingMode.GLOBAL_PROXY
+                            } else {
+                                RoutingMode.RULE
+                            }
+                            settingsViewModel.setRoutingModeAndWait(
+                                nextMode,
+                                notifyRestartRequired = false
+                            )
+                            if (connectionState == ConnectionState.Connected || connectionState == ConnectionState.Connecting) {
+                                viewModel.restartVpn()
+                            }
+                        }
+                    }
                     }
                 }
 
