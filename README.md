@@ -65,3 +65,4 @@
 MuBox Slim 是 MuBox 的精简版；MuBox 基于 [KunBox](https://github.com/roseforljh/KunBox) v2.24.3（原作者 **roseforljh**）独立维护，在此致谢。代理内核为 [sing-box](https://github.com/SagerNet/sing-box)（SagerNet），本项目使用自编裁剪版 1.15.0-alpha.16。
 
 许可证见 [LICENSE](LICENSE)。
+
