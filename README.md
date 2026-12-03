@@ -14,8 +14,6 @@
 
 自编裁剪的 sing-box 内核 + 应用层同步精简，只保留 **VLESS、Hysteria2、Trojan、AnyTLS、SOCKS、HTTP** 六种协议；其余协议彻底移除，订阅中遇到被移除的节点会自动跳过并计数，不影响整表导入。
 
-当前版本 **v1.1.2**：基于 sing-box 1.15.0-alpha.16（全新 sing-tun 栈，内核已裁剪）。
-
 ## 下载
 
 到 [Releases](https://github.com/smallmu1022-pixel/MuBox-Slim/releases) 下载最新 APK。v1.0.5 及之后版本为同一签名，可在 App 内检查更新覆盖安装；v1.0.4 及更早版本换过签名，需先备份订阅和配置、卸载旧版后再安装。
