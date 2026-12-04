@@ -74,6 +74,7 @@
     <string name="dashboard_update_subscription">更新订阅</string>
     <string name="dashboard_update_subscription_confirm">确定要更新所有订阅吗？</string>
     <string name="dashboard_latency_test">延迟测试</string>
+    <string name="dashboard_today_proxy_traffic">今日代理流量</string>
     <string name="dashboard_select_profile">选择配置</string>
     <string name="dashboard_select_node">选择节点</string>
     <string name="dashboard_no_profile_selected">未选择配置</string>
@@ -763,6 +764,7 @@
 
     <!-- Node Switch Messages -->
     <string name="node_switch_success">已切换到 %s</string>
+    <string name="node_switch_picker_current">当前</string>
     <string name="node_metered_hot_reload_unsupported">高价保护节点不支持热重载</string>
     <string name="node_start_failed">启动失败: %s</string>
     <string name="nodes_no_valid_found">未找到有效节点</string>
@@ -806,6 +808,11 @@
     <string name="traffic_stats_download_short">↓ %s</string>
     <string name="traffic_stats_no_data">暂无流量数据</string>
     <string name="traffic_stats_no_data_hint">连接 VPN 并使用后，返回此页面查看统计。</string>
+    <string name="traffic_stats_app_split">应用分流</string>
+    <string name="traffic_stats_app_split_format">代理 %1$s · 直连 %2$s</string>
+    <string name="traffic_stats_app_split_other">其他 %1$s</string>
+    <string name="traffic_stats_app_unattributed">未归属</string>
+    <string name="traffic_stats_proxy_traffic">代理流量: %s</string>
     <string name="traffic_stats_settings_title">流量统计</string>
     <string name="traffic_stats_settings_subtitle">按时段和节点查看上传下载用量</string>
 

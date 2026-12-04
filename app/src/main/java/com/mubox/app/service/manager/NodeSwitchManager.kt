@@ -122,11 +122,7 @@ class NodeSwitchManager(
     }
 
     @Suppress("LongMethod", "CognitiveComplexMethod")
-    fun switchNextNode(
-        serviceClass: Class<*>,
-        actionStart: String,
-        extraConfigPath: String
-    ) {
+    fun switchNextNode() {
         if (callbacks?.isRunning != true) {
             Log.w(TAG, "switchNextNode: VPN not running, skip")
             return
@@ -193,17 +189,24 @@ class NodeSwitchManager(
                     Log.i(TAG, "switchNextNode: hot switch successful")
                     metricOutcome = "success"
                 } else {
-                    Log.w(TAG, "switchNextNode: hot switch failed, falling back to restart")
+                    Log.w(TAG, "switchNextNode: hot switch failed, falling back to restart via full selection transaction")
                     callbacks?.setRealTimeNodeName(null)
-                    val configPath = callbacks?.getConfigPath() ?: return@launch
-                    val restartIntent = Intent(context, serviceClass).apply {
-                        action = actionStart
-                        putExtra(extraConfigPath, configPath)
-                        putExtra(ServiceStateHolder.EXTRA_CLEAN_CACHE, true)
-                        putExtra("pending_node_name", nextNode.name)
+                    // 旧逻辑只发了带 pending_node_name 的重启 intent：只改了显示名，
+                    // 不写 activeNode、不重新生成配置，重启后还是原来那个节点，
+                    // 所以通知栏名字闪一下又变回去。改成走完整选择事务（和上面
+                    // requiresProtectedConfigPurge 分支同一条路）：先授权 + 重新生成
+                    // 配置，再重启，新配置里就是目标节点，重启后一定落在目标节点上。
+                    when (val result = configRepository.setActiveNodeWithResult(nextNode.id)) {
+                        ConfigRepository.NodeSwitchResult.Success,
+                        ConfigRepository.NodeSwitchResult.NotRunning -> {
+                            metricOutcome = "restart_fallback"
+                            Log.i(TAG, "switchNextNode: restart fallback landed on ${nextNode.name}")
+                        }
+                        is ConfigRepository.NodeSwitchResult.Failed -> {
+                            metricOutcome = "restart_fallback_failed"
+                            Log.e(TAG, "switchNextNode: restart fallback failed: ${result.reason}")
+                        }
                     }
-                    callbacks?.startServiceIntent(restartIntent)
-                    metricOutcome = "restart_fallback"
                 }
             } finally {
                 recordSwitchMetric(startedAtMs, metricOutcome)

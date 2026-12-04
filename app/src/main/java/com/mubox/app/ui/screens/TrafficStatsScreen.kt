@@ -1,5 +1,6 @@
 package com.mubox.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +58,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
@@ -63,8 +69,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import androidx.navigation.NavController
 import com.mubox.app.R
+import com.mubox.app.repository.AppTrafficStats
+import com.mubox.app.repository.InstalledAppsRepository
 import com.mubox.app.repository.NodeTrafficStats
 import com.mubox.app.repository.TrafficPeriod
+import com.mubox.app.repository.TrafficRepository
 import com.mubox.app.ui.components.ConfirmDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.StandardCard
@@ -258,7 +267,8 @@ fun TrafficStatsScreen(
                 uiState.summary?.let { summary ->
                     TotalTrafficCard(
                         totalUpload = summary.totalUpload,
-                        totalDownload = summary.totalDownload
+                        totalDownload = summary.totalDownload,
+                        proxyTotal = uiState.proxyTotal
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -279,9 +289,20 @@ fun TrafficStatsScreen(
                             nodeNames = uiState.nodeNames
                         )
                     }
+
+                    if (uiState.appSplit.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        AppSplitCard(
+                            apps = uiState.appSplit,
+                            appNames = uiState.appNames
+                        )
+                    }
                 }
 
-                if (uiState.summary == null || uiState.topNodes.isEmpty()) {
+                if (uiState.summary == null ||
+                    (uiState.topNodes.isEmpty() && uiState.appSplit.isEmpty())
+                ) {
                     EmptyStateCard()
                 }
 
@@ -331,7 +352,8 @@ private fun PeriodSelector(
 @Composable
 private fun TotalTrafficCard(
     totalUpload: Long,
-    totalDownload: Long
+    totalDownload: Long,
+    proxyTotal: Long
 ) {
     StandardCard {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -376,6 +398,23 @@ private fun TotalTrafficCard(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 代理流量：总计里走代理的那部分（和首页“今日代理流量”同一个数）。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.traffic_stats_proxy_traffic,
+                        formatBytes(proxyTotal)
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -673,6 +712,182 @@ private fun NodeRankingItem(
                 .clip(RoundedCornerShape(3.dp)),
             color = liquidGlassProgressColor(color),
             trackColor = liquidGlassProgressTrackColor(MaterialTheme.colorScheme.surfaceVariant),
+        )
+    }
+}
+
+@Composable
+private fun AppSplitCard(
+    apps: List<AppTrafficStats>,
+    appNames: Map<String, String>
+) {
+    val context = LocalContext.current
+    val installedAppsRepository = remember {
+        InstalledAppsRepository.getInstance(context)
+    }
+    StandardCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.traffic_stats_app_split),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            apps.forEachIndexed { index, stats ->
+                AppSplitRow(
+                    stats = stats,
+                    displayName = stats.packageName?.let { appNames[it] }
+                        ?: stats.appName
+                        ?: stringResource(R.string.traffic_stats_app_unattributed),
+                    loadIcon = installedAppsRepository::loadIcon
+                )
+                if (index < apps.size - 1) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberAppIcon(
+    packageName: String,
+    loadIcon: suspend (String) -> Bitmap?
+): Bitmap? {
+    var icon by remember(packageName) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(packageName, loadIcon) {
+        icon = loadIcon(packageName)
+    }
+    return icon
+}
+
+@Composable
+private fun AppSplitRow(
+    stats: AppTrafficStats,
+    displayName: String,
+    loadIcon: suspend (String) -> Bitmap?
+) {
+    val packageName = stats.packageName
+    val icon = if (packageName != null &&
+        packageName != TrafficRepository.UNATTRIBUTED_APP_ID
+    ) {
+        rememberAppIcon(packageName, loadIcon)
+    } else {
+        null
+    }
+    val proxyTotal = stats.proxyUpload + stats.proxyDownload
+    val directTotal = stats.directUpload + stats.directDownload
+    val otherTotal = stats.otherUpload + stats.otherDownload
+    val legend = stringResource(
+        R.string.traffic_stats_app_split_format,
+        formatBytes(proxyTotal),
+        formatBytes(directTotal)
+    )
+    val legendText = if (otherTotal > 0) {
+        "$legend · " + stringResource(
+            R.string.traffic_stats_app_split_other,
+            formatBytes(otherTotal)
+        )
+    } else {
+        legend
+    }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Image(
+                    bitmap = icon.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "?",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Text(
+                text = formatBytes(stats.total),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // 分流条：蓝色=代理，绿色=直连，灰色=无法判定（只在“未归属”行出现）。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (proxyTotal > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(proxyTotal.toFloat())
+                            .background(Color(0xFF3B82F6))
+                    )
+                }
+                if (directTotal > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(directTotal.toFloat())
+                            .background(Color(0xFF22C55E))
+                    )
+                }
+                if (otherTotal > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(otherTotal.toFloat())
+                            .background(Color(0xFF94A3B8))
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = legendText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

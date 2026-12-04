@@ -117,11 +117,58 @@ data class NodeTrafficStats(
 data class DailyTrafficRecord(
     val dateKey: String,
     @Suppress("ConstructorParameterNaming")
-    private var _nodeStats: MutableMap<String, NodeTrafficStats>? = null
+    private var _nodeStats: MutableMap<String, NodeTrafficStats>? = null,
+    @Suppress("ConstructorParameterNaming")
+    private var _appStats: MutableMap<String, AppTrafficStats>? = null,
+    /** 当天走代理的流量（按连接的最终出站判定；旧快照没有这两个字段时 Gson 默认为 0）。 */
+    var proxyUploadBytes: Long = 0L,
+    var proxyDownloadBytes: Long = 0L
 ) {
     val nodeStats: MutableMap<String, NodeTrafficStats>
         get() = _nodeStats ?: mutableMapOf<String, NodeTrafficStats>().also { _nodeStats = it }
+
+    val appStats: MutableMap<String, AppTrafficStats>
+        get() = _appStats ?: mutableMapOf<String, AppTrafficStats>().also { _appStats = it }
 }
+
+/** 单个应用在一条连接上的流量走代理还是直连（按连接的最终出站判定）。 */
+enum class AppTrafficRoute {
+    PROXY,
+    DIRECT,
+    UNKNOWN
+}
+
+/**
+ * 单个应用某天的直连 / 代理流量。key 是包名；包名拿不到（内核没给进程信息）
+ * 时记到 UNATTRIBUTED_APP_ID，在界面上单独列一行“未归属”，不硬摊到应用头上。
+ */
+data class AppTrafficStats(
+    val packageName: String? = null,
+    var proxyUpload: Long = 0,
+    var proxyDownload: Long = 0,
+    var directUpload: Long = 0,
+    var directDownload: Long = 0,
+    /** 无法判定走代理还是直连的流量（dns-out、block 等），只记在“未归属”行。 */
+    var otherUpload: Long = 0,
+    var otherDownload: Long = 0,
+    var lastUpdated: Long = 0,
+    var appName: String? = null
+) {
+    fun isValid(): Boolean = !packageName.isNullOrBlank()
+
+    val totalUpload: Long get() = proxyUpload + directUpload + otherUpload
+    val totalDownload: Long get() = proxyDownload + directDownload + otherDownload
+    val total: Long get() = totalUpload + totalDownload
+}
+
+data class AppTrafficSummary(
+    val totalProxyUpload: Long,
+    val totalProxyDownload: Long,
+    val totalDirectUpload: Long,
+    val totalDirectDownload: Long,
+    val apps: List<AppTrafficStats>,
+    val period: TrafficPeriod
+)
 
 enum class TrafficPeriod {
     TODAY,
@@ -134,7 +181,10 @@ data class TrafficSummary(
     val totalUpload: Long,
     val totalDownload: Long,
     val nodeStats: List<NodeTrafficStats>,
-    val period: TrafficPeriod
+    val period: TrafficPeriod,
+    /** 该周期走代理的上传/下载（和首页“今日代理流量”共用同一字段）。 */
+    val proxyUpload: Long = 0L,
+    val proxyDownload: Long = 0L
 )
 
 internal data class TrafficPersistenceSnapshot(
@@ -143,7 +193,11 @@ internal data class TrafficPersistenceSnapshot(
     val traffic: Map<String, NodeTrafficStats>,
     val daily: Map<String, DailyTrafficRecord>,
     val monthKey: String? = null,
-    val allTimeTraffic: Map<String, NodeTrafficStats>? = null
+    val allTimeTraffic: Map<String, NodeTrafficStats>? = null,
+    val allTimeAppTraffic: Map<String, AppTrafficStats>? = null,
+    /** 全部周期走代理的累计上传/下载（从本版开始累计，旧快照无此字段时为 0）。 */
+    val allTimeProxyUpload: Long = 0L,
+    val allTimeProxyDownload: Long = 0L
 )
 
 internal fun canCommitTrafficSnapshot(snapshotGeneration: Long, clearCutoffGeneration: Long): Boolean {
@@ -192,6 +246,32 @@ internal fun isTrafficDateOnOrAfterWeekStart(
     return dateMillis >= weekStartMillis
 }
 
+/** 统计周期的起始毫秒（本地时区）。ALL_TIME 没有固定起点，调用方自行定窗口。 */
+internal fun trafficPeriodStartMillis(
+    period: TrafficPeriod,
+    nowMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault()
+): Long {
+    val calendar = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+    return when (period) {
+        TrafficPeriod.TODAY -> calendar.apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        TrafficPeriod.THIS_WEEK -> trafficWeekStartMillis(nowMillis, timeZone)
+        TrafficPeriod.THIS_MONTH -> calendar.apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        TrafficPeriod.ALL_TIME -> 0L
+    }
+}
+
 internal class TrafficSnapshotFileStore(
     private val directory: File,
     private val gson: Gson = Gson()
@@ -214,7 +294,10 @@ internal class TrafficSnapshotFileStore(
         val traffic: Map<String, NodeTrafficStats>? = null,
         val daily: Map<String, DailyTrafficRecord>? = null,
         val monthKey: String? = null,
-        val allTimeTraffic: Map<String, NodeTrafficStats>? = null
+        val allTimeTraffic: Map<String, NodeTrafficStats>? = null,
+        val allTimeAppTraffic: Map<String, AppTrafficStats>? = null,
+        val allTimeProxyUpload: Long = 0L,
+        val allTimeProxyDownload: Long = 0L
     )
 
     private val snapshotFile = File(directory, SNAPSHOT_FILE_NAME)
@@ -243,7 +326,9 @@ internal class TrafficSnapshotFileStore(
 
         val migrated = snapshot.copy(
             allTimeTraffic = snapshot.allTimeTraffic
-                ?: seedAllTimeTraffic(snapshot.daily, snapshot.traffic, snapshot.monthKey)
+                ?: seedAllTimeTraffic(snapshot.daily, snapshot.traffic, snapshot.monthKey),
+            allTimeAppTraffic = snapshot.allTimeAppTraffic
+                ?: seedAllTimeAppTraffic(snapshot.daily)
         )
         val transformed = transform(migrated)
         if (!snapshotExists || transformed != snapshot) {
@@ -286,7 +371,8 @@ internal class TrafficSnapshotFileStore(
                 traffic = emptyMap(),
                 daily = emptyMap(),
                 monthKey = deltas.monthKey,
-                allTimeTraffic = emptyMap()
+                allTimeTraffic = emptyMap(),
+                allTimeAppTraffic = emptyMap()
             )
         if (stored.generation > deltas.generation) return@withFileLock null
 
@@ -302,7 +388,14 @@ internal class TrafficSnapshotFileStore(
                 base = stored.allTimeTraffic
                     ?: seedAllTimeTraffic(stored.daily, stored.traffic, stored.monthKey),
                 deltas = deltas.allTimeTraffic.orEmpty()
-            )
+            ),
+            allTimeAppTraffic = mergeAppStats(
+                base = stored.allTimeAppTraffic
+                    ?: seedAllTimeAppTraffic(stored.daily),
+                deltas = deltas.allTimeAppTraffic.orEmpty()
+            ),
+            allTimeProxyUpload = addTrafficValue(stored.allTimeProxyUpload, deltas.allTimeProxyUpload),
+            allTimeProxyDownload = addTrafficValue(stored.allTimeProxyDownload, deltas.allTimeProxyDownload)
         )
         writeSnapshotLocked(merged)
         deleteLegacyFilesLocked()
@@ -330,7 +423,8 @@ internal class TrafficSnapshotFileStore(
                 traffic = emptyMap(),
                 daily = emptyMap(),
                 monthKey = monthKey,
-                allTimeTraffic = emptyMap()
+                allTimeTraffic = emptyMap(),
+                allTimeAppTraffic = emptyMap()
             )
         )
         deleteLegacyFilesLocked()
@@ -368,16 +462,65 @@ internal class TrafficSnapshotFileStore(
     ): Map<String, DailyTrafficRecord> {
         val merged = base.mapValuesTo(mutableMapOf()) { (dateKey, record) ->
             DailyTrafficRecord(dateKey).apply {
+                proxyUploadBytes = record.proxyUploadBytes
+                proxyDownloadBytes = record.proxyDownloadBytes
                 nodeStats.putAll(record.nodeStats.mapValues { (_, stats) -> stats.copy() })
+                appStats.putAll(record.appStats.mapValues { (_, stats) -> stats.copy() })
             }
         }
         deltas.forEach { (dateKey, deltaRecord) ->
             val target = merged.getOrPut(dateKey) { DailyTrafficRecord(dateKey) }
+            target.proxyUploadBytes = addTrafficValue(target.proxyUploadBytes, deltaRecord.proxyUploadBytes)
+            target.proxyDownloadBytes = addTrafficValue(target.proxyDownloadBytes, deltaRecord.proxyDownloadBytes)
             val combined = mergeNodeStats(target.nodeStats, deltaRecord.nodeStats)
             target.nodeStats.clear()
             target.nodeStats.putAll(combined)
+            val combinedApps = mergeAppStats(target.appStats, deltaRecord.appStats)
+            target.appStats.clear()
+            target.appStats.putAll(combinedApps)
         }
         return merged
+    }
+
+    private fun mergeAppStats(
+        base: Map<String, AppTrafficStats>,
+        deltas: Map<String, AppTrafficStats>
+    ): Map<String, AppTrafficStats> {
+        val merged = base.mapValuesTo(mutableMapOf()) { (_, stats) -> stats.copy() }
+        deltas.forEach { (packageName, delta) ->
+            val target = merged.getOrPut(packageName) { AppTrafficStats(packageName = packageName) }
+            target.proxyUpload = addTrafficValue(target.proxyUpload, delta.proxyUpload)
+            target.proxyDownload = addTrafficValue(target.proxyDownload, delta.proxyDownload)
+            target.directUpload = addTrafficValue(target.directUpload, delta.directUpload)
+            target.directDownload = addTrafficValue(target.directDownload, delta.directDownload)
+            target.otherUpload = addTrafficValue(target.otherUpload, delta.otherUpload)
+            target.otherDownload = addTrafficValue(target.otherDownload, delta.otherDownload)
+            target.lastUpdated = maxOf(target.lastUpdated, delta.lastUpdated)
+            if (!delta.appName.isNullOrBlank()) target.appName = delta.appName
+        }
+        return merged
+    }
+
+    private fun seedAllTimeAppTraffic(
+        daily: Map<String, DailyTrafficRecord>
+    ): Map<String, AppTrafficStats> {
+        val seeded = mutableMapOf<String, AppTrafficStats>()
+        daily.values.forEach { record ->
+            record.appStats.forEach { (packageName, stats) ->
+                val target = seeded.getOrPut(packageName) {
+                    AppTrafficStats(packageName = packageName)
+                }
+                target.proxyUpload = addTrafficValue(target.proxyUpload, stats.proxyUpload)
+                target.proxyDownload = addTrafficValue(target.proxyDownload, stats.proxyDownload)
+                target.directUpload = addTrafficValue(target.directUpload, stats.directUpload)
+                target.directDownload = addTrafficValue(target.directDownload, stats.directDownload)
+                target.otherUpload = addTrafficValue(target.otherUpload, stats.otherUpload)
+                target.otherDownload = addTrafficValue(target.otherDownload, stats.otherDownload)
+                target.lastUpdated = maxOf(target.lastUpdated, stats.lastUpdated)
+                if (!stats.appName.isNullOrBlank()) target.appName = stats.appName
+            }
+        }
+        return seeded
     }
 
     private fun seedAllTimeTraffic(
@@ -450,7 +593,10 @@ internal class TrafficSnapshotFileStore(
                 traffic = cleanTraffic(stored.traffic.orEmpty()),
                 daily = cleanDaily(stored.daily.orEmpty()),
                 monthKey = stored.monthKey,
-                allTimeTraffic = stored.allTimeTraffic?.let(::cleanTraffic)
+                allTimeTraffic = stored.allTimeTraffic?.let(::cleanTraffic),
+                allTimeAppTraffic = stored.allTimeAppTraffic?.let(::cleanAppTraffic),
+                allTimeProxyUpload = stored.allTimeProxyUpload,
+                allTimeProxyDownload = stored.allTimeProxyDownload
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to read traffic snapshot", e)
@@ -490,14 +636,25 @@ internal class TrafficSnapshotFileStore(
         return source.filterValues { stats -> runCatching { stats.isValid() }.getOrDefault(false) }
     }
 
+    private fun cleanAppTraffic(source: Map<String, AppTrafficStats>): Map<String, AppTrafficStats> {
+        return source.filterValues { stats -> runCatching { stats.isValid() }.getOrDefault(false) }
+    }
+
     private fun cleanDaily(source: Map<String, DailyTrafficRecord>): Map<String, DailyTrafficRecord> {
         return buildMap {
             source.forEach { (dateKey, record) ->
                 val validStats = runCatching { cleanTraffic(record.nodeStats) }.getOrNull()
                     ?: return@forEach
-                if (validStats.isNotEmpty()) {
+                val validAppStats = runCatching { cleanAppTraffic(record.appStats) }.getOrNull()
+                    ?: return@forEach
+                if (validStats.isNotEmpty() || validAppStats.isNotEmpty() ||
+                    record.proxyUploadBytes > 0 || record.proxyDownloadBytes > 0
+                ) {
                     val cleanRecord = DailyTrafficRecord(dateKey)
+                    cleanRecord.proxyUploadBytes = record.proxyUploadBytes.coerceAtLeast(0L)
+                    cleanRecord.proxyDownloadBytes = record.proxyDownloadBytes.coerceAtLeast(0L)
                     cleanRecord.nodeStats.putAll(validStats)
+                    cleanRecord.appStats.putAll(validAppStats)
                     put(dateKey, cleanRecord)
                 }
             }
@@ -590,6 +747,7 @@ class TrafficRepository private constructor(context: Context) {
 
     companion object {
         const val UNATTRIBUTED_NODE_ID = "__unattributed__"
+        const val UNATTRIBUTED_APP_ID = "__unattributed_app__"
         const val BACKGROUND_PROBE_NODE_ID = "__background_probe__"
         const val HEALTH_CHECK_NODE_ID = "__health_check__"
         private const val TAG = "TrafficRepository"
@@ -618,10 +776,17 @@ class TrafficRepository private constructor(context: Context) {
     private val statsLock = Any()
     private val trafficMap = mutableMapOf<String, NodeTrafficStats>()
     private val allTimeTrafficMap = mutableMapOf<String, NodeTrafficStats>()
+    private val allTimeAppTrafficMap = mutableMapOf<String, AppTrafficStats>()
     private val dailyRecords = mutableMapOf<String, DailyTrafficRecord>()
     private val pendingTrafficDeltas = mutableMapOf<String, NodeTrafficStats>()
     private val pendingAllTimeTrafficDeltas = mutableMapOf<String, NodeTrafficStats>()
+    private val pendingAllTimeAppTrafficDeltas = mutableMapOf<String, AppTrafficStats>()
     private val pendingDailyDeltas = mutableMapOf<String, DailyTrafficRecord>()
+    /** 全部周期走代理的累计量（从本版开始累计；旧快照无此数据时从 0 起）。 */
+    private var allTimeProxyUploadBytes = 0L
+    private var allTimeProxyDownloadBytes = 0L
+    private var pendingAllTimeProxyUploadBytes = 0L
+    private var pendingAllTimeProxyDownloadBytes = 0L
     private val snapshotStore = TrafficSnapshotFileStore(context.filesDir)
     private var lastKnownClearTimestamp = 0L
     private var lastKnownMonthKey = getCurrentMonthKey()
@@ -658,6 +823,9 @@ class TrafficRepository private constructor(context: Context) {
             lastKnownMonthKey = snapshot.monthKey ?: currentMonthKey
             trafficMap.putAll(snapshot.traffic)
             allTimeTrafficMap.putAll(snapshot.allTimeTraffic.orEmpty())
+            allTimeAppTrafficMap.putAll(snapshot.allTimeAppTraffic.orEmpty())
+            allTimeProxyUploadBytes = snapshot.allTimeProxyUpload
+            allTimeProxyDownloadBytes = snapshot.allTimeProxyDownload
             dailyRecords.putAll(snapshot.daily)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load traffic stats", e)
@@ -706,6 +874,9 @@ class TrafficRepository private constructor(context: Context) {
             checkCrossProcessClearLocked(currentClearTimestamp)
             checkMonthChangedLocked(getCurrentMonthKey())
             if (pendingTrafficDeltas.isEmpty() && pendingAllTimeTrafficDeltas.isEmpty() &&
+                pendingAllTimeAppTrafficDeltas.isEmpty() &&
+                pendingAllTimeProxyUploadBytes == 0L &&
+                pendingAllTimeProxyDownloadBytes == 0L &&
                 pendingDailyDeltas.isEmpty()
             ) {
                 return true
@@ -715,10 +886,16 @@ class TrafficRepository private constructor(context: Context) {
                 traffic = pendingTrafficDeltas.mapValues { it.value.snapshot() },
                 daily = pendingDailyDeltas.mapValues { it.value.snapshot() },
                 monthKey = getCurrentMonthKey(),
-                allTimeTraffic = pendingAllTimeTrafficDeltas.mapValues { it.value.snapshot() }
+                allTimeTraffic = pendingAllTimeTrafficDeltas.mapValues { it.value.snapshot() },
+                allTimeAppTraffic = pendingAllTimeAppTrafficDeltas.mapValues { it.value.snapshot() },
+                allTimeProxyUpload = pendingAllTimeProxyUploadBytes,
+                allTimeProxyDownload = pendingAllTimeProxyDownloadBytes
             ).also {
                 pendingTrafficDeltas.clear()
                 pendingAllTimeTrafficDeltas.clear()
+                pendingAllTimeAppTrafficDeltas.clear()
+                pendingAllTimeProxyUploadBytes = 0L
+                pendingAllTimeProxyDownloadBytes = 0L
                 pendingDailyDeltas.clear()
             }
         }
@@ -762,6 +939,17 @@ class TrafficRepository private constructor(context: Context) {
             pendingAllTimeTrafficDeltas.forEach { (nodeId, delta) ->
                 applyNodeTrafficDelta(allTimeTrafficMap, nodeId, delta)
             }
+            allTimeAppTrafficMap.clear()
+            allTimeAppTrafficMap.putAll(
+                merged.allTimeAppTraffic.orEmpty().mapValues { (_, stats) -> stats.snapshot() }
+            )
+            pendingAllTimeAppTrafficDeltas.forEach { (packageName, delta) ->
+                applyAppTrafficDelta(allTimeAppTrafficMap, packageName, delta)
+            }
+            allTimeProxyUploadBytes =
+                addTrafficValue(merged.allTimeProxyUpload, pendingAllTimeProxyUploadBytes)
+            allTimeProxyDownloadBytes =
+                addTrafficValue(merged.allTimeProxyDownload, pendingAllTimeProxyDownloadBytes)
             dailyRecords.clear()
             dailyRecords.putAll(
                 removeExpiredDailyRecords(merged.daily).mapValues { (_, record) -> record.snapshot() }
@@ -770,6 +958,14 @@ class TrafficRepository private constructor(context: Context) {
                 record.nodeStats.forEach { (nodeId, delta) ->
                     applyDailyTrafficDelta(dailyRecords, dateKey, nodeId, delta)
                 }
+                record.appStats.forEach { (packageName, delta) ->
+                    applyDailyAppTrafficDelta(dailyRecords, dateKey, packageName, delta)
+                }
+                val target = dailyRecords.getOrPut(dateKey) { DailyTrafficRecord(dateKey) }
+                target.proxyUploadBytes =
+                    addTrafficValue(target.proxyUploadBytes, record.proxyUploadBytes)
+                target.proxyDownloadBytes =
+                    addTrafficValue(target.proxyDownloadBytes, record.proxyDownloadBytes)
             }
             lastKnownMonthKey = merged.monthKey ?: getCurrentMonthKey()
         }
@@ -821,6 +1017,83 @@ class TrafficRepository private constructor(context: Context) {
         applyNodeTrafficDelta(record.nodeStats, nodeId, delta)
     }
 
+    /**
+     * 记一笔分应用流量（和 addTraffic 同一批连接事件里来，同一笔 30 秒延迟落盘）。
+     * route 为 UNKNOWN（dns-out、block 等无法判定）或包名拿不到时，不硬摊到
+     * 某个应用头上，统一记到 UNATTRIBUTED_APP_ID，界面上单独列一行“未归属”。
+     * 后台测速/健康检查的流量不走连接事件（SingBoxCore 单独记到专用节点 id），
+     * 所以不会混进应用分流里。
+     */
+    fun addAppTraffic(
+        packageName: String?,
+        uploadDiff: Long,
+        downloadDiff: Long,
+        route: AppTrafficRoute,
+        appName: String? = null
+    ) {
+        if (uploadDiff <= 0 && downloadDiff <= 0) return
+        val currentClearTimestamp = VpnStateStore.getTrafficClearTimestamp()
+        val upload = uploadDiff.coerceAtLeast(0L)
+        val download = downloadDiff.coerceAtLeast(0L)
+        val now = System.currentTimeMillis()
+        val key = if (route == AppTrafficRoute.UNKNOWN ||
+            packageName.isNullOrBlank()
+        ) {
+            UNATTRIBUTED_APP_ID
+        } else {
+            packageName
+        }
+        val delta = AppTrafficStats(
+            packageName = key,
+            proxyUpload = if (route == AppTrafficRoute.PROXY) upload else 0L,
+            proxyDownload = if (route == AppTrafficRoute.PROXY) download else 0L,
+            directUpload = if (route == AppTrafficRoute.DIRECT) upload else 0L,
+            directDownload = if (route == AppTrafficRoute.DIRECT) download else 0L,
+            otherUpload = if (route == AppTrafficRoute.UNKNOWN) upload else 0L,
+            otherDownload = if (route == AppTrafficRoute.UNKNOWN) download else 0L,
+            lastUpdated = now,
+            appName = if (key == UNATTRIBUTED_APP_ID) null else appName
+        )
+
+        synchronized(statsLock) {
+            checkCrossProcessClearLocked(currentClearTimestamp)
+            checkMonthChangedLocked(getCurrentMonthKey())
+
+            val todayKey = getTodayKey()
+            applyAppTrafficDelta(allTimeAppTrafficMap, key, delta)
+            applyDailyAppTrafficDelta(dailyRecords, todayKey, key, delta)
+            applyAppTrafficDelta(pendingAllTimeAppTrafficDeltas, key, delta)
+            applyDailyAppTrafficDelta(pendingDailyDeltas, todayKey, key, delta)
+        }
+        saveScheduler.requestSave()
+    }
+
+    private fun applyAppTrafficDelta(
+        target: MutableMap<String, AppTrafficStats>,
+        packageName: String,
+        delta: AppTrafficStats
+    ) {
+        val stats = target.getOrPut(packageName) { AppTrafficStats(packageName) }
+        stats.proxyUpload = addTrafficValue(stats.proxyUpload, delta.proxyUpload)
+        stats.proxyDownload = addTrafficValue(stats.proxyDownload, delta.proxyDownload)
+        stats.directUpload = addTrafficValue(stats.directUpload, delta.directUpload)
+        stats.directDownload = addTrafficValue(stats.directDownload, delta.directDownload)
+        stats.otherUpload = addTrafficValue(stats.otherUpload, delta.otherUpload)
+        stats.otherDownload = addTrafficValue(stats.otherDownload, delta.otherDownload)
+        stats.lastUpdated = maxOf(stats.lastUpdated, delta.lastUpdated)
+        if (!delta.appName.isNullOrBlank()) stats.appName = delta.appName
+    }
+
+    private fun applyDailyAppTrafficDelta(
+        target: MutableMap<String, DailyTrafficRecord>,
+        dateKey: String,
+        packageName: String,
+        delta: AppTrafficStats
+    ) {
+        val record = target.getOrPut(dateKey) { DailyTrafficRecord(dateKey) }
+        applyAppTrafficDelta(record.appStats, packageName, delta)
+    }
+
     private fun restorePendingDeltasLocked(deltas: TrafficPersistenceSnapshot) {
         deltas.traffic.forEach { (nodeId, delta) ->
             applyNodeTrafficDelta(pendingTrafficDeltas, nodeId, delta)
@@ -828,11 +1101,61 @@ class TrafficRepository private constructor(context: Context) {
         deltas.allTimeTraffic.orEmpty().forEach { (nodeId, delta) ->
             applyNodeTrafficDelta(pendingAllTimeTrafficDeltas, nodeId, delta)
         }
+        deltas.allTimeAppTraffic.orEmpty().forEach { (packageName, delta) ->
+            applyAppTrafficDelta(pendingAllTimeAppTrafficDeltas, packageName, delta)
+        }
+        pendingAllTimeProxyUploadBytes =
+            addTrafficValue(pendingAllTimeProxyUploadBytes, deltas.allTimeProxyUpload)
+        pendingAllTimeProxyDownloadBytes =
+            addTrafficValue(pendingAllTimeProxyDownloadBytes, deltas.allTimeProxyDownload)
         deltas.daily.forEach { (dateKey, record) ->
             record.nodeStats.forEach { (nodeId, delta) ->
                 applyDailyTrafficDelta(pendingDailyDeltas, dateKey, nodeId, delta)
             }
+            record.appStats.forEach { (packageName, delta) ->
+                applyDailyAppTrafficDelta(pendingDailyDeltas, dateKey, packageName, delta)
+            }
+            val target = pendingDailyDeltas.getOrPut(dateKey) { DailyTrafficRecord(dateKey) }
+            target.proxyUploadBytes =
+                addTrafficValue(target.proxyUploadBytes, record.proxyUploadBytes)
+            target.proxyDownloadBytes =
+                addTrafficValue(target.proxyDownloadBytes, record.proxyDownloadBytes)
         }
+    }
+
+    /**
+     * 按连接的最终出站记一笔代理流量（和 addTraffic / addAppTraffic 同一批连接
+     * 事件里来，每笔只调一次，不按 targets 重复记；同一笔 30 秒延迟落盘）。
+     * 只有 PROXY 累加到当日记录和全部累计；DIRECT / UNKNOWN 不进代理数
+     * （直连 = 总计 − 代理 − 未判定，界面上不单独存直连数）。
+     * 全部周期的代理数从装上本版后开始累计——旧快照里没有按出站分流的记录。
+     */
+    fun addRouteTraffic(route: AppTrafficRoute, uploadDiff: Long, downloadDiff: Long) {
+        if (route != AppTrafficRoute.PROXY) return
+        if (uploadDiff <= 0 && downloadDiff <= 0) return
+        val currentClearTimestamp = VpnStateStore.getTrafficClearTimestamp()
+        val upload = uploadDiff.coerceAtLeast(0L)
+        val download = downloadDiff.coerceAtLeast(0L)
+
+        synchronized(statsLock) {
+            checkCrossProcessClearLocked(currentClearTimestamp)
+            checkMonthChangedLocked(getCurrentMonthKey())
+
+            val todayKey = getTodayKey()
+            val record = dailyRecords.getOrPut(todayKey) { DailyTrafficRecord(todayKey) }
+            record.proxyUploadBytes = addTrafficValue(record.proxyUploadBytes, upload)
+            record.proxyDownloadBytes = addTrafficValue(record.proxyDownloadBytes, download)
+            val pending = pendingDailyDeltas.getOrPut(todayKey) { DailyTrafficRecord(todayKey) }
+            pending.proxyUploadBytes = addTrafficValue(pending.proxyUploadBytes, upload)
+            pending.proxyDownloadBytes = addTrafficValue(pending.proxyDownloadBytes, download)
+            allTimeProxyUploadBytes = addTrafficValue(allTimeProxyUploadBytes, upload)
+            allTimeProxyDownloadBytes = addTrafficValue(allTimeProxyDownloadBytes, download)
+            pendingAllTimeProxyUploadBytes =
+                addTrafficValue(pendingAllTimeProxyUploadBytes, upload)
+            pendingAllTimeProxyDownloadBytes =
+                addTrafficValue(pendingAllTimeProxyDownloadBytes, download)
+        }
+        saveScheduler.requestSave()
     }
 
     private fun addTrafficValue(current: Long, delta: Long): Long {
@@ -846,9 +1169,15 @@ class TrafficRepository private constructor(context: Context) {
             Log.i(TAG, "Cross-process clear detected, clearing local data")
             trafficMap.clear()
             allTimeTrafficMap.clear()
+            allTimeAppTrafficMap.clear()
+            allTimeProxyUploadBytes = 0L
+            allTimeProxyDownloadBytes = 0L
             dailyRecords.clear()
             pendingTrafficDeltas.clear()
             pendingAllTimeTrafficDeltas.clear()
+            pendingAllTimeAppTrafficDeltas.clear()
+            pendingAllTimeProxyUploadBytes = 0L
+            pendingAllTimeProxyDownloadBytes = 0L
             pendingDailyDeltas.clear()
             lastKnownClearTimestamp = currentClearTs
         }
@@ -908,7 +1237,11 @@ class TrafficRepository private constructor(context: Context) {
         }
 
         val nodeList = record.nodeStats.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
-        return TrafficSummary(totalUp, totalDown, nodeList, TrafficPeriod.TODAY)
+        return TrafficSummary(
+            totalUp, totalDown, nodeList, TrafficPeriod.TODAY,
+            proxyUpload = record.proxyUploadBytes,
+            proxyDownload = record.proxyDownloadBytes
+        )
     }
 
     @Suppress("NestedBlockDepth", "CognitiveComplexMethod")
@@ -947,25 +1280,78 @@ class TrafficRepository private constructor(context: Context) {
 
         var totalUp = 0L
         var totalDown = 0L
+        var proxyUp = 0L
+        var proxyDown = 0L
         aggregated.values.forEach {
             totalUp += it.upload
             totalDown += it.download
         }
+        dailyRecords.values.forEach { record ->
+            if (isTrafficDateOnOrAfterWeekStart(record.dateKey, weekStart, localCalendar.timeZone)) {
+                proxyUp = addTrafficValue(proxyUp, record.proxyUploadBytes)
+                proxyDown = addTrafficValue(proxyDown, record.proxyDownloadBytes)
+            }
+        }
 
         val nodeList = aggregated.values.toList().sortedByDescending { it.upload + it.download }
-        return TrafficSummary(totalUp, totalDown, nodeList, TrafficPeriod.THIS_WEEK)
+        return TrafficSummary(
+            totalUp, totalDown, nodeList, TrafficPeriod.THIS_WEEK,
+            proxyUpload = proxyUp,
+            proxyDownload = proxyDown
+        )
     }
 
     private fun getMonthTrafficLocked(): TrafficSummary {
+        // 本月各节点、总计都从按日记录汇总（和本周口径一致），不再读 trafficMap：
+        // trafficMap 是月度汇总 map，只在 merge/load 的 monthKey 门控下维护，
+        // 旧快照交接时可能被门控丢掉（本月页只剩装新版后 20 分钟的 2.3 MB，
+        // 12 月 1–4 日的历史没了），而按日记录没有 monthKey 门控、保留 60 天，
+        // 覆盖整个自然月，是更可靠的本月来源。只改本月的读路径，:bg 的记录
+        // 路径（addTraffic / mergeDeltas）不动；汇总口径与原来一致：同一批
+        // 连接事件同时写进 trafficMap 与按日记录，所以 daily 求和等于
+        // trafficMap 完好时的数。修完后本月页总计会变成真正的 12 月总量
+        // （GB 级，这是对的，不是 bug）。
+        val monthKey = getCurrentMonthKey()
+        val aggregated = mutableMapOf<String, NodeTrafficStats>()
+        dailyRecords.values.forEach { record ->
+            val parts = record.dateKey.split("-")
+            if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
+                record.nodeStats.forEach { (nodeId, stats) ->
+                    val existing = aggregated.getOrPut(nodeId) { NodeTrafficStats(nodeId) }
+                    existing.upload += stats.upload
+                    existing.download += stats.download
+                    if (stats.lastUpdated > existing.lastUpdated) {
+                        existing.lastUpdated = stats.lastUpdated
+                    }
+                    if (existing.nodeName.isNullOrBlank() && !stats.nodeName.isNullOrBlank()) {
+                        existing.nodeName = stats.nodeName
+                    }
+                }
+            }
+        }
+
         var totalUp = 0L
         var totalDown = 0L
-        trafficMap.values.forEach {
+        var proxyUp = 0L
+        var proxyDown = 0L
+        aggregated.values.forEach {
             totalUp += it.upload
             totalDown += it.download
         }
+        dailyRecords.values.forEach { record ->
+            val parts = record.dateKey.split("-")
+            if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
+                proxyUp = addTrafficValue(proxyUp, record.proxyUploadBytes)
+                proxyDown = addTrafficValue(proxyDown, record.proxyDownloadBytes)
+            }
+        }
 
-        val nodeList = trafficMap.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
-        return TrafficSummary(totalUp, totalDown, nodeList, TrafficPeriod.THIS_MONTH)
+        val nodeList = aggregated.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
+        return TrafficSummary(
+            totalUp, totalDown, nodeList, TrafficPeriod.THIS_MONTH,
+            proxyUpload = proxyUp,
+            proxyDownload = proxyDown
+        )
     }
 
     private fun getAllTimeTrafficLocked(): TrafficSummary {
@@ -978,7 +1364,90 @@ class TrafficRepository private constructor(context: Context) {
 
         val nodeList = allTimeTrafficMap.values.map { it.snapshot() }
             .sortedByDescending { it.upload + it.download }
-        return TrafficSummary(totalUp, totalDown, nodeList, TrafficPeriod.ALL_TIME)
+        return TrafficSummary(
+            totalUp, totalDown, nodeList, TrafficPeriod.ALL_TIME,
+            proxyUpload = allTimeProxyUploadBytes,
+            proxyDownload = allTimeProxyDownloadBytes
+        )
+    }
+
+    /**
+     * 指定周期的分应用直连 / 代理汇总。TODAY / WEEK / MONTH 从按日记录里按
+     * 日期聚合（按日记录保留 60 天，覆盖本周、本月）；ALL_TIME 读累计表。
+     */
+    fun getAppTrafficSummary(period: TrafficPeriod): AppTrafficSummary {
+        return synchronized(statsLock) {
+            checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
+            checkMonthChangedLocked(getCurrentMonthKey())
+            when (period) {
+                TrafficPeriod.TODAY -> getAppTrafficForDays(setOf(getTodayKey()), period)
+                TrafficPeriod.THIS_WEEK -> {
+                    val localCalendar = Calendar.getInstance()
+                    val weekStart = trafficWeekStartMillis(
+                        nowMillis = System.currentTimeMillis(),
+                        timeZone = localCalendar.timeZone,
+                        firstDayOfWeek = localCalendar.firstDayOfWeek
+                    )
+                    val keys = dailyRecords.keys.filter { dateKey ->
+                        isTrafficDateOnOrAfterWeekStart(dateKey, weekStart, localCalendar.timeZone)
+                    }.toSet()
+                    getAppTrafficForDays(keys, period)
+                }
+                TrafficPeriod.THIS_MONTH -> {
+                    val monthKey = getCurrentMonthKey()
+                    val keys = dailyRecords.keys.filter { dateKey ->
+                        val parts = dateKey.split("-")
+                        parts.size == 3 &&
+                            "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey
+                    }.toSet()
+                    getAppTrafficForDays(keys, period)
+                }
+                TrafficPeriod.ALL_TIME -> buildAppTrafficSummary(
+                    allTimeAppTrafficMap.values.toList(),
+                    period
+                )
+            }
+        }
+    }
+
+    private fun getAppTrafficForDays(
+        dateKeys: Set<String>,
+        period: TrafficPeriod
+    ): AppTrafficSummary {
+        val aggregated = mutableMapOf<String, AppTrafficStats>()
+        dateKeys.forEach { dateKey ->
+            dailyRecords[dateKey]?.appStats?.forEach { (packageName, stats) ->
+                val target = aggregated.getOrPut(packageName) {
+                    AppTrafficStats(packageName)
+                }
+                target.proxyUpload = addTrafficValue(target.proxyUpload, stats.proxyUpload)
+                target.proxyDownload = addTrafficValue(target.proxyDownload, stats.proxyDownload)
+                target.directUpload = addTrafficValue(target.directUpload, stats.directUpload)
+                target.directDownload = addTrafficValue(target.directDownload, stats.directDownload)
+                target.otherUpload = addTrafficValue(target.otherUpload, stats.otherUpload)
+                target.otherDownload = addTrafficValue(target.otherDownload, stats.otherDownload)
+                target.lastUpdated = maxOf(target.lastUpdated, stats.lastUpdated)
+                if (!stats.appName.isNullOrBlank()) target.appName = stats.appName
+            }
+        }
+        return buildAppTrafficSummary(aggregated.values.toList(), period)
+    }
+
+    private fun buildAppTrafficSummary(
+        apps: List<AppTrafficStats>,
+        period: TrafficPeriod
+    ): AppTrafficSummary {
+        val sorted = apps.filter { it.total > 0 }
+            .map { it.snapshot() }
+            .sortedByDescending { it.total }
+        return AppTrafficSummary(
+            totalProxyUpload = sorted.sumOf { it.proxyUpload },
+            totalProxyDownload = sorted.sumOf { it.proxyDownload },
+            totalDirectUpload = sorted.sumOf { it.directUpload },
+            totalDirectDownload = sorted.sumOf { it.directDownload },
+            apps = sorted,
+            period = period
+        )
     }
 
     fun getTopNodes(period: TrafficPeriod, limit: Int = 10): List<NodeTrafficStats> {
@@ -1039,9 +1508,15 @@ class TrafficRepository private constructor(context: Context) {
         synchronized(statsLock) {
             trafficMap.clear()
             allTimeTrafficMap.clear()
+            allTimeAppTrafficMap.clear()
+            allTimeProxyUploadBytes = 0L
+            allTimeProxyDownloadBytes = 0L
             dailyRecords.clear()
             pendingTrafficDeltas.clear()
             pendingAllTimeTrafficDeltas.clear()
+            pendingAllTimeAppTrafficDeltas.clear()
+            pendingAllTimeProxyUploadBytes = 0L
+            pendingAllTimeProxyDownloadBytes = 0L
             pendingDailyDeltas.clear()
             loadSnapshotLocked()
             Log.i(TAG, "Reloaded traffic stats from disk: ${trafficMap.size} nodes")
@@ -1069,9 +1544,15 @@ class TrafficRepository private constructor(context: Context) {
             }
             trafficMap.clear()
             allTimeTrafficMap.clear()
+            allTimeAppTrafficMap.clear()
+            allTimeProxyUploadBytes = 0L
+            allTimeProxyDownloadBytes = 0L
             dailyRecords.clear()
             pendingTrafficDeltas.clear()
             pendingAllTimeTrafficDeltas.clear()
+            pendingAllTimeAppTrafficDeltas.clear()
+            pendingAllTimeProxyUploadBytes = 0L
+            pendingAllTimeProxyDownloadBytes = 0L
             pendingDailyDeltas.clear()
             lastKnownClearTimestamp = appliedGeneration
             lastKnownMonthKey = getCurrentMonthKey()
@@ -1086,7 +1567,8 @@ class TrafficRepository private constructor(context: Context) {
                         traffic = emptyMap(),
                         daily = emptyMap(),
                         monthKey = getCurrentMonthKey(),
-                        allTimeTraffic = emptyMap()
+                        allTimeTraffic = emptyMap(),
+                        allTimeAppTraffic = emptyMap()
                     ),
                     clearCutoffGeneration = clearGeneration
                 )
@@ -1107,9 +1589,26 @@ class TrafficRepository private constructor(context: Context) {
         )
     }
 
+    private fun AppTrafficStats.snapshot(): AppTrafficStats {
+        return AppTrafficStats(
+            packageName = packageName,
+            proxyUpload = proxyUpload,
+            proxyDownload = proxyDownload,
+            directUpload = directUpload,
+            directDownload = directDownload,
+            otherUpload = otherUpload,
+            otherDownload = otherDownload,
+            lastUpdated = lastUpdated,
+            appName = appName
+        )
+    }
+
     private fun DailyTrafficRecord.snapshot(): DailyTrafficRecord {
         val copy = DailyTrafficRecord(dateKey)
+        copy.proxyUploadBytes = proxyUploadBytes
+        copy.proxyDownloadBytes = proxyDownloadBytes
         copy.nodeStats.putAll(nodeStats.mapValues { it.value.snapshot() })
+        copy.appStats.putAll(appStats.mapValues { it.value.snapshot() })
         return copy
     }
 }
