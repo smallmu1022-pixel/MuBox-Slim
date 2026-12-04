@@ -87,6 +87,29 @@
     <fields>;
     <init>(...);
 }
+# 快照文件 traffic_snapshot.json 的写方/读方/嵌套模型 - Gson 序列化需要保留字段名
+# v1.1.4 正式版教训：这三个类当时没有 keep，被 R8 混淆字段名后
+# gson.toJson(TrafficPersistenceSnapshot) 写出的文件用
+# gson.fromJson(StoredSnapshot) 读不回来，统计页/节点卡片/首页全部为 0，
+# 而 debug 预览版（无混淆）一直正常。字段上另有 @SerializedName 钉死 key，
+# 与 keep 规则双保险。
+-keep class com.mubox.app.repository.TrafficPersistenceSnapshot {
+    <fields>;
+    <init>(...);
+}
+-keep class com.mubox.app.repository.TrafficSnapshotFileStore$StoredSnapshot {
+    <fields>;
+    <init>(...);
+}
+-keep class com.mubox.app.repository.AppTrafficStats {
+    <fields>;
+    <init>(...);
+}
+# 快照文件存储类本身只通过方法调用，不走 Gson 反射；显式 keep 以防将来被误判为无用代码
+-keep class com.mubox.app.repository.TrafficSnapshotFileStore {
+    <fields>;
+    <init>(...);
+}
 
 # ====================================================================
 # AIDL Interfaces (进程间通信)

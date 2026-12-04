@@ -141,17 +141,31 @@ enum class AppTrafficRoute {
 /**
  * 单个应用某天的直连 / 代理流量。key 是包名；包名拿不到（内核没给进程信息）
  * 时记到 UNATTRIBUTED_APP_ID，在界面上单独列一行“未归属”，不硬摊到应用头上。
+ *
+ * 注意：字段全部用 @SerializedName 钉死 JSON key（与 TrafficPersistenceSnapshot /
+ * StoredSnapshot 同一套做法）。v1.1.4 正式版曾因这类嵌在快照里的类没加 keep
+ * 被 R8 混淆字段名，导致 traffic_snapshot.json 写后读不回来、统计全为 0；
+ * 钉死 key 后即使将来 keep 规则被误删，磁盘格式也不会再变。
  */
 data class AppTrafficStats(
+    @SerializedName("packageName")
     val packageName: String? = null,
+    @SerializedName("proxyUpload")
     var proxyUpload: Long = 0,
+    @SerializedName("proxyDownload")
     var proxyDownload: Long = 0,
+    @SerializedName("directUpload")
     var directUpload: Long = 0,
+    @SerializedName("directDownload")
     var directDownload: Long = 0,
     /** 无法判定走代理还是直连的流量（dns-out、block 等），只记在“未归属”行。 */
+    @SerializedName("otherUpload")
     var otherUpload: Long = 0,
+    @SerializedName("otherDownload")
     var otherDownload: Long = 0,
+    @SerializedName("lastUpdated")
     var lastUpdated: Long = 0,
+    @SerializedName("appName")
     var appName: String? = null
 ) {
     fun isValid(): Boolean = !packageName.isNullOrBlank()
@@ -187,16 +201,30 @@ data class TrafficSummary(
     val proxyDownload: Long = 0L
 )
 
+/**
+ * 快照文件 traffic_snapshot.json 的写方模型（gson.toJson 用它序列化）。
+ * 每个字段都用 @SerializedName 钉死 JSON key，且必须与
+ * TrafficSnapshotFileStore.StoredSnapshot（读方）逐字段相同，否则写后读不回来。
+ * v1.1.4 正式版教训：这两个类没加 proguard keep，被 R8 混淆字段名后
+ * 写读 key 对不上，统计全为 0；钉死 key 后磁盘格式与字段名/混淆无关。
+ */
 internal data class TrafficPersistenceSnapshot(
+    @SerializedName("generation")
     val generation: Long,
     @SerializedName("monthly")
     val traffic: Map<String, NodeTrafficStats>,
+    @SerializedName("daily")
     val daily: Map<String, DailyTrafficRecord>,
+    @SerializedName("monthKey")
     val monthKey: String? = null,
+    @SerializedName("allTimeTraffic")
     val allTimeTraffic: Map<String, NodeTrafficStats>? = null,
+    @SerializedName("allTimeAppTraffic")
     val allTimeAppTraffic: Map<String, AppTrafficStats>? = null,
     /** 全部周期走代理的累计上传/下载（从本版开始累计，旧快照无此字段时为 0）。 */
+    @SerializedName("allTimeProxyUpload")
     val allTimeProxyUpload: Long = 0L,
+    @SerializedName("allTimeProxyDownload")
     val allTimeProxyDownload: Long = 0L
 )
 
@@ -288,15 +316,27 @@ internal class TrafficSnapshotFileStore(
         private val processFileLock = Any()
     }
 
+    /**
+     * 快照文件 traffic_snapshot.json 的读方模型（gson.fromJson 用它反序列化）。
+     * 每个字段的 @SerializedName 必须与 TrafficPersistenceSnapshot（写方）
+     * 逐字段相同，否则写后读不回来。见写方注释里的 v1.1.4 教训。
+     */
     private data class StoredSnapshot(
+        @SerializedName("generation")
         val generation: Long = 0L,
         @SerializedName("monthly")
         val traffic: Map<String, NodeTrafficStats>? = null,
+        @SerializedName("daily")
         val daily: Map<String, DailyTrafficRecord>? = null,
+        @SerializedName("monthKey")
         val monthKey: String? = null,
+        @SerializedName("allTimeTraffic")
         val allTimeTraffic: Map<String, NodeTrafficStats>? = null,
+        @SerializedName("allTimeAppTraffic")
         val allTimeAppTraffic: Map<String, AppTrafficStats>? = null,
+        @SerializedName("allTimeProxyUpload")
         val allTimeProxyUpload: Long = 0L,
+        @SerializedName("allTimeProxyDownload")
         val allTimeProxyDownload: Long = 0L
     )
 
