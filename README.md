@@ -9,6 +9,7 @@
 [![Android](https://img.shields.io/badge/Android-16%2B-3DDC84?logo=android&logoColor=white)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![内核](https://img.shields.io/badge/%E5%86%85%E6%A0%B8-sing--box%201.15.0--alpha.16-blue)](https://github.com/SagerNet/sing-box)
 [![最近更新](https://img.shields.io/github/last-commit/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E8%BF%91%E6%9B%B4%E6%96%B0)](https://github.com/smallmu1022-pixel/MuBox-Slim/commits/main)
+[![Telegram](https://img.shields.io/badge/Telegram-MuBox--Slim-2CA5E0?logo=telegram&logoColor=white)](https://t.me/+P4TJqyb2JXU4YTll)
 
 </div>
 
@@ -38,17 +39,6 @@
 | **HTTP** | `http://` / `https://` | HTTP / HTTPS 代理 |
 
 已移除的协议（原版有、精简版无）：VMess、Shadowsocks、Hysteria（一代）、TUIC、WireGuard、SSH、Naive、Snell、Tor、ShadowTLS、ssmapi、MASQUE、Tailcat。导入含这些节点的订阅时会自动跳过并给出计数，其余节点正常导入。
-
-## 与原版 KunBox 对比
-
-| | KunBox（原作者） | MuBox Slim |
-|:---|:---|:---|
-| 协议 | 12 种全量 | 只留 6 种：VLESS、Hysteria2、Trojan、AnyTLS、SOCKS、HTTP |
-| arm64 安装包 | 约 27.4 MB | 约 17.4 MB（−36%） |
-| 架构 | arm64＋32 位双包 | 仅 arm64 单包 |
-| 最低系统 | Android 7.0 | Android 16 |
-| 内核 | sing-box 官方全量 | 自编裁剪 1.15.0-alpha.16＋自维护补丁 |
-| 签名 | 原作者签名 | Slim 独立签名（与原版、MuBox 互不覆盖） |
 
 ## 保留功能
 
