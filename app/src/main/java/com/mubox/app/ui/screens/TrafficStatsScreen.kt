@@ -267,7 +267,8 @@ fun TrafficStatsScreen(
                 uiState.summary?.let { summary ->
                     TotalTrafficCard(
                         totalUpload = summary.totalUpload,
-                        totalDownload = summary.totalDownload
+                        totalDownload = summary.totalDownload,
+                        proxyTotal = uiState.proxyTotal
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -297,15 +298,6 @@ fun TrafficStatsScreen(
                             appNames = uiState.appNames
                         )
                     }
-                }
-
-                if (uiState.excludedDirectFootnote) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(R.string.traffic_stats_excluded_direct_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 if (uiState.summary == null ||
@@ -360,7 +352,8 @@ private fun PeriodSelector(
 @Composable
 private fun TotalTrafficCard(
     totalUpload: Long,
-    totalDownload: Long
+    totalDownload: Long,
+    proxyTotal: Long
 ) {
     StandardCard {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -405,6 +398,23 @@ private fun TotalTrafficCard(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 代理流量：总计里走代理的那部分（和首页“今日代理流量”同一个数）。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.traffic_stats_proxy_traffic,
+                        formatBytes(proxyTotal)
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

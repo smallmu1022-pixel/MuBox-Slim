@@ -72,6 +72,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         internal const val START_MONITOR_TIMEOUT_MS = 60_000L
         internal const val CONNECTING_DEBOUNCE_MS = 2_000L
         private const val START_REBIND_INTERVAL_MS = 2_000L
+        /** 首页今日代理流量在首页可见时的刷新间隔（和流量统计页的 30 秒落盘防抖同数量级）。 */
+        internal const val TODAY_PROXY_REFRESH_INTERVAL_MS = 30_000L
 
         internal fun shouldReportStartError(currentError: String?): Boolean {
             return !currentError.isNullOrBlank()
@@ -222,6 +224,34 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = ConnectionStats(0, 0, 0, 0, 0)
     )
+
+    /**
+     * 首页今日代理流量（今日走代理的上传 + 下载；和流量统计页“代理流量”行同一个数）。
+     * 只在首页可见时刷新，和 stats 同一套 WhileSubscribed 机制：每次回到首页重新订阅
+     * 就立即刷新一次；订阅期间每 30 秒刷新一次；离开首页 5 秒后停止，不后台轮询。
+     * 每次刷新先从磁盘重读快照再读汇总（主进程的单例只在创建时加载过一次，
+     * 不 reload 就不新鲜；和 TrafficStatsViewModel.loadTrafficData 同一做法）。
+     */
+    val todayProxyTotal: StateFlow<Long> = flow {
+        while (true) {
+            emit(loadTodayProxyTotal())
+            delay(TODAY_PROXY_REFRESH_INTERVAL_MS)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0L
+    )
+
+    private suspend fun loadTodayProxyTotal(): Long {
+        val context = getApplication<Application>().applicationContext
+        return withContext(Dispatchers.IO) {
+            val repository = TrafficRepository.getInstance(context)
+            repository.reloadFromDisk()
+            val summary = repository.getTrafficSummary(TrafficPeriod.TODAY)
+            summary.proxyUpload + summary.proxyDownload
+        }
+    }
 
     // Ping 测试状态：true = 正在测试中
     internal val _isPingTesting = MutableStateFlow(false)

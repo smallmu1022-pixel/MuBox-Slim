@@ -605,6 +605,9 @@ internal fun CommandManager.recordApplicationRouteTrace(
 internal fun CommandManager.recordAttributedTraffic(records: List<AttributedConnectionTraffic>) {
     val repository = TrafficRepository.getInstance(context)
     records.forEach { record ->
+        // 应用自己发起的探测流量（测速、出口 IP 查询）不计入总数和分应用；
+        // 包名拿不到（未归属）的记录照常记。
+        if (record.packageName == context.packageName) return@forEach
         val targets = record.targets.ifEmpty {
             setOf(
                 RuntimeNodeRef(
@@ -627,6 +630,12 @@ internal fun CommandManager.recordAttributedTraffic(records: List<AttributedConn
             uploadDiff = record.uploadDelta,
             downloadDiff = record.downloadDelta,
             route = record.route
+        )
+        // 同一笔连接事件再记一次出站分流（只记一次，不按 targets 重复记）。
+        repository.addRouteTraffic(
+            route = record.route,
+            uploadDiff = record.uploadDelta,
+            downloadDiff = record.downloadDelta
         )
     }
 }

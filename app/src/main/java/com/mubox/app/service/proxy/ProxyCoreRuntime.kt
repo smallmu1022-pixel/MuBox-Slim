@@ -593,6 +593,12 @@ internal fun ProxyOnlyService.stopCore(
     connectionTrafficAttributor.clear()
     connectionStormGuard.clear()
     healthSignalAggregator.clearDnsFailures()
+    // 命令通道已断开，不会再有新的连接事件：把 30 秒防抖里攒着的流量立即写盘。
+    // VPN 模式的同款落盘在 ShutdownManager.stopVpn（stopTrafficProducerThenFlush
+    // → saveStats()）里，代理模式没有 ShutdownManager，在这里补上；saveStats()
+    // 是幂等的，重复调无害，失败也不影响继续停止。
+    runCatching { TrafficRepository.getInstance(this@stopCore).saveStats() }
+        .onFailure { e -> Log.w(TAG, "Failed to persist final traffic", e) }
     if (stopService) {
         sameNodeRecoveryJob?.cancel()
         sameNodeRecoveryJob = null

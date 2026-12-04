@@ -74,6 +74,7 @@
     <string name="dashboard_update_subscription">更新订阅</string>
     <string name="dashboard_update_subscription_confirm">确定要更新所有订阅吗？</string>
     <string name="dashboard_latency_test">延迟测试</string>
+    <string name="dashboard_today_proxy_traffic">今日代理流量</string>
     <string name="dashboard_select_profile">选择配置</string>
     <string name="dashboard_select_node">选择节点</string>
     <string name="dashboard_no_profile_selected">未选择配置</string>
@@ -811,7 +812,7 @@
     <string name="traffic_stats_app_split_format">代理 %1$s · 直连 %2$s</string>
     <string name="traffic_stats_app_split_other">其他 %1$s</string>
     <string name="traffic_stats_app_unattributed">未归属</string>
-    <string name="traffic_stats_excluded_direct_note">已排除应用的直连流量未计入，需在系统设置里为本应用开启“用量访问权限”。</string>
+    <string name="traffic_stats_proxy_traffic">代理流量: %s</string>
     <string name="traffic_stats_settings_title">流量统计</string>
     <string name="traffic_stats_settings_subtitle">按时段和节点查看上传下载用量</string>
 

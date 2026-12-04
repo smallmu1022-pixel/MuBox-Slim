@@ -23,9 +23,6 @@
     <!-- Required to query all installed apps on Android 11+ -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-    <!-- 流量统计页按需读取已排除应用的直连流量（仅打开统计页时查一次，不后台轮询；
-         需用户在系统设置里开启“用量访问权限”，否则只显示隧道内流量并给脚注提示） -->
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
     <application
         android:enableOnBackInvokedCallback="true"

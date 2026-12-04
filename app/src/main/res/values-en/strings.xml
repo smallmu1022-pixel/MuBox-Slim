@@ -74,6 +74,7 @@
     <string name="dashboard_update_subscription">Update</string>
     <string name="dashboard_update_subscription_confirm">Update all subscriptions?</string>
     <string name="dashboard_latency_test">Latency Test</string>
+    <string name="dashboard_today_proxy_traffic">Today\'s Proxy Traffic</string>
     <string name="dashboard_select_profile">Select Profile</string>
     <string name="dashboard_select_node">Select Node</string>
     <string name="dashboard_no_profile_selected">No profile selected</string>
@@ -827,7 +828,7 @@
     <string name="traffic_stats_app_split_format">Proxy %1$s · Direct %2$s</string>
     <string name="traffic_stats_app_split_other">Other %1$s</string>
     <string name="traffic_stats_app_unattributed">Unattributed</string>
-    <string name="traffic_stats_excluded_direct_note">Direct traffic of excluded apps is not included. Enable usage access for this app in system settings to include it.</string>
+    <string name="traffic_stats_proxy_traffic">Proxy Traffic: %s</string>
     <string name="traffic_stats_settings_title">Traffic Statistics</string>
     <string name="traffic_stats_settings_subtitle">View upload/download usage by period and node</string>
 

@@ -101,6 +101,7 @@ fun DashboardScreen(
     val exitIpState by viewModel.exitIpState.collectAsStateWithLifecycle()
     val dataPlaneReadiness by viewModel.dataPlaneReadiness.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val todayProxyTotal by viewModel.todayProxyTotal.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
     val activeNodeId by viewModel.activeNodeId.collectAsStateWithLifecycle()
@@ -450,6 +451,7 @@ fun DashboardScreen(
 
                 // Quick Actions Card（2026-11-22 改版：只留两个按钮，
                 // 更新订阅靠左下、延迟测试靠右下；运行日志/网络诊断只在设置页进入）
+                // 2026-12-04：中间加一格今日代理流量（纯展示，不可点、不跳转）。
                 StandardCard(modifier = Modifier.fillMaxWidth(), border = null) {
                     Row(
                         modifier = Modifier
@@ -464,6 +466,10 @@ fun DashboardScreen(
                         ) {
                             showUpdateDialog = true
                         }
+                        TodayProxyTrafficCell(
+                            proxyTotalText = formatBytes(todayProxyTotal),
+                            label = stringResource(R.string.dashboard_today_proxy_traffic)
+                        )
                         QuickActionButton(
                             Icons.Rounded.Bolt,
                             stringResource(R.string.dashboard_latency_test)
@@ -493,6 +499,38 @@ fun QuickActionButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = MaterialTheme.colorScheme.onBackground
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = liquidGlassStrongContentColor(MaterialTheme.colorScheme.onSurfaceVariant)
+        )
+    }
+}
+
+/**
+ * 首页今日代理流量格：纯展示，只显示今日走代理的流量总数（上传 + 下载），
+ * 不可点、不跳转。数字和两侧按钮的圆形图标同高（48dp），标签和两侧按钮的
+ * 标签同字号（labelSmall）同色；数字字号按定稿预览图取 18sp。
+ */
+@Composable
+private fun TodayProxyTrafficCell(
+    proxyTotalText: String,
+    label: String
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier.height(48.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = proxyTotalText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
