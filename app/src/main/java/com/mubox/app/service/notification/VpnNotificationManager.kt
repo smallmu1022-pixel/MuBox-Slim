@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.mubox.app.MainActivity
 import com.mubox.app.R
+import com.mubox.app.ui.NodeSwitchPickerActivity
 import com.mubox.app.service.SingBoxService
 import com.mubox.app.service.SingBoxService.Companion.ACTION_STOP
 import com.mubox.app.service.SingBoxService.Companion.ACTION_SWITCH_NODE
@@ -206,10 +207,10 @@ class VpnNotificationManager(
             PendingIntent.FLAG_IMMUTABLE
         )
 
-        val switchIntent = Intent(context, actions.serviceClass).apply {
-            action = actions.switchNodeAction
-        }
-        val switchPendingIntent = PendingIntent.getService(
+        // 切换节点改为打开节点选择弹窗（之前是直接发 ACTION_SWITCH_NODE 盲切下一个节点，
+        // 没有弹窗可选）。弹窗里点哪个节点，就切哪个节点。
+        val switchIntent = Intent(context, NodeSwitchPickerActivity::class.java)
+        val switchPendingIntent = PendingIntent.getActivity(
             context, 1, switchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )

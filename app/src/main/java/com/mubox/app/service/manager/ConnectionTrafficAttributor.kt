@@ -1,5 +1,6 @@
 package com.mubox.app.service.manager
 
+import com.mubox.app.repository.AppTrafficRoute
 import com.mubox.app.repository.RuntimeNodeRef
 
 internal data class ConnectionTrafficEventData(
@@ -27,7 +28,11 @@ internal data class ConnectionTrafficEventData(
 internal data class AttributedConnectionTraffic(
     val targets: Set<RuntimeNodeRef>,
     val uploadDelta: Long,
-    val downloadDelta: Long
+    val downloadDelta: Long,
+    /** 该连接归属的应用包名；拿不到进程信息时为 null（记到“未归属”）。 */
+    val packageName: String? = null,
+    /** 该连接走代理 / 直连 / 无法判定。按连接的最终出站判定，不按节点名猜。 */
+    val route: AppTrafficRoute = AppTrafficRoute.UNKNOWN
 )
 
 internal object ConnectionTrafficEventReader {
@@ -114,16 +119,24 @@ internal object ConnectionTrafficEventReader {
 /** 按连接的真实 outbound 与 chain 归属流量，不读取界面当前节点。 */
 internal class ConnectionTrafficAttributor {
     private val targetsByConnectionId = mutableMapOf<String, Set<RuntimeNodeRef>>()
+    private val packageByConnectionId = mutableMapOf<String, String>()
+    private val routeByConnectionId = mutableMapOf<String, AppTrafficRoute>()
 
     fun apply(
         reset: Boolean,
         events: List<ConnectionTrafficEventData>,
         runtimeMappings: Map<String, RuntimeNodeRef>
     ): List<AttributedConnectionTraffic> {
-        if (reset) targetsByConnectionId.clear()
+        if (reset) {
+            targetsByConnectionId.clear()
+            packageByConnectionId.clear()
+            routeByConnectionId.clear()
+        }
         return buildList {
             events.forEach { event ->
                 val targets = resolveTargets(event, runtimeMappings)
+                val packageName = resolvePackageName(event)
+                val route = resolveRoute(event, targets)
                 val upload = event.uploadDelta.coerceAtLeast(0L)
                 val download = event.downloadDelta.coerceAtLeast(0L)
                 if (upload > 0L || download > 0L) {
@@ -131,15 +144,59 @@ internal class ConnectionTrafficAttributor {
                         AttributedConnectionTraffic(
                             targets = targets,
                             uploadDelta = upload,
-                            downloadDelta = download
+                            downloadDelta = download,
+                            packageName = packageName,
+                            route = route
                         )
                     )
                 }
                 if (event.type == EVENT_CLOSED) {
                     targetsByConnectionId.remove(event.id)
+                    packageByConnectionId.remove(event.id)
+                    routeByConnectionId.remove(event.id)
                 }
             }
         }
+    }
+
+    /**
+     * 连接归属的应用包名。UPDATE 事件可能不带进程信息，沿用该连接第一次
+     * 出现时记下的包名（和 targetsByConnectionId 同一套做法）。
+     */
+    private fun resolvePackageName(event: ConnectionTrafficEventData): String? {
+        val current = event.packageNames.firstOrNull()?.takeIf { it.isNotBlank() }
+        if (current != null) {
+            packageByConnectionId[event.id] = current
+        }
+        return current ?: packageByConnectionId[event.id]
+    }
+
+    /**
+     * 直连 / 代理判定（按连接的最终出站，不按节点名猜）：
+     * - 出站是 direct（outbound / chain / tags 里有 direct）→ 直连。
+     *   判定式和 DirectConnectionIncidentHistory 里现成的直连定义一致。
+     * - 否则能解析到代理节点 → 代理。
+     * - 两者都不是（dns-out、block 等）→ 无法判定，记到“未归属”，不硬猜。
+     * UPDATE 事件不带路由信息时沿用该连接记下的判定。
+     */
+    private fun resolveRoute(
+        event: ConnectionTrafficEventData,
+        targets: Set<RuntimeNodeRef>
+    ): AppTrafficRoute {
+        val hasRoutingInfo = event.tags.isNotEmpty() ||
+            !event.outbound.isNullOrBlank() ||
+            event.chain.isNotEmpty()
+        if (!hasRoutingInfo) {
+            return routeByConnectionId[event.id] ?: AppTrafficRoute.UNKNOWN
+        }
+        val route = when {
+            event.outbound == "direct" || "direct" in event.chain || "direct" in event.tags ->
+                AppTrafficRoute.DIRECT
+            targets.isNotEmpty() -> AppTrafficRoute.PROXY
+            else -> AppTrafficRoute.UNKNOWN
+        }
+        routeByConnectionId[event.id] = route
+        return route
     }
 
     fun resolveTargets(
@@ -160,6 +217,8 @@ internal class ConnectionTrafficAttributor {
 
     fun clear() {
         targetsByConnectionId.clear()
+        packageByConnectionId.clear()
+        routeByConnectionId.clear()
     }
 
     companion object {

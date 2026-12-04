@@ -568,6 +568,13 @@ internal fun ProxyOnlyService.recordAttributedTraffic(records: List<AttributedCo
                 nodeName = target.nodeName
             )
         }
+        // 同一笔连接事件再记一份分应用直连 / 代理（只记一次，不按 targets 重复记）。
+        repository.addAppTraffic(
+            packageName = record.packageName,
+            uploadDiff = record.uploadDelta,
+            downloadDiff = record.downloadDelta,
+            route = record.route
+        )
     }
 }
 

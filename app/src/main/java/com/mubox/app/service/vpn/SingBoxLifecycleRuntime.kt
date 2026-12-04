@@ -410,11 +410,7 @@ internal fun SingBoxService.onStartCommandRuntime(intent: Intent?, flags: Int, s
                     targetNodeName = targetNodeName
                 )
             } else {
-                nodeSwitchManager.switchNextNode(
-                    serviceClass = SingBoxService::class.java,
-                    actionStart = SingBoxService.ACTION_START,
-                    extraConfigPath = SingBoxService.EXTRA_CONFIG_PATH
-                )
+                nodeSwitchManager.switchNextNode()
             }
         }
         SingBoxService.ACTION_UPDATE_SETTING -> {
