@@ -128,7 +128,9 @@ private fun NodeSwitchPickerDialog(
     // 和通知栏旧的盲切同一批候选：可自动选择、非计量保护节点。
     // 计量保护节点运行时不能热切，setActiveNodeWithResult 会直接拒绝，索性不列出来。
     val candidates = remember(nodes) {
+        // 按延迟从低到高排，没测过（latencyMs 为空）的放最后。
         nodes.filter { it.autoSelectionEligible && !it.meteredProtected }
+            .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
     }
 
     Dialog(
