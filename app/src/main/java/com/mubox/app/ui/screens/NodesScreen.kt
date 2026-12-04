@@ -67,6 +67,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -206,6 +208,7 @@ fun NodesScreen(
     val sortType by viewModel.sortType.collectAsStateWithLifecycle()
     val testProgress by viewModel.testProgress.collectAsStateWithLifecycle()
     val nodeColumnCount by viewModel.nodeColumnCount.collectAsStateWithLifecycle()
+    val monthlyNodeTraffic by viewModel.monthlyNodeTraffic.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
@@ -221,6 +224,20 @@ fun NodesScreen(
         viewModel.toastEvents.collectLatest { message ->
             AppNotificationManager.showMessage(context, message)
         }
+    }
+
+    // 打开节点页 / 回到节点页时刷新本月各节点用量（无后台轮询）。
+    LaunchedEffect(Unit) {
+        viewModel.refreshMonthlyNodeTraffic()
+    }
+
+    // 节点列表刚拿到时再刷一次，覆盖首次打开时节点流尚未发出的情况。
+    LaunchedEffect(nodes.isNotEmpty()) {
+        if (nodes.isNotEmpty()) viewModel.refreshMonthlyNodeTraffic()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshMonthlyNodeTraffic()
     }
 
     val filteredNodes by remember {
@@ -811,6 +828,7 @@ fun NodesScreen(
                                     hasDetour = node.hasDetour,
                                     isSwitching = isSwitchingNode,
                                     isTesting = isTestingNode,
+                                    trafficUsed = monthlyNodeTraffic[node.id] ?: 0L,
                                     onClick = onNodeClick,
                                     onEdit = onEdit,
                                     onExport = onExport,
@@ -828,6 +846,7 @@ fun NodesScreen(
                                     hasDetour = node.hasDetour,
                                     isSwitching = isSwitchingNode,
                                     isTesting = isTestingNode,
+                                    trafficUsed = monthlyNodeTraffic[node.id] ?: 0L,
                                     onClick = onNodeClick,
                                     onEdit = onEdit,
                                     onExport = onExport,

@@ -11,6 +11,7 @@ import com.mubox.app.model.NodeSortType
 import com.mubox.app.model.NodeUi
 import com.mubox.app.model.ProfileUi
 import com.mubox.app.model.PingResultCode
+import com.mubox.app.model.ProfileType
 import com.mubox.app.repository.*
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.utils.parser.NodeLinkParser
@@ -107,6 +108,35 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = configRepository.isProfileAutoSelectionEnabled(activeProfileId.value)
     )
+
+    private val trafficRepository = TrafficRepository.getInstance(application)
+
+    /**
+     * 本月各非订阅节点用量（nodeId → 上传 + 下载），打开节点页 / 回到节点页时刷新，无后台轮询。
+     * 只含非订阅配置下的节点：订阅用量由订阅自己报数，本地数只是本机量，不在节点卡片上显示。
+     */
+    private val _monthlyNodeTraffic = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val monthlyNodeTraffic: StateFlow<Map<String, Long>> = _monthlyNodeTraffic.asStateFlow()
+
+    /** 刷新本月各节点用量：先 reloadFromDisk() 再读当月汇总（含前几天历史）。 */
+    fun refreshMonthlyNodeTraffic() {
+        viewModelScope.launch(Dispatchers.IO) {
+            trafficRepository.reloadFromDisk()
+            val summary = trafficRepository.getTrafficSummary(TrafficPeriod.THIS_MONTH)
+            val subscriptionProfileIds = profiles.value
+                .filter { it.type == ProfileType.Subscription }
+                .map { it.id }
+                .toSet()
+            val nodeProfileIds = allNodes.value.associate { it.id to it.sourceProfileId }
+            _monthlyNodeTraffic.value = summary.nodeStats
+                .filter { stat ->
+                    val nodeId = stat.nodeId
+                    !nodeId.isNullOrBlank() &&
+                        nodeProfileIds[nodeId]?.let { it !in subscriptionProfileIds } == true
+                }
+                .associate { it.nodeId!! to (it.upload + it.download) }
+        }
+    }
 
     private val _testProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val testProgress: StateFlow<Pair<Int, Int>?> = _testProgress.asStateFlow()

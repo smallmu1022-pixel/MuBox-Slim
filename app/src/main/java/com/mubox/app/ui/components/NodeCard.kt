@@ -55,6 +55,19 @@ private fun Modifier.nodeOverflowMenuPanel(): Modifier {
     }
 }
 
+/** 节点卡片流量格式化（1 位小数，B/KB/MB/GB/TB），列表与网格卡片共用。 */
+private fun formatTraffic(bytes: Long): String {
+    if (bytes <= 0) return ""
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unitIndex = 0
+    while (value >= 1024 && unitIndex < units.size - 1) {
+        value /= 1024
+        unitIndex++
+    }
+    return String.format(java.util.Locale.US, "%.1f %s", value, units[unitIndex])
+}
+
 @Suppress("LongParameterList", "LongMethod", "CognitiveComplexMethod", "CyclomaticComplexMethod")
 @Composable
 fun NodeCard(
@@ -78,18 +91,6 @@ fun NodeCard(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val listInteractionSource = remember { MutableInteractionSource() }
-
-    fun formatTraffic(bytes: Long): String {
-        if (bytes <= 0) return ""
-        val units = arrayOf("B", "KB", "MB", "GB", "TB")
-        var value = bytes.toDouble()
-        var unitIndex = 0
-        while (value >= 1024 && unitIndex < units.size - 1) {
-            value /= 1024
-            unitIndex++
-        }
-        return String.format(java.util.Locale.US, "%.1f %s", value, units[unitIndex])
-    }
 
     val shape = RoundedCornerShape(16.dp)
     val useLiquidGlass = isLiquidGlassTheme()
@@ -226,7 +227,7 @@ fun NodeCard(
             ) {
                 if (trafficUsed > 0) {
                     Text(
-                        text = formatTraffic(trafficUsed),
+                        text = "本月 " + formatTraffic(trafficUsed),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = liquidGlassMutedContentColor(Color(0xFF9575CD))
@@ -443,6 +444,7 @@ fun NodeGridCard(
     hasDetour: Boolean = false,
     isSwitching: Boolean = false,
     isTesting: Boolean = false,
+    trafficUsed: Long = 0,
     showLatency: Boolean = true,
     showActions: Boolean = true
 ) {
@@ -577,6 +579,16 @@ fun NodeGridCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = latencyColor,
                         fontWeight = if (latency == null) FontWeight.Normal else FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                if (trafficUsed > 0) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "本月 " + formatTraffic(trafficUsed),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = liquidGlassMutedContentColor(Color(0xFF9575CD)),
                         maxLines = 1
                     )
                 }
