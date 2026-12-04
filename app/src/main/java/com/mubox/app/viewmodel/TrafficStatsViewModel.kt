@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 data class TrafficStatsUiState(
     val isLoading: Boolean = true,
-    val selectedPeriod: TrafficPeriod = TrafficPeriod.THIS_MONTH,
+    val selectedPeriod: TrafficPeriod = TrafficPeriod.TODAY,
     val summary: TrafficSummary? = null,
     val topNodes: List<NodeTrafficStats> = emptyList(),
     val nodePercentages: List<Pair<NodeTrafficStats, Float>> = emptyList(),

@@ -71,10 +71,13 @@
             android:theme="@style/Theme.MuBoxAndroid.Scanner" />
 
         <!-- 通知栏切换节点弹窗 (透明，只显示选择框；跟随系统/应用主题) -->
+        <!-- 独立 taskAffinity + NEW_TASK：弹窗跑在自己的任务里，不把主 App 顶到前台；
+             关掉后回到用户原来的 App；excludeFromRecents 让它不出现在最近任务里 -->
         <activity
             android:name=".ui.NodeSwitchPickerActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:taskAffinity=""
             android:theme="@style/Theme.MuBoxAndroid.Transparent" />
 
         <!-- 快捷方式切换 Activity (透明，不显示 UI) -->

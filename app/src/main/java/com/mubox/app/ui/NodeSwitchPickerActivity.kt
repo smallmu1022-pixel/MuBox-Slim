@@ -192,6 +192,12 @@ private fun NodeSwitchPickerDialog(
     }
 }
 
+/** 保存的延迟（与节点列表同款）：有值为 "311ms"，没测过或上次测速失败时显示 "---"。 */
+private fun pickerLatencyText(latencyMs: Long?): String {
+    val ms = latencyMs?.takeIf { it >= 0 } ?: return "---"
+    return "$ms ms"
+}
+
 @Composable
 private fun NodeSwitchPickerRow(
     node: NodeUi,
@@ -229,7 +235,7 @@ private fun NodeSwitchPickerRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = node.protocolDisplay,
+                text = node.protocolDisplay + " · " + pickerLatencyText(node.latencyMs),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -118,24 +118,56 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
     private val _monthlyNodeTraffic = MutableStateFlow<Map<String, Long>>(emptyMap())
     val monthlyNodeTraffic: StateFlow<Map<String, Long>> = _monthlyNodeTraffic.asStateFlow()
 
+    /**
+     * 最近一次读到的本月汇总。profiles/allNodes 与节点页的 nodes 是三个独立
+     * StateFlow，打开页面时可能还没装好；缓存汇总后，配置流就绪时重算一次
+     * 过滤（见 init 里的收集器），不让加载时序决定显示与否。
+     */
+    @Volatile
+    private var cachedMonthlySummary: TrafficSummary? = null
+
+    init {
+        viewModelScope.launch {
+            combine(allNodes, profiles) { _, _ -> Unit }.collect {
+                cachedMonthlySummary?.let { applyMonthlyNodeFilter(it) }
+            }
+        }
+    }
+
     /** 刷新本月各节点用量：先 reloadFromDisk() 再读当月汇总（含前几天历史）。 */
     fun refreshMonthlyNodeTraffic() {
         viewModelScope.launch(Dispatchers.IO) {
             trafficRepository.reloadFromDisk()
             val summary = trafficRepository.getTrafficSummary(TrafficPeriod.THIS_MONTH)
-            val subscriptionProfileIds = profiles.value
-                .filter { it.type == ProfileType.Subscription }
-                .map { it.id }
-                .toSet()
-            val nodeProfileIds = allNodes.value.associate { it.id to it.sourceProfileId }
-            _monthlyNodeTraffic.value = summary.nodeStats
-                .filter { stat ->
-                    val nodeId = stat.nodeId
-                    !nodeId.isNullOrBlank() &&
-                        nodeProfileIds[nodeId]?.let { it !in subscriptionProfileIds } == true
-                }
-                .associate { it.nodeId!! to (it.upload + it.download) }
+            cachedMonthlySummary = summary
+            applyMonthlyNodeFilter(summary)
         }
+    }
+
+    /**
+     * 按配置类型过滤本月汇总：只有确认属于订阅配置的节点才排除。
+     * 节点当时还没出现在 allNodes 里（配置未加载完）时视为未知、予以包含；
+     * 订阅节点在 profiles 就绪后由 init 里的收集器重算一次自动去掉。
+     */
+    private fun applyMonthlyNodeFilter(summary: TrafficSummary) {
+        val subscriptionProfileIds = profiles.value
+            .filter { it.type == ProfileType.Subscription }
+            .map { it.id }
+            .toSet()
+        val nodeProfileIds = allNodes.value.associate { it.id to it.sourceProfileId }
+        val filtered = summary.nodeStats.filter { stat ->
+            val nodeId = stat.nodeId
+            !nodeId.isNullOrBlank() &&
+                nodeProfileIds[nodeId]?.let { it in subscriptionProfileIds } != true
+        }
+        val result = filtered.associate { it.nodeId!! to (it.upload + it.download) }
+        _monthlyNodeTraffic.value = result
+        Log.i(
+            TAG,
+            "Monthly node traffic: summaryNodes=${summary.nodeStats.size} " +
+                "filtered=${result.size} allNodes=${allNodes.value.size} " +
+                "profiles=${profiles.value.size}"
+        )
     }
 
     private val _testProgress = MutableStateFlow<Pair<Int, Int>?>(null)

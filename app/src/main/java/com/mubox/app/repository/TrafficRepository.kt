@@ -1302,17 +1302,42 @@ class TrafficRepository private constructor(context: Context) {
     }
 
     private fun getMonthTrafficLocked(): TrafficSummary {
+        // 本月各节点、总计都从按日记录汇总（和本周口径一致），不再读 trafficMap：
+        // trafficMap 是月度汇总 map，只在 merge/load 的 monthKey 门控下维护，
+        // 旧快照交接时可能被门控丢掉（本月页只剩装新版后 20 分钟的 2.3 MB，
+        // 12 月 1–4 日的历史没了），而按日记录没有 monthKey 门控、保留 60 天，
+        // 覆盖整个自然月，是更可靠的本月来源。只改本月的读路径，:bg 的记录
+        // 路径（addTraffic / mergeDeltas）不动；汇总口径与原来一致：同一批
+        // 连接事件同时写进 trafficMap 与按日记录，所以 daily 求和等于
+        // trafficMap 完好时的数。修完后本月页总计会变成真正的 12 月总量
+        // （GB 级，这是对的，不是 bug）。
+        val monthKey = getCurrentMonthKey()
+        val aggregated = mutableMapOf<String, NodeTrafficStats>()
+        dailyRecords.values.forEach { record ->
+            val parts = record.dateKey.split("-")
+            if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
+                record.nodeStats.forEach { (nodeId, stats) ->
+                    val existing = aggregated.getOrPut(nodeId) { NodeTrafficStats(nodeId) }
+                    existing.upload += stats.upload
+                    existing.download += stats.download
+                    if (stats.lastUpdated > existing.lastUpdated) {
+                        existing.lastUpdated = stats.lastUpdated
+                    }
+                    if (existing.nodeName.isNullOrBlank() && !stats.nodeName.isNullOrBlank()) {
+                        existing.nodeName = stats.nodeName
+                    }
+                }
+            }
+        }
+
         var totalUp = 0L
         var totalDown = 0L
-        trafficMap.values.forEach {
+        var proxyUp = 0L
+        var proxyDown = 0L
+        aggregated.values.forEach {
             totalUp += it.upload
             totalDown += it.download
         }
-        // 本月代理量从按日记录求和（和 getAppTrafficSummary 的本月口径一致）：
-        // trafficMap 是按节点汇总的本月量，里面没有按出站分流。
-        var proxyUp = 0L
-        var proxyDown = 0L
-        val monthKey = getCurrentMonthKey()
         dailyRecords.values.forEach { record ->
             val parts = record.dateKey.split("-")
             if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
@@ -1321,7 +1346,7 @@ class TrafficRepository private constructor(context: Context) {
             }
         }
 
-        val nodeList = trafficMap.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
+        val nodeList = aggregated.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
         return TrafficSummary(
             totalUp, totalDown, nodeList, TrafficPeriod.THIS_MONTH,
             proxyUpload = proxyUp,
