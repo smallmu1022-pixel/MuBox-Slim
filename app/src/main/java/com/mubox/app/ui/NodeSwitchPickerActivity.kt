@@ -47,6 +47,7 @@ import com.mubox.app.R
 import com.mubox.app.model.NodeUi
 import com.mubox.app.repository.ConfigRepository
 import com.mubox.app.repository.SettingsRepository
+import com.mubox.app.repository.setActiveNodeWithResult
 import com.mubox.app.ui.theme.LiquidGlassDialogEffect
 import com.mubox.app.ui.theme.SingBoxTheme
 import com.mubox.app.ui.theme.isLiquidGlassTheme
