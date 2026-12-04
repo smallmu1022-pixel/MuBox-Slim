@@ -53,8 +53,8 @@ class TrafficSnapshotFileStoreRoundTripTest {
             traffic = mapOf("node-a" to nodeStats),
             daily = mapOf(
                 dateKey to DailyTrafficRecord(dateKey).apply {
-                    nodeStats["node-a"] = nodeStats.copy()
-                    appStats["com.example.app"] = appStats.copy()
+                    this.nodeStats["node-a"] = nodeStats.copy()
+                    this.appStats["com.example.app"] = appStats.copy()
                     proxyUploadBytes = 10L
                     proxyDownloadBytes = 20L
                 }
