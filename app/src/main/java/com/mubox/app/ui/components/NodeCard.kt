@@ -230,9 +230,10 @@ fun NodeCard(
                         text = "本月 " + formatTraffic(trafficUsed),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
-                        color = liquidGlassMutedContentColor(Color(0xFF9575CD))
+                        color = liquidGlassMutedContentColor(Color(0xFF9575CD)),
+                        maxLines = 1
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
 
                 Box(
@@ -246,7 +247,7 @@ fun NodeCard(
                         onClick = { showMenu = true },
                         enabled = showActions,
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(48.dp)
                             .liquidGlassIconButtonPanel(shadowElevation = 3.dp)
                     ) {
                         Icon(

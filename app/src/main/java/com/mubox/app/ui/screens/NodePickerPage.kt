@@ -45,6 +45,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mubox.app.R
@@ -95,6 +97,7 @@ internal fun NodePickerPage(
     val nodeFilter by viewModel.nodeFilter.collectAsStateWithLifecycle()
     val sortType by viewModel.sortType.collectAsStateWithLifecycle()
     val nodeColumnCount by viewModel.nodeColumnCount.collectAsStateWithLifecycle()
+    val monthlyNodeTraffic by viewModel.monthlyNodeTraffic.collectAsStateWithLifecycle()
 
     val profileIds = remember(profiles, allNodes) {
         val idsWithNodes = allNodes.mapTo(linkedSetOf()) { it.sourceProfileId }
@@ -118,6 +121,18 @@ internal fun NodePickerPage(
             selectedNodeProfileId = selectedNodeProfileId,
             activeProfileId = activeProfileId
         )
+    }
+
+    // 打开选节点页 / 回到选节点页时刷新本月各节点用量（无后台轮询）。
+    // viewModel() 拿到的可能是与节点列表页不同的 NodesViewModel 实例，
+    // 其 monthlyNodeTraffic 初始为空，所以页内自己触发一次刷新；
+    // 配置流就绪后 NodesViewModel init 里的收集器会拿缓存汇总重算过滤。
+    LaunchedEffect(Unit) {
+        viewModel.refreshMonthlyNodeTraffic()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshMonthlyNodeTraffic()
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -359,6 +374,7 @@ internal fun NodePickerPage(
                             isSelected = isSelected,
                             hasDetour = node.hasDetour,
                             isTesting = node.id in testingNodeIds,
+                            trafficUsed = monthlyNodeTraffic[node.id] ?: 0L,
                             onClick = onClick,
                             onEdit = {},
                             onExport = {},
@@ -375,6 +391,7 @@ internal fun NodePickerPage(
                             isSelected = isSelected,
                             hasDetour = node.hasDetour,
                             isTesting = node.id in testingNodeIds,
+                            trafficUsed = monthlyNodeTraffic[node.id] ?: 0L,
                             onClick = onClick,
                             onEdit = {},
                             onExport = {},
