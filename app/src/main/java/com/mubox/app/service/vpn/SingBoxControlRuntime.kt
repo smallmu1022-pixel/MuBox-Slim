@@ -650,7 +650,12 @@ internal fun SingBoxService.stopVpn(
             kind = if (ownedStopService) ShutdownManager.ShutdownKind.FINAL_STOP else shutdownKind,
             proxyPort = proxyPort,
             recoveryIntentLease = cleanupRecoveryLease,
-            resourceRecoveryAttemptId = cleanupRecoveryAttemptId
+            resourceRecoveryAttemptId = cleanupRecoveryAttemptId,
+            // 手动断开才杀进程：断开只停核心不杀进程时，重连复用同一进程，
+            // 进程内劣化状态不清，速度塌下去只有重启手机能恢复。
+            // 重启（FULL_RESTART / PREPARE_RESTART）与自动停止不传 true，
+            // 由 ShutdownManager.shouldKillBgProcessOnFinalStop 再把一道关。
+            manualStop = lastStopInitiator.isManualStop || SingBoxService.isManuallyStopped
         ),
         coreManager = coreManager,
         commandManager = commandManager,

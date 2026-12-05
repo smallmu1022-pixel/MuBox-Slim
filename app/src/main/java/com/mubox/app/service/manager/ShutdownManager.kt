@@ -61,6 +61,20 @@ class ShutdownManager(
         internal fun shouldForceStopProcessOnTimeout(kind: ShutdownKind): Boolean =
             kind == ShutdownKind.FINAL_STOP
 
+        /**
+         * 干净的手动断开完成后是否杀掉 :bg 进程。
+         * 只在真正的最终停止（FINAL_STOP + completion.stopService）且本次停止是
+         * 用户手动发起时才杀：重启（CORE_RECOVERY / TUN_REBUILD）和自动停止
+         * （系统回收、模式切换等）不杀，避免打断重启流程或触发意外的粘性恢复。
+         * 调用点（stopVpn 的 completion 分支）执行杀进程前已完成：核心停止、
+         * 流量快照落盘、状态持久化为 STOPPED、recovery claim 清除。
+         */
+        internal fun shouldKillBgProcessOnFinalStop(
+            kind: ShutdownKind,
+            stopService: Boolean,
+            manualStop: Boolean
+        ): Boolean = kind == ShutdownKind.FINAL_STOP && stopService && manualStop
+
         internal fun requiresEscalatedFinalCleanup(kind: ShutdownKind, completionStop: Boolean): Boolean =
             completionStop && kind != ShutdownKind.FINAL_STOP
 
@@ -139,7 +153,12 @@ class ShutdownManager(
         val kind: ShutdownKind,
         val proxyPort: Int = 0,
         val recoveryIntentLease: RecoveryIntentLease,
-        val resourceRecoveryAttemptId: Long? = null
+        val resourceRecoveryAttemptId: Long? = null,
+        /**
+         * 本次停止是否由用户手动发起（主页/通知栏/快捷设置断开）。
+         * 只用于决定最终停止后是否杀掉 :bg 进程；重启与自动停止传 false。
+         */
+        val manualStop: Boolean = false
     ) {
         val stopService: Boolean get() = kind == ShutdownKind.FINAL_STOP
     }
@@ -308,6 +327,21 @@ class ShutdownManager(
                                 callbacks.updateTileState()
                                 callbacks.stopSelf()
                                 Log.i(TAG, "VPN stopped")
+                                if (
+                                    shouldKillBgProcessOnFinalStop(
+                                        shutdownKind,
+                                        completion.stopService,
+                                        options.manualStop
+                                    )
+                                ) {
+                                    // 手动断开已收尾：杀掉 :bg 进程，下次启动是全新进程，
+                                    // 等同于重启手机的效果；手动停止 + mode=NONE 已挡住
+                                    // 粘性恢复，不会自己拉起 VPN。复用现有的 forceStopProcess
+                                    //（与强制停止、超时兜底同一入口，内部会再次持久化
+                                    // STOPPED 状态并清 recovery claim，幂等）。
+                                    Log.i(TAG, "Final manual stop complete, killing :bg process")
+                                    callbacks.forceStopProcess("final_stop_manual")
+                                }
                             }
                         }
                         else -> Log.i(TAG, "Cleanup complete without restart")

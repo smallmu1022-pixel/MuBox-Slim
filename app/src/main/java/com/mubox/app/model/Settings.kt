@@ -26,7 +26,10 @@ data class AppSettings(
     @SerializedName("ipVersionMode") val ipVersionMode: IpVersionMode = IpVersionMode.IPV4_ONLY,
     // Throughput defaults:
     // - 1280 is IPv6 minimum MTU, safe but often reduces throughput.
-    @SerializedName("tunMtu") val tunMtu: Int = 1500,
+    // - 1400 是抄 OwnBox 的默认值：TCP 段顶到 1500 时路径 MTU 不足会分片/黑洞，
+    //   QUIC 包小不受影响；1400 让 TCP 与 QUIC 走同一安全线。仅改默认值，
+    //   设置项保留，用户仍可手动改回 1500；已存的 1500 不受影响（见 CHANGES）。
+    @SerializedName("tunMtu") val tunMtu: Int = 1400,
     // Higher MTU for QUIC-based proxies (Hysteria2/TUIC) to avoid fragmentation blackholes.
     // Note: For existing installs, Gson may deserialize missing boolean fields as false.
     @SerializedName("tunMtuAuto") val tunMtuAuto: Boolean = true,
@@ -70,7 +73,8 @@ data class AppSettings(
 
     @SerializedName("tcpKeepAliveInterval") val tcpKeepAliveInterval: Int = 15,
 
-    @SerializedName("connectTimeout") val connectTimeout: Int = 10,
+    // 拨号超时默认 5s（抄 OwnBox；原 10s）：拨号挂起时失败回收更快，体感“掉线”更短。
+    @SerializedName("connectTimeout") val connectTimeout: Int = 5,
 
     @SerializedName("latencyTestMethod") val latencyTestMethod: LatencyTestMethod = LatencyTestMethod.AUTO,
     @SerializedName("latencyTestUrl") val latencyTestUrl: String = DEFAULT_LATENCY_TEST_URL,

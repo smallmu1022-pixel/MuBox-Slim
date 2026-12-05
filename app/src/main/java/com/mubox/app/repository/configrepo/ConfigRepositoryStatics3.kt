@@ -293,7 +293,8 @@ internal fun ConfigRepository.Companion.captureInboundTags(
 
 internal fun ConfigRepository.Companion.buildHijackDnsRulesStatic(
     settings: AppSettings = AppSettings(),
-    rootRoutingPlan: RootAppRoutingPlan? = null
+    rootRoutingPlan: RootAppRoutingPlan? = null,
+    quicBlockRule: List<RouteRule> = emptyList()
 ): List<RouteRule> {
     // sing-box 1.13 的 sniff 是非终止动作，协议规则必须位于其后；TUN 53 端口保留前置劫持。
     val captureTags = captureInboundTags(settings, rootRoutingPlan)
@@ -302,14 +303,21 @@ internal fun ConfigRepository.Companion.buildHijackDnsRulesStatic(
     } else {
         (captureTags + "mixed-in").distinct()
     }
-    return listOfNotNull(
+    return buildList {
         captureTags.takeIf(List<String>::isNotEmpty)?.let {
-            RouteRule(inbound = it, port = listOf(53), action = "hijack-dns")
-        },
-        RouteRule(inbound = sniffInboundTags, action = "sniff"),
-        RouteRule(protocolRaw = listOf("dns"), action = "hijack-dns"),
-        RouteRule(port = listOf(853), action = "reject")
-    )
+            add(RouteRule(inbound = it, port = listOf(53), action = "hijack-dns"))
+        }
+        // A1：QUIC 拒绝紧跟 TUN 53 端口劫持、位于 sniff 之前（抄 OwnBox 的顶层顺序）：
+        // UDP 443 第一包即拒绝，不经过嗅探，彻底消除“分片 ClientHello 先等嗅探
+        // （默认 300ms）、再拒绝”的慢路径。protocol=dns 劫持仍在 sniff 之后（见下）。
+        // quicBlockRule 为空时（开关关）输出与旧版完全一致，现有测试不受影响。
+        addAll(quicBlockRule)
+        // A2：sniff 显式 timeout="35ms" + sniffer=[tls,http,quic]（抄 OwnBox）：
+        // 不完整包最多等 35ms（原默认 300ms），且只嗅探本应用需要的三种协议。
+        add(RouteRule(inbound = sniffInboundTags, action = "sniff", timeout = "35ms", sniffer = listOf("tls", "http", "quic")))
+        add(RouteRule(protocolRaw = listOf("dns"), action = "hijack-dns"))
+        add(RouteRule(port = listOf(853), action = "reject"))
+    }
 }
 
 @Suppress("LongParameterList")
@@ -335,11 +343,16 @@ internal fun ConfigRepository.Companion.buildRunRouteRules(
     val bypassLanRules = buildBypassLanRulesStatic(settings)
     val icmpEchoRules = buildIcmpEchoRulesStatic(settings)
     val defaultRuleCatchAll = buildDefaultRulesStatic(settings, selectorTag)
-    val hijackDnsRule = buildHijackDnsRulesStatic(settings)
+    // A1：QUIC 拒绝已由 buildHijackDnsRulesStatic 插在 TUN 53 劫持与 sniff 之间
+    // （见该函数的注释），这里不再单独拼进 baseRules。
+    val hijackDnsRule = buildHijackDnsRulesStatic(settings, quicBlockRule = quicRule)
+    val googlePlayRouteRules = buildGooglePlayRouteRules(settings, selectorTag)
     return selectRunRouteRulesStatic(
         settings = settings,
-        baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules + quicRule +
-            icmpEchoRules,
+        // B3：Play 专线路由规则附在 baseRules 末尾（仅智能分流模式生效，见 builder 注释）：
+        // 在全部用户规则之前先生效，防止 Play 域名/包名被用户直连规则误杀。
+        baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules +
+            icmpEchoRules + googlePlayRouteRules,
         bypassLanRules = bypassLanRules,
         customDomainRules = emptyList(),
         appRoutingRules = emptyList(),
@@ -350,10 +363,92 @@ internal fun ConfigRepository.Companion.buildRunRouteRules(
 
 internal fun ConfigRepository.Companion.buildQuicBlockRuleStatic(settings: AppSettings): List<RouteRule> {
     return if (settings.blockQuic) {
-        listOf(RouteRule(protocolRaw = listOf("quic"), action = "reject"))
+        // 与 buildQuicBlockRule 同款：路由入口按端口拦截 UDP 443 + no_drop，
+        // 见该函数的注释（嗅探依赖 + reject 洪水防护是旧写法拖慢 Play 的原因）。
+        listOf(
+            RouteRule(
+                networkRaw = listOf("udp"),
+                port = listOf(443),
+                action = "reject",
+                noDrop = true
+            )
+        )
     } else {
         emptyList()
     }
+}
+
+// B3：Google Play 专线保护的域名后缀表，照抄 OwnBox（ConfigBuilder.kt:65-89 的
+// GOOGLE_PLAY_DOMAIN_SUFFIXES，27 项原样复制）。
+// 注意：xn--ngstr-lra8j.com 按 IDNA 解出的是 ångströ.com，不是调查报告里写的
+// googlevideo（googlevideo 是纯 ASCII、没有 xn-- 形式）；照抄保留、不删项——
+// 作为后缀匹配它不与任何常用域名冲突，删改反而偏离 OwnBox 的对照表。
+internal val GOOGLE_PLAY_DOMAIN_SUFFIXES: List<String> = listOf(
+    "googleapis.cn",
+    "google.cn",
+    "play.googleapis.com",
+    "play.google.com",
+    "market.android.com",
+    "android.clients.google.com",
+    "playstoregatewayadapter-pa.googleapis.com",
+    "firebaselogging-pa.googleapis.com",
+    "dl.google.com",
+    "dl-ssl.google.com",
+    "mtalk.google.com",
+    "googlezip.net",
+    "xn--ngstr-lra8j.com",
+    "xn--ngstr-cn-8za9o.com",
+    "gvt1.com",
+    "gvt2.com",
+    "gvt3.com",
+    "gvt4.com",
+    "gvt5.com",
+    "gvt6.com",
+    "gvt7.com",
+    "gvt8.com",
+    "gvt9.com",
+    "gvt1-cn.com",
+    "gvt2-cn.com",
+    "googleusercontent.com",
+    "ggpht.com"
+)
+
+// B3：Google Play 专线保护的 DNS 规则（抄 OwnBox）：Play 域名强制走远程 DNS 服务器
+// （MuBox 的 "remote"，detour 到代理选择器），防止被 geosite:cn 等用户规则提前
+// 劫持到国内 DNS。由 buildRunDns 插在用户 DNS 规则之前（见 Part7）。
+internal fun ConfigRepository.Companion.buildGooglePlayProtectionDnsRule(): DnsRule {
+    return DnsRule(domainSuffix = GOOGLE_PLAY_DOMAIN_SUFFIXES, action = "route", server = "remote")
+}
+
+// B3：Google Play 专线保护的路由规则（抄 OwnBox，仅智能分流模式）：
+// Play 域名与 Play 系包名强制走代理选择器，附在 baseRules 末尾、在全部用户规则之前。
+// 全局模式下不生成（final 已是 PROXY，全部流量本来就走代理，加规则只是噪音）。
+// 包名规则只在 VPN 抓包模式下生成（包名归属需 TUN；Root/ProxyOnly 下无归属依据），
+// 且跳过用户已在应用规则/分组里显式指定过的包名——否则 requireValidApplicationRoutes
+// 会因“同一包名指向两个目标”直接阻止启动。
+internal fun ConfigRepository.Companion.buildGooglePlayRouteRules(
+    settings: AppSettings,
+    selectorTag: String
+): List<RouteRule> {
+    if (settings.routingMode != RoutingMode.RULE) return emptyList()
+    val domainRule = RouteRule(domainSuffix = GOOGLE_PLAY_DOMAIN_SUFFIXES, outbound = selectorTag)
+    if (settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.VPN) return listOf(domainRule)
+    val claimedPackages = buildSet {
+        settings.appRules.filter { it.enabled }.mapTo(this) { it.packageName.trim() }
+        settings.appGroups.filter { it.enabled }.flatMapTo(this) { group ->
+            group.apps.map { it.packageName.trim() }
+        }
+    }
+    val playPackages = listOf(
+        "com.android.vending",
+        "com.google.android.gms",
+        "com.google.android.gsf"
+    ).filter { it !in claimedPackages }
+    if (playPackages.isEmpty()) return listOf(domainRule)
+    return listOf(
+        domainRule,
+        RouteRule(packageName = playPackages, outbound = selectorTag)
+    )
 }
 
 internal fun ConfigRepository.Companion.buildWebRtcLeakProtectionRulesStatic(): List<RouteRule> {

@@ -61,6 +61,46 @@ class ModelSerializationTest {
     }
 
     @Test
+    fun routeRuleSniffOptionsSerializeAndDefaultToAbsent() {
+        val sniff = RouteRule(
+            inbound = listOf("tun-in", "mixed-in"),
+            action = "sniff",
+            timeout = "35ms",
+            sniffer = listOf("tls", "http", "quic")
+        )
+        val sniffJson = gson.toJson(sniff)
+
+        assertTrue(sniffJson.contains("\"timeout\":\"35ms\""))
+        assertTrue(sniffJson.contains("\"sniffer\":[\"tls\",\"http\",\"quic\"]"))
+        val decoded = gson.fromJson(sniffJson, RouteRule::class.java)
+        assertEquals("35ms", decoded.timeout)
+        assertEquals(listOf("tls", "http", "quic"), decoded.sniffer)
+
+        // 未置值的规则不发这两个字段（与 no_drop 同款默认缺席）。
+        val plain = RouteRule(port = listOf(853), action = "reject")
+        val plainJson = gson.toJson(plain)
+        assertFalse(plainJson.contains("timeout"))
+        assertFalse(plainJson.contains("sniffer"))
+    }
+
+    @Test
+    fun routeRuleNoDropSerializesAsSnakeCaseAndDefaultsToAbsent() {
+        val blocked = RouteRule(
+            networkRaw = listOf("udp"),
+            port = listOf(443),
+            action = "reject",
+            noDrop = true
+        )
+        val blockedJson = gson.toJson(blocked)
+
+        assertTrue(blockedJson.contains("\"no_drop\":true"))
+        assertEquals(true, gson.fromJson(blockedJson, RouteRule::class.java).noDrop)
+
+        val plain = RouteRule(port = listOf(853), action = "reject")
+        assertFalse(gson.toJson(plain).contains("no_drop"))
+    }
+
+    @Test
     fun testNodeUiSerialization() {
         val node = NodeUi(
             id = "test-id",

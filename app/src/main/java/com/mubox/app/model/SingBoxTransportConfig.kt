@@ -325,7 +325,16 @@ data class RouteRule(
     @SerializedName("process_name") val processName: List<String>? = null,
     @SerializedName("user_id") val userId: List<Int>? = null,
     @SerializedName("user") val user: List<String>? = null,
-    @SerializedName("outbound") val outbound: String? = null
+    @SerializedName("outbound") val outbound: String? = null,
+    // sing-box reject 动作的 no_drop 选项：为 true 时跳过 reject 自带的
+    // 30 秒内超过 50 次就静默丢弃的洪水防护，每次拒绝都立即回 ICMP。
+    // 只在 QUIC 拦截规则上置 true（见 buildQuicBlockRule），其余规则保持 null（不发该字段）。
+    @SerializedName("no_drop") val noDrop: Boolean? = null,
+    // sing-box sniff 动作的选项（RouteActionSniff，均为规则顶层字段）：
+    // 只在 sniff 规则上置值（timeout="35ms"，sniffer=["tls","http","quic"]，抄 OwnBox），
+    // 其余规则保持 null（不发该字段），与 noDrop 同款做法。
+    @SerializedName("sniffer") val sniffer: List<String>? = null,
+    @SerializedName("timeout") val timeout: String? = null
 ) {
     val network: List<String>?
         get() = when (networkRaw) {

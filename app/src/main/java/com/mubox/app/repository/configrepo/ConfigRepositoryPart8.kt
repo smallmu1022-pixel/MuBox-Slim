@@ -576,8 +576,20 @@ internal fun ConfigRepository.applySelectorSafeOutbounds(
 
 internal fun ConfigRepository.buildQuicBlockRule(settings: AppSettings): List<RouteRule> {
     return if (settings.blockQuic) {
+        // 路由入口按端口拦截 UDP 443（不需要嗅探，第一包就匹配）+ no_drop：
+        // 旧写法按协议嗅探（protocol=["quic"]）要先等 QUIC ClientHello 嗅探完成，
+        // 大 ClientHello（分片/跨包）会让 pre-match 直接放行、拒绝来得晚；
+        // 且 sing-box 的 reject 自带 30 秒内超过 50 次就静默丢弃的洪水防护，
+        // Play 下载并行连接一多就触发，之后拒绝不再回 ICMP、App 只能等超时。
+        // UDP 443 实际就是 QUIC/HTTP3（其余协议极少用该端口），与别家做法一致；
+        // no_drop=true 让每次拒绝都立即回 ICMP 端口不可达，Play/YouTube 立刻回退 TCP。
         listOf(
-            RouteRule(protocolRaw = listOf("quic"), action = "reject")
+            RouteRule(
+                networkRaw = listOf("udp"),
+                port = listOf(443),
+                action = "reject",
+                noDrop = true
+            )
         )
     } else {
         emptyList()
@@ -694,8 +706,16 @@ internal fun ConfigRepository.buildRunRoute(
         emptyList()
     }
     val defaultRuleCatchAll = buildDefaultRules(settings, selectorTag)
-    val hijackDnsRule = ConfigRepository.buildHijackDnsRulesStatic(settings, rootRoutingPlan)
-    val baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules + quicRule + icmpEchoRules
+    // A1：QUIC 拒绝已由 buildHijackDnsRulesStatic 插在 TUN 53 劫持与 sniff 之间
+    // （见该函数的注释），这里不再单独拼进 baseRules。
+    // 仍不能放到组播之前：RoutingP1 测试约束 TUN 53 端口劫持之前只能有 ip_cidr
+    // 规则（组播），QUIC 规则没有 ipCidr，放最前会破坏该不变量。
+    val hijackDnsRule = ConfigRepository.buildHijackDnsRulesStatic(settings, rootRoutingPlan, quicRule)
+    val googlePlayRouteRules = ConfigRepository.buildGooglePlayRouteRules(settings, selectorTag)
+    // B3：Play 专线路由规则附在 baseRules 末尾（仅智能分流模式生效）：
+    // 在全部用户规则之前先生效，防止 Play 域名/包名被用户直连规则误杀。
+    val baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules + icmpEchoRules +
+        googlePlayRouteRules
     val allRules = ConfigRepository.selectRunRouteRulesStatic(
         settings = settings,
         baseRules = baseRules,
