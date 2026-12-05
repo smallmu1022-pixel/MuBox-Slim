@@ -73,6 +73,11 @@ class VpnNotificationManager(
     @Volatile
     private var lastTextLogged: String? = null
 
+    // 上次实际发出去的通知内容 key（标题 + 正文 + 数据面状态）。
+    // 内容没变时跳过重发，避免系统重画通知打断通知栏长按/展开动画。
+    @Volatile
+    private var lastPostedContentKey: String? = null
+
     data class NotificationState(
         val isRunning: Boolean = false,
         val isStopping: Boolean = false,
@@ -115,6 +120,9 @@ class VpnNotificationManager(
     fun updateNotification(state: NotificationState, service: Service) {
         val notification = createNotification(state)
 
+        val title = runCatching {
+            notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        }.getOrNull().orEmpty()
         val text = runCatching {
             notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         }.getOrNull()
@@ -124,17 +132,30 @@ class VpnNotificationManager(
             Log.i(TAG, "Notification content: $text")
         }
 
+        // 显示内容（标题 + 正文 + 数据面状态）没变就跳过这次重发：
+        // 速度刷新时每 3 秒一次 notify 会让系统重画这条通知，撞上用户
+        // 长按通知/展开收起动画就会卡顿。首次 startForeground 必须发，
+        // 所以只在已进入前台且 key 相同才跳过；节点切换、状态变化都会
+        // 改变标题或正文，key 一定不同，该发的还是会发。
+        val contentKey = notificationContentKey(title, text.orEmpty(), state.dataPlaneStatus)
+        if (hasForegroundStarted.get() && contentKey == lastPostedContentKey) {
+            return
+        }
+
         if (!hasForegroundStarted.get()) {
             runCatching {
                 service.startForeground(notificationId, notification)
                 hasForegroundStarted.set(true)
+                lastPostedContentKey = contentKey
             }.onFailure { e ->
                 Log.w(TAG, "Failed to call startForeground, fallback to notify()", e)
                 notificationManager.notify(notificationId, notification)
+                lastPostedContentKey = contentKey
             }
         } else {
             runCatching {
                 notificationManager.notify(notificationId, notification)
+                lastPostedContentKey = contentKey
             }.onFailure { e ->
                 Log.w(TAG, "Failed to update notification via notify()", e)
             }
@@ -328,6 +349,7 @@ class VpnNotificationManager(
         hasForegroundStarted.set(false)
         suppressUpdates = false
         lastTextLogged = null
+        lastPostedContentKey = null
     }
 
     fun hasForegroundStarted(): Boolean = hasForegroundStarted.get()
@@ -349,3 +371,19 @@ class VpnNotificationManager(
         return android.text.format.Formatter.formatFileSize(context, bytesPerSecond) + "/s"
     }
 }
+
+/**
+ * 通知内容去重 key：只由最终显示出来的标题、正文和数据面状态决定。
+ *
+ * 签名刻意没有用 NotificationState：key 必须按格式化后的显示文字算
+ * （两个不同的原始速度可能格式化成同一串文字，那次重发本来就不会让
+ * 用户看到任何变化），而格式化要走 Context.getString / Formatter，
+ * 单元测试里没有 Robolectric 跑不了。所以 updateNotification 先从建
+ * 好的通知里取出标题和正文（就是系统要显示的原样文字），再用这个纯
+ * 函数拼 key；状态也放进 key，因为它决定按钮组（READY 才有切换节点）。
+ */
+internal fun notificationContentKey(
+    title: String,
+    contentText: String,
+    dataPlaneStatus: DataPlaneStatus
+): String = "$title\u0000$contentText\u0000${dataPlaneStatus.name}"
