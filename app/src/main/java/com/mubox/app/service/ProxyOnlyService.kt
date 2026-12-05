@@ -2,6 +2,7 @@
 
 package com.mubox.app.service
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -163,6 +164,11 @@ class ProxyOnlyService : Service() {
     @Volatile internal var showNotificationSpeed = true
     @Volatile internal var currentUploadSpeed = 0L
     @Volatile internal var currentDownloadSpeed = 0L
+
+    // 上次实际发出去的代理模式通知内容 key（标题 + 正文）。
+    // 内容没变时跳过重发，避免系统重画通知打断通知栏长按/展开动画；
+    // 机制与 VpnNotificationManager 的 lastPostedContentKey 相同。
+    @Volatile internal var lastPostedProxyNotificationKey: String? = null
 
     internal val lastPrepareRestartAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     internal val prepareRestartDebounceMs: Long = 1500L
@@ -608,11 +614,20 @@ class ProxyOnlyService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             hasForegroundStarted.set(true)
+            lastPostedProxyNotificationKey = proxyOnlyNotificationContentKey(notification)
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to call startForeground", e)
             false
         }
+    }
+
+    // 代理模式通知的内容 key：标题 + 正文。标题恒为应用名，正文是速度
+    // 文字或固定文案，所以 key 相同 = 用户看不到任何变化，可以跳过重发。
+    private fun proxyOnlyNotificationContentKey(notification: Notification): String {
+        val title = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        return "$title\u0000$text"
     }
 
     internal fun updateNotification() {
@@ -622,6 +637,12 @@ class ProxyOnlyService : Service() {
             currentUploadSpeed,
             currentDownloadSpeed
         )
+        // 内容没变跳过重发（首次 startForeground 必须发，只在已进入前台
+        // 且 key 相同才跳过；速度文字变了、开关切换了都会改变 key）。
+        val contentKey = proxyOnlyNotificationContentKey(notification)
+        if (hasForegroundStarted.get() && contentKey == lastPostedProxyNotificationKey) {
+            return
+        }
         val manager = getSystemService(NotificationManager::class.java)
         if (!hasForegroundStarted.get()) {
             runCatching {
@@ -631,13 +652,16 @@ class ProxyOnlyService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
                 hasForegroundStarted.set(true)
+                lastPostedProxyNotificationKey = contentKey
             }.onFailure { e ->
                 Log.w(TAG, "Failed to call startForeground, fallback to notify()", e)
                 manager.notify(NOTIFICATION_ID, notification)
+                lastPostedProxyNotificationKey = contentKey
             }
         } else {
             runCatching {
                 manager.notify(NOTIFICATION_ID, notification)
+                lastPostedProxyNotificationKey = contentKey
             }.onFailure { e ->
                 Log.w(TAG, "Failed to update notification via notify()", e)
             }
@@ -747,6 +771,7 @@ class ProxyOnlyService : Service() {
         notificationUpdateJob?.cancel()
         notificationUpdateJob = null
         hasForegroundStarted.set(false)
+        lastPostedProxyNotificationKey = null
         suppressNotificationUpdates = true
         runCatching { serviceSupervisorJob.cancel() }
         runCatching { cleanupSupervisorJob.cancel() }
