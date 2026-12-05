@@ -338,7 +338,9 @@ internal fun ConfigRepository.Companion.buildRunRouteRules(
     val hijackDnsRule = buildHijackDnsRulesStatic(settings)
     return selectRunRouteRulesStatic(
         settings = settings,
-        baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules + quicRule +
+        // QUIC 拦截紧跟 DNS 劫持块之后（与 buildRunRoute 同款顺序，见该处的注释）：
+        // 路由入口先生效，且端口匹配不需要嗅探。
+        baseRules = multicastRejectRules + hijackDnsRule + quicRule + webRtcLeakProtectionRules +
             icmpEchoRules,
         bypassLanRules = bypassLanRules,
         customDomainRules = emptyList(),
@@ -350,7 +352,16 @@ internal fun ConfigRepository.Companion.buildRunRouteRules(
 
 internal fun ConfigRepository.Companion.buildQuicBlockRuleStatic(settings: AppSettings): List<RouteRule> {
     return if (settings.blockQuic) {
-        listOf(RouteRule(protocolRaw = listOf("quic"), action = "reject"))
+        // 与 buildQuicBlockRule 同款：路由入口按端口拦截 UDP 443 + no_drop，
+        // 见该函数的注释（嗅探依赖 + reject 洪水防护是旧写法拖慢 Play 的原因）。
+        listOf(
+            RouteRule(
+                networkRaw = listOf("udp"),
+                port = listOf(443),
+                action = "reject",
+                noDrop = true
+            )
+        )
     } else {
         emptyList()
     }

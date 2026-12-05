@@ -282,7 +282,7 @@ abstract class ConfigRepositoryTestBase {
 
     abstract fun testBuildQuicBlockRuleReturnsEmptyWhenBlockQuicDisabled()
 
-    abstract fun testBuildQuicBlockRuleOnlyRejectsSniffedQuicWhenBlockQuicEnabled()
+    abstract fun testBuildQuicBlockRuleRejectsUdp443AtEntryWhenBlockQuicEnabled()
 
     abstract fun testBuildTunFakeIpDnsRuleReturnsEmptyWhenFakeDnsDisabled()
 

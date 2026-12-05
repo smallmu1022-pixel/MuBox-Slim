@@ -216,14 +216,16 @@ abstract class ConfigRepositoryTestPart4 : ConfigRepositoryTestPart3() {
     }
 
     @Test
-    override fun testBuildQuicBlockRuleOnlyRejectsSniffedQuicWhenBlockQuicEnabled() {
+    override fun testBuildQuicBlockRuleRejectsUdp443AtEntryWhenBlockQuicEnabled() {
         val rules = ConfigRepository.buildQuicBlockRuleStatic(AppSettings(blockQuic = true))
 
         assertEquals(1, rules.size)
-        assertTrue(rules.any { it.protocol?.contains("quic") == true })
+        assertEquals(listOf("udp"), rules.first().network)
+        assertEquals(listOf(443), rules.first().port)
         assertEquals("reject", rules.first().action)
+        assertTrue(rules.first().noDrop == true)
         assertNull(rules.first().outbound)
-        assertFalse(rules.any { it.network?.contains("udp") == true && it.port == listOf(443) })
+        assertNull(rules.first().protocol)
     }
 
     @Test

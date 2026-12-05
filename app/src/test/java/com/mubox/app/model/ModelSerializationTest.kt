@@ -61,6 +61,23 @@ class ModelSerializationTest {
     }
 
     @Test
+    fun routeRuleNoDropSerializesAsSnakeCaseAndDefaultsToAbsent() {
+        val blocked = RouteRule(
+            networkRaw = listOf("udp"),
+            port = listOf(443),
+            action = "reject",
+            noDrop = true
+        )
+        val blockedJson = gson.toJson(blocked)
+
+        assertTrue(blockedJson.contains("\"no_drop\":true"))
+        assertEquals(true, gson.fromJson(blockedJson, RouteRule::class.java).noDrop)
+
+        val plain = RouteRule(port = listOf(853), action = "reject")
+        assertFalse(gson.toJson(plain).contains("no_drop"))
+    }
+
+    @Test
     fun testNodeUiSerialization() {
         val node = NodeUi(
             id = "test-id",
