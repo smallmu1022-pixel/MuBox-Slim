@@ -706,12 +706,16 @@ internal fun ConfigRepository.buildRunRoute(
         emptyList()
     }
     val defaultRuleCatchAll = buildDefaultRules(settings, selectorTag)
-    val hijackDnsRule = ConfigRepository.buildHijackDnsRulesStatic(settings, rootRoutingPlan)
-    // QUIC 拦截紧跟 DNS 劫持块之后、其余内容规则之前：路由入口先生效，
-    // 且端口匹配不需要嗅探。不能再往前（放到组播之前）：
-    // RoutingP1 测试约束 TUN 53 端口劫持之前只能有 ip_cidr 规则（组播），
-    // QUIC 规则没有 ipCidr，放最前会破坏该不变量。
-    val baseRules = multicastRejectRules + hijackDnsRule + quicRule + webRtcLeakProtectionRules + icmpEchoRules
+    // A1：QUIC 拒绝已由 buildHijackDnsRulesStatic 插在 TUN 53 劫持与 sniff 之间
+    // （见该函数的注释），这里不再单独拼进 baseRules。
+    // 仍不能放到组播之前：RoutingP1 测试约束 TUN 53 端口劫持之前只能有 ip_cidr
+    // 规则（组播），QUIC 规则没有 ipCidr，放最前会破坏该不变量。
+    val hijackDnsRule = ConfigRepository.buildHijackDnsRulesStatic(settings, rootRoutingPlan, quicRule)
+    val googlePlayRouteRules = ConfigRepository.buildGooglePlayRouteRules(settings, selectorTag)
+    // B3：Play 专线路由规则附在 baseRules 末尾（仅智能分流模式生效）：
+    // 在全部用户规则之前先生效，防止 Play 域名/包名被用户直连规则误杀。
+    val baseRules = multicastRejectRules + hijackDnsRule + webRtcLeakProtectionRules + icmpEchoRules +
+        googlePlayRouteRules
     val allRules = ConfigRepository.selectRunRouteRulesStatic(
         settings = settings,
         baseRules = baseRules,

@@ -284,6 +284,20 @@ abstract class ConfigRepositoryTestBase {
 
     abstract fun testBuildQuicBlockRuleRejectsUdp443AtEntryWhenBlockQuicEnabled()
 
+    // A1：QUIC 拒绝规则位于 TUN 53 端口劫持与 sniff 之间（开关开）；开关关时
+    // sniff 紧跟 TUN 53 劫持，顺序与旧版一致。
+    abstract fun testQuicBlockRuleSitsBetweenTunDnsHijackAndSniffWhenBlockQuicEnabled()
+
+    // A2：sniff 规则带 timeout="35ms" + sniffer=[tls,http,quic]。
+    abstract fun testSniffRuleUsesThirtyFiveMsTimeoutAndLimitedSniffers()
+
+    // B3：Play 专线 DNS 规则把 27 项域名强制走远程 DNS。
+    abstract fun testGooglePlayProtectionDnsRuleRoutesPlayDomainsToRemoteDns()
+
+    // B3：智能分流下 Play 域名/包名强制走代理；全局模式不生成；用户已占用的
+    // 包名不重复生成；非 VPN 抓包模式只生成域名规则。
+    abstract fun testGooglePlayRouteRulesForcePlayToProxyInRuleMode()
+
     abstract fun testBuildTunFakeIpDnsRuleReturnsEmptyWhenFakeDnsDisabled()
 
     abstract fun testBuildTunFakeIpDnsRuleRoutesTunAaaaAndAWhenFakeDnsEnabled()

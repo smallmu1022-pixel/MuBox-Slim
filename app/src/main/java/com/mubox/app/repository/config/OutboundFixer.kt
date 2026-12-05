@@ -17,6 +17,8 @@ import com.mubox.app.utils.parser.NodeLinkParser
 @Suppress("LargeClass")
 object OutboundFixer {
     private const val TAG = "OutboundFixer"
+    // B2：fallback_delay 默认 "100ms"（抄 OwnBox）：多地址竞速更快；节点自带值优先。
+    private const val DEFAULT_FALLBACK_DELAY = "100ms"
     @Volatile private var cachedTcpKeepAliveEnabled: Boolean? = null
     @Volatile private var cachedTcpKeepAliveInterval: String? = null
     @Volatile private var cachedConnectTimeout: String? = null
@@ -383,7 +385,10 @@ object OutboundFixer {
             networkStrategy = runtime.networkStrategy ?: fixed.networkStrategy,
             networkType = runtime.networkType ?: fixed.networkType,
             fallbackNetworkType = runtime.fallbackNetworkType ?: fixed.fallbackNetworkType,
-            fallbackDelay = runtime.fallbackDelay ?: fixed.fallbackDelay,
+            // B2：fallback_delay 默认 "100ms"（抄 OwnBox），节点/运行时自带值优先；
+            // sing-box 1.15 全部 dial 出站（含 hysteria2）都继承 AbstractDialerOptions，
+            // 该字段合法（见 option/outbound.go:108）。
+            fallbackDelay = runtime.fallbackDelay ?: fixed.fallbackDelay ?: DEFAULT_FALLBACK_DELAY,
             domainStrategy = runtime.domainStrategy ?: fixed.domainStrategy
         )
     }

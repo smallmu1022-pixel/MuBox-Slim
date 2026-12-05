@@ -372,6 +372,9 @@ internal fun ConfigRepository.buildRunDns(
             proxyServerTag = proxyServerTag
         )
     )
+    // B3：Google Play 专线保护（抄 OwnBox）：Play 域名强制走远程 DNS，插在用户
+    // DNS 规则之前，防止 geosite:cn 等用户规则提前把 Play 域名劫持到国内 DNS。
+    dnsRules.add(ConfigRepository.buildGooglePlayProtectionDnsRule())
     dnsRules.addAll(
         ConfigRepository.mergeUserDnsRules(
             domainRules = customDomainDnsRules,

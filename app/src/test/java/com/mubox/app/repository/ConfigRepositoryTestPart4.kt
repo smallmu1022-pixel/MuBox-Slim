@@ -1,5 +1,8 @@
 package com.mubox.app.repository
 
+import com.mubox.app.model.AppGroup
+import com.mubox.app.model.AppInfo
+import com.mubox.app.model.AppRule
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.DefaultRule
 import com.mubox.app.model.DnsStrategy
@@ -14,6 +17,7 @@ import com.mubox.app.model.SingBoxConfig
 import com.mubox.app.model.ProfileType
 import com.mubox.app.model.RoutingMode
 import com.mubox.app.model.TlsConfig
+import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.model.resolveDnsStrategy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -226,6 +230,213 @@ abstract class ConfigRepositoryTestPart4 : ConfigRepositoryTestPart3() {
         assertTrue(rules.first().noDrop == true)
         assertNull(rules.first().outbound)
         assertNull(rules.first().protocol)
+    }
+
+    @Test
+    override fun testQuicBlockRuleSitsBetweenTunDnsHijackAndSniffWhenBlockQuicEnabled() {
+        val rules = ConfigRepository.buildRunRouteRulesForTest(
+            settings = AppSettings(routingMode = RoutingMode.RULE, blockQuic = true),
+            selectorTag = "PROXY",
+            outbounds = listOf(Outbound(type = "selector", tag = "PROXY")),
+            profiles = emptyList(),
+            validRuleSets = emptyList()
+        )
+
+        val tunDnsIndex = rules.indexOfFirst { it.port == listOf(53) && it.action == "hijack-dns" }
+        val quicIndex = rules.indexOfFirst {
+            it.network == listOf("udp") && it.port == listOf(443) && it.action == "reject"
+        }
+        val sniffIndex = rules.indexOfFirst { it.action == "sniff" }
+        val dnsHijackIndex = rules.indexOfFirst {
+            it.protocol == listOf("dns") && it.action == "hijack-dns"
+        }
+
+        assertTrue(tunDnsIndex >= 0)
+        assertEquals(tunDnsIndex + 1, quicIndex)
+        assertEquals(quicIndex + 1, sniffIndex)
+        assertEquals(sniffIndex + 1, dnsHijackIndex)
+        // A3：QUIC 规则仍带 no_drop。
+        assertTrue(rules[quicIndex].noDrop == true)
+
+        // 开关关时 sniff 紧跟 TUN 53 劫持（旧顺序不变），且无 QUIC 规则。
+        val offRules = ConfigRepository.buildRunRouteRulesForTest(
+            settings = AppSettings(routingMode = RoutingMode.RULE, blockQuic = false),
+            selectorTag = "PROXY",
+            outbounds = listOf(Outbound(type = "selector", tag = "PROXY")),
+            profiles = emptyList(),
+            validRuleSets = emptyList()
+        )
+        val offTunDnsIndex = offRules.indexOfFirst { it.port == listOf(53) && it.action == "hijack-dns" }
+        val offSniffIndex = offRules.indexOfFirst { it.action == "sniff" }
+        assertEquals(offTunDnsIndex + 1, offSniffIndex)
+        assertTrue(offRules.none {
+            it.network == listOf("udp") && it.port == listOf(443) && it.action == "reject"
+        })
+    }
+
+    @Test
+    override fun testSniffRuleUsesThirtyFiveMsTimeoutAndLimitedSniffers() {
+        val rules = ConfigRepository.buildHijackDnsRulesStatic()
+
+        val sniffRule = rules.first { it.action == "sniff" }
+        assertEquals("35ms", sniffRule.timeout)
+        assertEquals(listOf("tls", "http", "quic"), sniffRule.sniffer)
+        // 其它规则不带 sniff 选项（不发该字段）。
+        assertTrue(rules.filter { it.action != "sniff" }.all { it.timeout == null && it.sniffer == null })
+
+        // QUIC 规则插入后 sniff 仍带 35ms。
+        val quicRules = ConfigRepository.buildHijackDnsRulesStatic(
+            quicBlockRule = ConfigRepository.buildQuicBlockRuleStatic(AppSettings(blockQuic = true))
+        )
+        val sniffAfterQuic = quicRules.first { it.action == "sniff" }
+        assertEquals("35ms", sniffAfterQuic.timeout)
+        assertEquals(listOf("tls", "http", "quic"), sniffAfterQuic.sniffer)
+    }
+
+    @Test
+    override fun testGooglePlayProtectionDnsRuleRoutesPlayDomainsToRemoteDns() {
+        val rule = ConfigRepository.buildGooglePlayProtectionDnsRule()
+
+        assertEquals("remote", rule.server)
+        assertEquals(27, rule.domainSuffix?.size)
+        // 整表与 OwnBox 的 GOOGLE_PLAY_DOMAIN_SUFFIXES 逐项一致（含两项 xn--）。
+        assertEquals(
+            listOf(
+                "googleapis.cn",
+                "google.cn",
+                "play.googleapis.com",
+                "play.google.com",
+                "market.android.com",
+                "android.clients.google.com",
+                "playstoregatewayadapter-pa.googleapis.com",
+                "firebaselogging-pa.googleapis.com",
+                "dl.google.com",
+                "dl-ssl.google.com",
+                "mtalk.google.com",
+                "googlezip.net",
+                "xn--ngstr-lra8j.com",
+                "xn--ngstr-cn-8za9o.com",
+                "gvt1.com",
+                "gvt2.com",
+                "gvt3.com",
+                "gvt4.com",
+                "gvt5.com",
+                "gvt6.com",
+                "gvt7.com",
+                "gvt8.com",
+                "gvt9.com",
+                "gvt1-cn.com",
+                "gvt2-cn.com",
+                "googleusercontent.com",
+                "ggpht.com"
+            ),
+            rule.domainSuffix
+        )
+        // 无误杀：不含国内直连域名。
+        assertFalse(rule.domainSuffix?.contains("baidu.com") == true)
+        assertFalse(rule.domainSuffix?.contains("weixin.qq.com") == true)
+    }
+
+    @Test
+    override fun testGooglePlayRouteRulesForcePlayToProxyInRuleMode() {
+        val ruleMode = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(routingMode = RoutingMode.RULE),
+            "PROXY"
+        )
+        assertEquals(2, ruleMode.size)
+        val domainRule = ruleMode[0]
+        assertEquals(27, domainRule.domainSuffix?.size)
+        assertEquals("PROXY", domainRule.outbound)
+        assertNull(domainRule.packageName)
+        val packageRule = ruleMode[1]
+        assertEquals(
+            listOf("com.android.vending", "com.google.android.gms", "com.google.android.gsf"),
+            packageRule.packageName
+        )
+        assertEquals("PROXY", packageRule.outbound)
+
+        // 全局模式不生成（final 已是 PROXY）。
+        assertTrue(
+            ConfigRepository.buildGooglePlayRouteRules(
+                AppSettings(routingMode = RoutingMode.GLOBAL_PROXY),
+                "PROXY"
+            ).isEmpty()
+        )
+
+        // 用户已在应用规则里占用的包名不重复生成。
+        val claimedByRule = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(
+                routingMode = RoutingMode.RULE,
+                appRules = listOf(AppRule(packageName = "com.android.vending", appName = "Google Play"))
+            ),
+            "PROXY"
+        )
+        assertEquals(2, claimedByRule.size)
+        assertEquals(
+            listOf("com.google.android.gms", "com.google.android.gsf"),
+            claimedByRule[1].packageName
+        )
+
+        // 用户分组里占用的包名同样跳过。
+        val claimedByGroup = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(
+                routingMode = RoutingMode.RULE,
+                appGroups = listOf(
+                    AppGroup(
+                        name = "Google",
+                        apps = listOf(AppInfo(packageName = "com.google.android.gms", appName = "GMS"))
+                    )
+                )
+            ),
+            "PROXY"
+        )
+        assertEquals(2, claimedByGroup.size)
+        assertEquals(
+            listOf("com.android.vending", "com.google.android.gsf"),
+            claimedByGroup[1].packageName
+        )
+
+        // 已关闭（enabled=false）的应用规则不算占用。
+        val disabledClaim = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(
+                routingMode = RoutingMode.RULE,
+                appRules = listOf(
+                    AppRule(packageName = "com.android.vending", appName = "Google Play", enabled = false)
+                )
+            ),
+            "PROXY"
+        )
+        assertEquals(2, disabledClaim.size)
+        assertEquals(
+            listOf("com.android.vending", "com.google.android.gms", "com.google.android.gsf"),
+            disabledClaim[1].packageName
+        )
+
+        // 三个包名全被占用时只剩域名规则。
+        val allClaimed = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(
+                routingMode = RoutingMode.RULE,
+                appRules = listOf(
+                    AppRule(packageName = "com.android.vending", appName = "Play"),
+                    AppRule(packageName = "com.google.android.gms", appName = "GMS"),
+                    AppRule(packageName = "com.google.android.gsf", appName = "GSF")
+                )
+            ),
+            "PROXY"
+        )
+        assertEquals(1, allClaimed.size)
+        assertEquals(27, allClaimed[0].domainSuffix?.size)
+
+        // 非 VPN 抓包模式（Root）只生成域名规则（无包名归属依据）。
+        val rootMode = ConfigRepository.buildGooglePlayRouteRules(
+            AppSettings(
+                routingMode = RoutingMode.RULE,
+                trafficCaptureMode = TrafficCaptureMode.ROOT_TRANSPARENT
+            ),
+            "PROXY"
+        )
+        assertEquals(1, rootMode.size)
+        assertNull(rootMode[0].packageName)
     }
 
     @Test

@@ -394,7 +394,7 @@ class VpnTunManager(
             mode = (settings?.routingMode ?: com.mubox.app.model.RoutingMode.RULE).name
         )
         VpnStateStore.saveTunSettings(
-            tunMtu = settings?.tunMtu ?: 1500,
+            tunMtu = settings?.tunMtu ?: 1400,
             autoRoute = settings?.autoRoute ?: false,
             strictRoute = settings?.strictRoute ?: true,
             proxyPort = settings?.proxyPort ?: 2080
@@ -426,7 +426,7 @@ class VpnTunManager(
         lastMtuLogAtMs.set(now)
         lastLoggedMtu = effectiveMtu
 
-        val configuredMtu = if (options != null && options.mtu > 0) options.mtu else (settings?.tunMtu ?: 1500)
+        val configuredMtu = if (options != null && options.mtu > 0) options.mtu else (settings?.tunMtu ?: 1400)
         val autoEnabled = settings?.tunMtuAuto == true
 
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -450,7 +450,9 @@ class VpnTunManager(
 
     private fun resolveEffectiveMtu(options: TunOptions?, settings: AppSettings?): Int {
         options?.mtu?.takeIf { it > 0 }?.let { return it }
-        val configuredMtu = settings?.tunMtu ?: 1500
+        // 兜底值跟随 AppSettings.tunMtu 的默认值 1400（B1；options.mtu 来自 libbox，
+        // 与入站 MTU 同源，正常路径下这里只是同一值的回显）。
+        val configuredMtu = settings?.tunMtu ?: 1400
         if (settings?.tunMtuAuto != true) return configuredMtu
 
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
