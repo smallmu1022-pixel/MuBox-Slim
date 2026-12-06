@@ -17,6 +17,7 @@ import com.mubox.app.service.SubscriptionAutoUpdateWorker
 import com.mubox.app.service.VpnKeepaliveWorker
 import com.mubox.app.service.manager.NetworkAutoSwitchManager
 import com.mubox.app.utils.AppUpdater
+import com.mubox.app.utils.CacheCleanup
 import com.mubox.app.utils.DefaultNetworkListener
 import com.mubox.app.utils.LocaleHelper
 import com.tencent.mmkv.MMKV
@@ -102,7 +103,8 @@ class SingBoxApplication : Application(), Configuration.Provider {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            cleanupOrphanedTempFiles()
+            CacheCleanup.sweepOrphanedLibboxDirs(this@SingBoxApplication)
+            CacheCleanup.sweepStaleSingboxTempFiles(this@SingBoxApplication)
             AppUpdater.clearStaleUpdateFiles(this@SingBoxApplication)
         }
     }
@@ -114,26 +116,4 @@ class SingBoxApplication : Application(), Configuration.Provider {
         return processName == packageName
     }
 
-    private fun cleanupOrphanedTempFiles() {
-        try {
-            val tempDir = java.io.File(cacheDir, "singbox_temp")
-            if (!tempDir.exists() || !tempDir.isDirectory) return
-
-            val cleaned = mutableListOf<String>()
-            tempDir.listFiles()?.forEach { file ->
-
-                if (file.name.startsWith("test_") || file.name.startsWith("batch_test_")) {
-                    if (file.delete()) {
-                        cleaned.add(file.name)
-                    }
-                }
-            }
-
-            if (cleaned.isNotEmpty()) {
-                android.util.Log.i("SingBoxApp", "Cleaned ${cleaned.size} orphaned temp files: ${cleaned.take(5).joinToString()}")
-            }
-        } catch (e: Exception) {
-            android.util.Log.w("SingBoxApp", "Failed to cleanup orphaned temp files", e)
-        }
-    }
 }
