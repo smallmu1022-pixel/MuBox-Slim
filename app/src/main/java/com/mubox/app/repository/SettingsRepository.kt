@@ -748,6 +748,8 @@ class SettingsRepository(context: Context) {
                 routingMode = runCatching { imported.routingMode }.getOrNull() ?: RoutingMode.RULE,
                 appThemeStyle = AppThemeStyle.DEFAULT,
                 fakeIpRange = normalizeFakeIpRange(imported),
+                // Fake DNS is permanently disabled: an old backup must not re-enable it.
+                fakeDnsEnabled = false,
                 proxyPort = sanitizeProxyPort(imported.proxyPort),
                 latencyTestUrl = AppSettings.validateLatencyTestUrl(imported.latencyTestUrl)
                     ?: current.latencyTestUrl,
@@ -796,4 +798,5 @@ class SettingsRepository(context: Context) {
         }
     }
 }
+
 

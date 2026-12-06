@@ -28,7 +28,6 @@ import com.mubox.app.model.DnsStrategy
 import com.mubox.app.ui.components.InputDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.SettingItem
-import com.mubox.app.ui.components.SettingSwitchItem
 import com.mubox.app.ui.components.SingleSelectDialog
 import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.viewmodel.SettingsViewModel
@@ -46,7 +45,6 @@ fun DnsSettingsScreen(
     // State for Dialogs
     var showLocalDnsDialog by remember { mutableStateOf(false) }
     var showRemoteDnsDialog by remember { mutableStateOf(false) }
-    var showFakeIpDialog by remember { mutableStateOf(false) }
     var showStrategyDialog by remember { mutableStateOf(false) }
     var showRemoteStrategyDialog by remember { mutableStateOf(false) }
     var showDirectStrategyDialog by remember { mutableStateOf(false) }
@@ -74,18 +72,6 @@ fun DnsSettingsScreen(
                 showRemoteDnsDialog = false
             },
             onDismiss = { showRemoteDnsDialog = false }
-        )
-    }
-
-    if (showFakeIpDialog) {
-        InputDialog(
-            title = stringResource(R.string.dns_settings_fake_ip_range),
-            initialValue = settings.fakeIpRange,
-            onConfirm = {
-                settingsViewModel.setFakeIpRange(it)
-                showFakeIpDialog = false
-            },
-            onDismiss = { showFakeIpDialog = false }
         )
     }
 
@@ -189,18 +175,6 @@ fun DnsSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 StandardCard {
-                    SettingSwitchItem(
-                        title = stringResource(R.string.dns_settings_fake_dns),
-                        subtitle = stringResource(R.string.dns_settings_fake_dns_subtitle),
-                        checked = settings.fakeDnsEnabled,
-                        onCheckedChange = { settingsViewModel.setFakeDnsEnabled(it) }
-                    )
-                    SettingItem(title = stringResource(R.string.dns_settings_fake_ip_range), value = settings.fakeIpRange, onClick = { showFakeIpDialog = true })
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                StandardCard {
                     SettingItem(title = stringResource(R.string.dns_settings_strategy), value = stringResource(settings.dnsStrategy.displayNameRes), onClick = { showStrategyDialog = true })
                     SettingItem(title = stringResource(R.string.dns_settings_remote_strategy), value = stringResource(settings.remoteDnsStrategy.displayNameRes), onClick = { showRemoteStrategyDialog = true })
                     SettingItem(title = stringResource(R.string.dns_settings_direct_strategy), value = stringResource(settings.directDnsStrategy.displayNameRes), onClick = { showDirectStrategyDialog = true })
@@ -211,3 +185,4 @@ fun DnsSettingsScreen(
         }
     }
 }
+

@@ -225,6 +225,36 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun testMigrateSettingsDisablesFakeDnsForLegacyVersion() {
+        val migrated = SettingsStore.migrateSettings(
+            version = 13,
+            settings = AppSettings(fakeDnsEnabled = true)
+        )
+
+        assertFalse(migrated.fakeDnsEnabled)
+    }
+
+    @Test
+    fun testMigrateSettingsKeepsFakeDnsDisabledForLegacyVersion() {
+        val migrated = SettingsStore.migrateSettings(
+            version = 13,
+            settings = AppSettings(fakeDnsEnabled = false)
+        )
+
+        assertFalse(migrated.fakeDnsEnabled)
+    }
+
+    @Test
+    fun testMigrateSettingsLeavesFakeDnsDisabledAtCurrentVersion() {
+        val migrated = SettingsStore.migrateSettings(
+            version = SettingsEntity.CURRENT_VERSION,
+            settings = AppSettings(fakeDnsEnabled = false)
+        )
+
+        assertFalse(migrated.fakeDnsEnabled)
+    }
+
+    @Test
     fun testMigrateSettingsRecoversNullRoutingModeToRule() {
         val settings = Gson().fromJson("""{"routingMode":null}""", AppSettings::class.java)
 
@@ -456,3 +486,4 @@ class SettingsStoreTest {
         assertFalse(daoSource.contains("hasSettingsSync"))
     }
 }
+

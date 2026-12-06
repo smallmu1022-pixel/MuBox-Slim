@@ -36,6 +36,7 @@ class SettingsStore private constructor(context: Context) {
         private const val APP_THEME_STYLE_MIGRATION_VERSION = 9
         private const val LOCAL_DNS_IP_DOH_MIGRATION_VERSION = 10
         private const val TRAFFIC_CAPTURE_MODE_MIGRATION_VERSION = 13
+        private const val FAKE_DNS_DISABLE_MIGRATION_VERSION = 14
         private const val LEGACY_DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15"
 
         @Volatile
@@ -55,6 +56,7 @@ class SettingsStore private constructor(context: Context) {
             result = migrateEarlySettings(version, result)
             result = migrateRoutingAndDnsSettings(version, result)
             result = migrateFakeIpRange(version, result)
+            result = migrateFakeDnsDisabled(version, result)
             result = migrateNetworkAutoSwitch(version, result)
             result = migrateAppThemeStyle(version, result)
             result = migrateLocalDnsIpDoh(version, result)
@@ -236,6 +238,14 @@ class SettingsStore private constructor(context: Context) {
             return settings.copy(fakeIpRange = AppSettings.DEFAULT_FAKE_IP_RANGE)
         }
 
+        private fun migrateFakeDnsDisabled(version: Int, settings: AppSettings): AppSettings {
+            if (version >= FAKE_DNS_DISABLE_MIGRATION_VERSION || !settings.fakeDnsEnabled) {
+                return settings
+            }
+            Log.i(TAG, "Migrating fakeDnsEnabled to false; Fake DNS is permanently disabled")
+            return settings.copy(fakeDnsEnabled = false)
+        }
+
         private fun migrateNetworkAutoSwitch(version: Int, settings: AppSettings): AppSettings {
             val trustedWifiSsids: String? = runCatching { settings.trustedWifiSsids }.getOrNull()
             if (version >= NETWORK_AUTO_SWITCH_MIGRATION_VERSION && trustedWifiSsids != null) {
@@ -370,3 +380,4 @@ class SettingsStore private constructor(context: Context) {
     }
 
 }
+
