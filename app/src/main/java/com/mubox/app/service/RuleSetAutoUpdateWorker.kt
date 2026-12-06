@@ -87,10 +87,10 @@ class RuleSetAutoUpdateWorker(
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val ruleSetRepository = RuleSetRepository.getInstance(applicationContext)
 
         try {
             val settingsRepository = SettingsRepository.getInstance(applicationContext)
-            val ruleSetRepository = RuleSetRepository.getInstance(applicationContext)
             val settings = settingsRepository.settings.first()
 
             if (!settings.ruleSetAutoUpdateEnabled) {
@@ -142,6 +142,9 @@ class RuleSetAutoUpdateWorker(
             } else {
                 Result.failure()
             }
+        } finally {
+            // 末尾清一次孤儿规则集文件：与本次更新结果无关，失败也不影响 Result。
+            runCatching { ruleSetRepository.sweepOrphanedRuleSetFiles() }
         }
     }
 }

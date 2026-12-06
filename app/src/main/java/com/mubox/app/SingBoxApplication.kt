@@ -11,6 +11,7 @@ import androidx.work.Configuration
 import com.mubox.app.lifecycle.AppLifecycleObserver
 import com.mubox.app.receiver.PackageRemovedReceiver
 import com.mubox.app.repository.LogRepository
+import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.service.RuleSetAutoUpdateWorker
 import com.mubox.app.service.SubscriptionAutoUpdateWorker
@@ -105,6 +106,7 @@ class SingBoxApplication : Application(), Configuration.Provider {
         applicationScope.launch(Dispatchers.IO) {
             CacheCleanup.sweepOrphanedLibboxDirs(this@SingBoxApplication)
             CacheCleanup.sweepStaleSingboxTempFiles(this@SingBoxApplication)
+            RuleSetRepository.getInstance(this@SingBoxApplication).sweepOrphanedRuleSetFiles()
             AppUpdater.clearStaleUpdateFiles(this@SingBoxApplication)
         }
     }

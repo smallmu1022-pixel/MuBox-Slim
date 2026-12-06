@@ -40,6 +40,10 @@ class RuleSetRepository(context: Context) {
         private const val JSDELIVR_CDN_PREFIX = "https://cdn.jsdelivr.net/gh/"
         private const val RULE_SET_MIN_SIZE_BYTES = 10L
         internal const val RULE_SET_EXPIRE_MS = 24L * 60 * 60 * 1000
+        /** rulesets/ 目录总量上限（50MB）；超限时先删孤儿，再删停用规则集的最旧文件。 */
+        internal const val RULESETS_MAX_TOTAL_BYTES = 50L * 1024 * 1024
+        /** 下载临时文件（.tmp）被当成孤儿删掉的最小时龄：在途下载不会这么老。 */
+        internal const val ORPHAN_TEMP_FILE_MIN_AGE_MS = 60L * 60 * 1000
         private const val RULE_SET_BINARY_MAGIC = "SRS"
         private const val RULE_SET_VALIDATION_SAMPLE_BYTES = 1024
         private const val LEGACY_BUNDLED_ADS_SIZE = 5865L
@@ -137,6 +141,47 @@ class RuleSetRepository(context: Context) {
 
         internal fun isRemoteRuleSetReadyAfterDownloadFailure(fileExists: Boolean, forceUpdate: Boolean): Boolean {
             return fileExists && !forceUpdate
+        }
+
+        /**
+         * 纯函数：规划一次规则集扫荡，返回要删的文件名（按删除顺序）。
+         * 1. 孤儿：文件名不在 [expectedNames] 里（REMOTE 规则集的 .srs 及其 .source
+         *    标记）。下载临时文件（.tmp）只删超 [ORPHAN_TEMP_FILE_MIN_AGE_MS] 的，
+         *    在途下载的临时文件不能动（删了会让那次下载失败）。
+         * 2. 超限：总量仍超 [maxTotalBytes] 时，删停用规则集的文件（.srs 与 .source
+         *    成组删），最旧的先删；已启用的不动；删无可删时停下（不硬凑上限）。
+         */
+        internal fun planRuleSetSweep(
+            files: List<RuleSetSweepFile>,
+            expectedNames: Set<String>,
+            disabledNames: Set<String>,
+            nowMs: Long,
+            maxTotalBytes: Long = RULESETS_MAX_TOTAL_BYTES
+        ): List<String> {
+            val toDelete = mutableListOf<String>()
+            val kept = mutableListOf<RuleSetSweepFile>()
+            for (file in files) {
+                val isTemp = file.name.endsWith(".tmp")
+                val isOrphan = file.name !in expectedNames &&
+                    (!isTemp || nowMs - file.lastModifiedMs > ORPHAN_TEMP_FILE_MIN_AGE_MS)
+                if (isOrphan) toDelete.add(file.name) else kept.add(file)
+            }
+            var total = kept.sumOf { it.sizeBytes }
+            if (total > maxTotalBytes) {
+                val disabledGroups = kept
+                    .filter { it.name in disabledNames }
+                    .groupBy { it.name.removeSuffix(".source") }
+                    .entries
+                    .sortedBy { (_, group) -> group.minOf { it.lastModifiedMs } }
+                for ((_, group) in disabledGroups) {
+                    if (total <= maxTotalBytes) break
+                    for (file in group) {
+                        toDelete.add(file.name)
+                        total -= file.sizeBytes
+                    }
+                }
+            }
+            return toDelete
         }
 
         internal fun ruleSetSourceKey(ruleSet: RuleSet): String {
@@ -347,6 +392,13 @@ class RuleSetRepository(context: Context) {
         }
     }
 
+    /** 扫荡规划用的文件记录（纯函数入参，便于单测）。 */
+    internal data class RuleSetSweepFile(
+        val name: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long
+    )
+
     private val ruleSetDir: File
         get() = File(context.filesDir, "rulesets").also { it.mkdirs() }
 
@@ -459,6 +511,50 @@ class RuleSetRepository(context: Context) {
                     cacheReady
                 }
             }
+        }
+    }
+
+    /**
+     * 清理 rulesets/ 下的孤儿文件（第 6 项）：停用/已删规则集的文件无人清理。
+     * 预期文件 = 每个 REMOTE 规则集的 .srs 及其 .source 标记（LOCAL 规则集用
+     * 自身 path，不在 rulesets/ 里）；已启用规则集的文件即使过期也不删（由
+     * Worker 刷新覆盖）；超 50MB 时再删停用规则集的最旧文件。只删可重建的
+     * （规则集可重下）；删前记 Log.i，失败只记 Log.w，不抛异常。幂等。
+     */
+    suspend fun sweepOrphanedRuleSetFiles() {
+        try {
+            val settings = settingsRepository.settings.first()
+            val expectedNames = mutableSetOf<String>()
+            val disabledNames = mutableSetOf<String>()
+            for (ruleSet in settings.ruleSets) {
+                if (ruleSet.type != RuleSetType.REMOTE) continue
+                val cacheName = ruleSetCacheFileName(ruleSet.tag)
+                expectedNames.add(cacheName)
+                expectedNames.add("$cacheName.source")
+                if (!ruleSet.enabled) {
+                    disabledNames.add(cacheName)
+                    disabledNames.add("$cacheName.source")
+                }
+            }
+            val dir = ruleSetDir
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            val plan = planRuleSetSweep(
+                files = files.map { RuleSetSweepFile(it.name, it.length(), it.lastModified()) },
+                expectedNames = expectedNames,
+                disabledNames = disabledNames,
+                nowMs = System.currentTimeMillis()
+            )
+            if (plan.isEmpty()) return
+            for (name in plan) {
+                val file = File(dir, name)
+                Log.i(TAG, "Deleting orphaned rule set file: $name")
+                if (!runCatching { file.delete() }.getOrDefault(false)) {
+                    Log.w(TAG, "Failed to delete orphaned rule set file: $name")
+                }
+            }
+            Log.i(TAG, "Cleaned ${plan.size} orphaned rule set files")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to sweep orphaned rule set files", e)
         }
     }
 
