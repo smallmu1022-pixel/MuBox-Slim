@@ -282,7 +282,7 @@ fun RoutingSettingsScreen(
                     SettingItem(
                         title = stringResource(R.string.routing_settings_app_routing),
                         value = pluralStringResource(R.plurals.routing_settings_app_routing_rules, settings.appGroups.size, settings.appGroups.size),
-                        onClick = { navController.navigate(Screen.AppRouting.route) }
+                        onClick = { navController.navigate(Screen.CustomRules.createRoute("app")) }
                     )
                     val domainRuleCount = settings.customRules.count {
                         it.enabled && it.type in listOf(
@@ -294,7 +294,7 @@ fun RoutingSettingsScreen(
                     SettingItem(
                         title = stringResource(R.string.routing_settings_domain_routing),
                         value = pluralStringResource(R.plurals.routing_settings_app_routing_rules, domainRuleCount, domainRuleCount),
-                        onClick = { navController.navigate(Screen.DomainRules.route) }
+                        onClick = { navController.navigate(Screen.CustomRules.createRoute("domain")) }
                     )
                     SettingItem(title = stringResource(R.string.routing_settings_manage_rulesets), onClick = { navController.navigate(Screen.RuleSets.route) })
                 }

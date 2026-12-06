@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
@@ -33,12 +32,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.DrawerState
@@ -58,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,7 +67,6 @@ import com.mubox.app.R
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.ImportOptions
-import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
 import com.mubox.app.ui.theme.liquidGlassSwitchColors
@@ -104,12 +98,8 @@ fun AppDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var showAboutDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
-    var showIntervalDialog by remember { mutableStateOf(false) }
-    var isUpdatingRuleSets by remember { mutableStateOf(false) }
-    var updateMessage by remember { mutableStateOf("") }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
@@ -139,13 +129,7 @@ fun AppDrawer(
         return "mubox_backup_${dateFormat.format(Date())}.json"
     }
 
-    val preparingUpdateMsg = stringResource(R.string.settings_preparing_update)
-    val updateSuccessMsg = stringResource(R.string.settings_update_success)
-    val updateFailedMsg = stringResource(R.string.settings_update_failed)
-    val rulesetUpdateSuccessMsg = stringResource(R.string.settings_ruleset_update_success)
-    val rulesetUpdateFailedMsg = stringResource(R.string.settings_ruleset_update_failed)
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
-    val intervalMinMsg = stringResource(R.string.settings_update_interval_min)
 
     if (showThemeDialog) {
         SingleSelectDialog(
@@ -178,23 +162,6 @@ fun AppDrawer(
         )
     }
 
-    if (showIntervalDialog) {
-        InputDialog(
-            title = stringResource(R.string.settings_update_interval),
-            initialValue = settings.ruleSetAutoUpdateInterval.toString(),
-            onConfirm = { newValue ->
-                val interval = newValue.filter { it.isDigit() }.toIntOrNull()
-                if (interval != null && interval >= 15) {
-                    viewModel.setRuleSetAutoUpdateInterval(interval)
-                } else {
-                    AppNotificationManager.showMessage(context, intervalMinMsg)
-                }
-                showIntervalDialog = false
-            },
-            onDismiss = { showIntervalDialog = false }
-        )
-    }
-
     ExportProgressDialog(
         state = exportState,
         onDismiss = { viewModel.resetExportState() }
@@ -218,6 +185,7 @@ fun AppDrawer(
         ValidatingDialog()
     }
 
+    // 置顶三行，无分组标题
     val homeEntries = listOf(
         DrawerEntry(Screen.Dashboard.route, "仪表盘", Icons.Rounded.Dashboard, topLevel = true),
         DrawerEntry(Screen.Nodes.route, stringResource(R.string.nodes_title), Icons.Rounded.Dns, topLevel = true),
@@ -228,165 +196,91 @@ fun AppDrawer(
         DrawerEntry(Screen.ConnectionSettings.route, stringResource(R.string.connection_settings_title), Icons.Rounded.PowerSettingsNew, topLevel = false),
         DrawerEntry(Screen.RoutingSettings.route, stringResource(R.string.routing_settings_title), Icons.Rounded.Route, topLevel = false),
         DrawerEntry(Screen.DnsSettings.route, stringResource(R.string.dns_settings_title), Icons.Rounded.Dns, topLevel = false),
-        DrawerEntry(Screen.TunSettings.route, stringResource(R.string.tun_settings_title), Icons.Rounded.VpnKey, topLevel = false),
-        DrawerEntry(Screen.ConnectionInfo.route, stringResource(R.string.connection_info_title), Icons.Rounded.SwapVert, topLevel = false)
+        DrawerEntry(Screen.TunSettings.route, stringResource(R.string.tun_settings_title), Icons.Rounded.VpnKey, topLevel = false)
     )
 
     val rulesEntries = listOf(
         DrawerEntry(Screen.RuleSets.route, stringResource(R.string.rulesets_title), Icons.Rounded.Sync, topLevel = false),
-        DrawerEntry(Screen.CustomRules.route, stringResource(R.string.custom_rules_title), Icons.Rounded.Language, topLevel = false),
-        DrawerEntry(Screen.DomainRules.route, stringResource(R.string.domain_rules_title), Icons.Rounded.Language, topLevel = false),
-        DrawerEntry(Screen.AppRouting.route, stringResource(R.string.app_rules_title), Icons.Rounded.Apps, topLevel = false)
+        DrawerEntry(Screen.CustomRules.route, stringResource(R.string.custom_rules_title), Icons.Rounded.Language, topLevel = false)
     )
 
     val toolsEntries = listOf(
+        DrawerEntry(Screen.ConnectionInfo.route, stringResource(R.string.connection_info_title), Icons.Rounded.SwapVert, topLevel = false),
         DrawerEntry(Screen.Diagnostics.route, stringResource(R.string.diagnostics_title), Icons.Rounded.BugReport, topLevel = false),
         DrawerEntry(Screen.Logs.route, stringResource(R.string.logs_title), Icons.Rounded.History, topLevel = false),
-        DrawerEntry(Screen.TrafficStats.route, stringResource(R.string.traffic_stats_title), Icons.Rounded.Analytics, topLevel = false),
-        DrawerEntry(
-            route = "",
-            label = if (isUpdatingRuleSets) updateMessage else stringResource(R.string.settings_update_rulesets),
-            icon = Icons.Rounded.Sync,
-            topLevel = false,
-            action = {
-                if (!isUpdatingRuleSets) {
-                    isUpdatingRuleSets = true
-                    updateMessage = preparingUpdateMsg
-                    scope.launch {
-                        try {
-                            val success = RuleSetRepository.getInstance(context).ensureRuleSetsReady(
-                                forceUpdate = true,
-                                allowNetwork = true
-                            ) {
-                                updateMessage = it
-                            }
-                            updateMessage = if (success) updateSuccessMsg else updateFailedMsg
-                            AppNotificationManager.showMessage(
-                                context = context,
-                                message = if (success) rulesetUpdateSuccessMsg else rulesetUpdateFailedMsg
-                            )
-                        } catch (e: Exception) {
-                            updateMessage = "Error: ${e.message}"
-                            AppNotificationManager.showMessage(
-                                context = context,
-                                message = "$rulesetUpdateFailedMsg: ${e.message}"
-                            )
-                        } finally {
-                            kotlinx.coroutines.delay(1000)
-                            isUpdatingRuleSets = false
-                        }
-                    }
-                }
-            }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_debug_mode),
-            icon = Icons.Rounded.BugReport,
-            topLevel = false,
-            switchChecked = settings.debugLoggingEnabled,
-            onSwitchChange = { viewModel.setDebugLoggingEnabled(it) }
-        )
+        DrawerEntry(Screen.TrafficStats.route, stringResource(R.string.traffic_stats_title), Icons.Rounded.Analytics, topLevel = false)
     )
 
-    val settingsEntries = listOf(
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_app_theme),
-            icon = Icons.Rounded.Brightness6,
-            topLevel = false,
-            value = stringResource(settings.appTheme.displayNameRes),
-            action = { showThemeDialog = true }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_app_language),
-            icon = Icons.Rounded.Language,
-            topLevel = false,
-            value = stringResource(settings.appLanguage.displayNameRes),
-            action = { showLanguageDialog = true }
-        ),
-        DrawerEntry(
-            route = "",
-            label = "检查更新",
-            icon = Icons.Rounded.Refresh,
-            topLevel = false,
-            action = {
-                scope.launch {
-                    when (val result = com.mubox.app.utils.AppUpdateChecker.check(context)) {
-                        is com.mubox.app.utils.UpdateCheckResult.UpdateAvailable ->
-                            com.mubox.app.utils.UpdateUiEvents.post(result)
-                        is com.mubox.app.utils.UpdateCheckResult.UpToDate ->
-                            android.widget.Toast.makeText(context, "已是最新版本", android.widget.Toast.LENGTH_SHORT).show()
-                        is com.mubox.app.utils.UpdateCheckResult.Error ->
-                            android.widget.Toast.makeText(context, "检查失败：${result.message}", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        ),
-        DrawerEntry(
-            route = "",
-            label = "自动检查更新",
-            icon = Icons.Rounded.SystemUpdate,
-            topLevel = false,
-            switchChecked = settings.autoCheckUpdate,
-            onSwitchChange = { scope.launch { viewModel.setAutoCheckUpdate(it) } }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_battery_exemption),
-            icon = Icons.Rounded.BatterySaver,
-            topLevel = false,
-            value = if (isIgnoringBatteryOptimizations) {
-                stringResource(R.string.settings_battery_exempted)
-            } else {
-                stringResource(R.string.settings_battery_not_exempted)
-            },
-            action = {
-                if (!isIgnoringBatteryOptimizations) {
-                    val intent = Intent(
-                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
-                    ).apply {
-                        data = "package:${context.packageName}".toUri()
-                    }
-                    runCatching { context.startActivity(intent) }
-                }
-            }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_ruleset_auto_update),
-            icon = Icons.Rounded.Schedule,
-            topLevel = false,
-            switchChecked = settings.ruleSetAutoUpdateEnabled,
-            onSwitchChange = { viewModel.setRuleSetAutoUpdateEnabled(it) }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_export_data),
-            icon = Icons.Rounded.Upload,
-            topLevel = false,
-            action = {
-                exportLauncher.launch(generateExportFileName())
-            }
-        ),
-        DrawerEntry(
-            route = "",
-            label = stringResource(R.string.settings_import_data),
-            icon = Icons.Rounded.Download,
-            topLevel = false,
-            action = {
-                importLauncher.launch(arrayOf("application/json", "*/*"))
-            }
+    val settingsEntries = buildList {
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.settings_app_theme),
+                icon = Icons.Rounded.Brightness6,
+                topLevel = false,
+                value = stringResource(settings.appTheme.displayNameRes),
+                action = { showThemeDialog = true }
+            )
         )
-    )
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.settings_app_language),
+                icon = Icons.Rounded.Language,
+                topLevel = false,
+                value = stringResource(settings.appLanguage.displayNameRes),
+                action = { showLanguageDialog = true }
+            )
+        )
+        // 已豁免时不渲染此行
+        if (!isIgnoringBatteryOptimizations) {
+            add(
+                DrawerEntry(
+                    route = "",
+                    label = stringResource(R.string.settings_battery_exemption),
+                    icon = Icons.Rounded.BatterySaver,
+                    topLevel = false,
+                    value = stringResource(R.string.settings_battery_not_exempted),
+                    action = {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+                        ).apply {
+                            data = "package:${context.packageName}".toUri()
+                        }
+                        runCatching { context.startActivity(intent) }
+                    }
+                )
+            )
+        }
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.settings_export_data),
+                icon = Icons.Rounded.Upload,
+                topLevel = false,
+                action = {
+                    exportLauncher.launch(generateExportFileName())
+                }
+            )
+        )
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.settings_import_data),
+                icon = Icons.Rounded.Download,
+                topLevel = false,
+                action = {
+                    importLauncher.launch(arrayOf("application/json", "*/*"))
+                }
+            )
+        )
+    }
 
     val aboutEntry = DrawerEntry(
-        route = "",
+        route = Screen.About.route,
         label = stringResource(R.string.settings_about_app),
         icon = Icons.Rounded.Info,
-        topLevel = false,
-        action = { showAboutDialog = true }
+        topLevel = false
     )
 
     // Click handling: switches toggle in place without closing the drawer;
@@ -413,7 +307,6 @@ fun AppDrawer(
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 16.dp)
         ) {
-            DrawerSection(title = "主页")
             homeEntries.forEach { entry ->
                 DrawerRow(
                     entry = entry,
@@ -466,35 +359,11 @@ fun AppDrawer(
                 )
             }
 
-            if (settings.ruleSetAutoUpdateEnabled) {
-                val intervalEntry = DrawerEntry(
-                    route = "",
-                    label = stringResource(R.string.settings_update_interval),
-                    icon = Icons.Rounded.Schedule,
-                    topLevel = false,
-                    value = pluralStringResource(
-                        R.plurals.settings_update_interval_value,
-                        settings.ruleSetAutoUpdateInterval,
-                        settings.ruleSetAutoUpdateInterval
-                    ),
-                    action = { showIntervalDialog = true }
-                )
-                DrawerRow(
-                    entry = intervalEntry,
-                    currentRoute = currentRoute,
-                    onClick = { onEntryClick(intervalEntry) }
-                )
-            }
-
             DrawerRow(
                 entry = aboutEntry,
                 currentRoute = currentRoute,
                 onClick = { onEntryClick(aboutEntry) }
             )
-
-            if (showAboutDialog) {
-                AboutDialog(onDismiss = { showAboutDialog = false })
-            }
         }
     }
 }
@@ -516,10 +385,12 @@ private fun DrawerRow(
     currentRoute: String?,
     onClick: () -> Unit
 ) {
+    // 路由可能带参数（如 custom_rules?tab=domain 或 pattern custom_rules?tab={tab}），比对时去掉参数部分。
+    val currentBaseRoute = currentRoute?.substringBefore("?")
     val selected = entry.route.isNotEmpty() && if (entry.topLevel) {
         getTabForRoute(currentRoute) == entry.route
     } else {
-        currentRoute == entry.route
+        currentBaseRoute == entry.route
     }
     val shape = RoundedCornerShape(14.dp)
     Row(

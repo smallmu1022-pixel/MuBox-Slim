@@ -587,19 +587,6 @@ fun AppGroupEditorDialog(
         selectedIcons = loadIcons(selectedIconPackages)
     }
 
-    fun resolveNodeByStoredValue(value: String?): NodeUi? {
-        if (value.isNullOrBlank()) return null
-        val parts = value.split("::", limit = 2)
-        if (parts.size == 2) {
-            val profileId = parts[0]
-            val name = parts[1]
-            return nodes.find { it.sourceProfileId == profileId && it.name == name }
-        }
-        return nodes.find { it.id == value } ?: nodes.find { it.name == value }
-    }
-
-    fun toNodeRef(node: NodeUi): String = "${node.sourceProfileId}::${node.name}"
-
     if (showAppSelector) {
         MultiAppSelectorDialog(
             installedApps = installedApps,
@@ -654,7 +641,7 @@ fun AppGroupEditorDialog(
     }
 
     if (showNodeSelectionDialog) {
-        val selectedNode = resolveNodeByStoredValue(outboundValue)
+        val selectedNode = resolveNodeByStoredValue(outboundValue, nodes)
         NodePickerPage(
             title = stringResource(R.string.rulesets_select_node),
             profiles = profiles,
@@ -667,7 +654,7 @@ fun AppGroupEditorDialog(
     }
 
     if (showTargetSelectionDialog) {
-        val currentRef = resolveNodeByStoredValue(outboundValue)?.let { toNodeRef(it) } ?: outboundValue
+        val currentRef = resolveNodeByStoredValue(outboundValue, nodes)?.let { toNodeRef(it) } ?: outboundValue
         SingleSelectDialog(
             title = targetSelectionTitle,
             options = targetOptions.map { it.first },
@@ -749,7 +736,7 @@ fun AppGroupEditorDialog(
 
                 val targetName = when (outboundMode) {
                     RuleSetOutboundMode.NODE -> {
-                        val node = resolveNodeByStoredValue(outboundValue)
+                        val node = resolveNodeByStoredValue(outboundValue, nodes)
                         val profileName = profiles.find { it.id == node?.sourceProfileId }?.name
                         if (node != null && profileName != null) "${node.name} ($profileName)" else node?.name
                     }

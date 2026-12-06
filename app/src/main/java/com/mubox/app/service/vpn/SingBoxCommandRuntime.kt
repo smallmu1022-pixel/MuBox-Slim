@@ -291,12 +291,14 @@ internal fun SingBoxService.initBackgroundPowerManager() {
                 coreManager.enterPowerSavingMode().onFailure { e ->
                     Log.w(SingBoxService.TAG, "[PowerSaving] Failed to release locks", e)
                 }
+                commandManager.setPowerSavingMode(true)
             }
 
             override fun resumeNonEssentialProcesses() {
                 coreManager.exitPowerSavingMode().onFailure { e ->
                     Log.w(SingBoxService.TAG, "[PowerSaving] Failed to restore locks", e)
                 }
+                commandManager.setPowerSavingMode(false)
             }
         },
         thresholdMs = initialThresholdMs

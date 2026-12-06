@@ -128,7 +128,7 @@ class SingBoxService : VpnService() {
     internal val platformCallbacks: PlatformInterfaceImpl.Callbacks = createPlatformCallbacks()
 
     internal val notificationManager: VpnNotificationManager by lazy {
-        VpnNotificationManager(this, serviceScope)
+        VpnNotificationManager(this, serviceScope, isScreenOn = { screenStateManager.isScreenOn })
     }
     internal val remoteStateUpdateDebounceMs: Long = 250L
     internal val lastRemoteStateUpdateAtMs = AtomicLong(0L)

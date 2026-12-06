@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mubox.app.ui.theme.Destructive
@@ -104,35 +105,7 @@ private fun Modifier.domainRuleItemPressFeedback(onClick: () -> Unit): Modifier 
     )
 
 @Composable
-private fun resolveOutboundText(
-    mode: RuleSetOutboundMode,
-    value: String?,
-    nodes: List<com.mubox.app.model.NodeUi>,
-    profiles: List<com.mubox.app.model.ProfileUi>
-): String {
-    return when (mode) {
-        RuleSetOutboundMode.DIRECT -> stringResource(R.string.outbound_tag_direct)
-        RuleSetOutboundMode.BLOCK -> stringResource(R.string.outbound_tag_block)
-        RuleSetOutboundMode.PROXY -> stringResource(R.string.outbound_tag_proxy)
-        RuleSetOutboundMode.NODE -> {
-            if (value.isNullOrBlank()) return stringResource(R.string.app_rules_not_selected)
-            val parts = value.split("::", limit = 2)
-            val node = if (parts.size == 2) {
-                val profileId = parts[0]
-                val name = parts[1]
-                nodes.find { it.sourceProfileId == profileId && it.name == name }
-            } else {
-                nodes.find { it.id == value } ?: nodes.find { it.name == value }
-            }
-            val profileName = profiles.find { p -> p.id == node?.sourceProfileId }?.name
-            if (node != null && profileName != null) "${node.name} ($profileName)" else stringResource(R.string.app_rules_not_selected)
-        }
-        RuleSetOutboundMode.PROFILE -> profiles.find { it.id == value }?.name ?: stringResource(R.string.app_rules_unknown_profile)
-    }
-}
-
-@Composable
-private fun DomainRuleItem(rule: CustomRule, outboundText: String, onClick: () -> Unit) {
+fun DomainRuleItem(rule: CustomRule, outboundText: String, onClick: () -> Unit) {
     StandardCard {
         Row(
             modifier = Modifier
@@ -180,6 +153,57 @@ fun DomainRulesScreen(
     nodesViewModel: NodesViewModel = viewModel(),
     profilesViewModel: ProfilesViewModel = viewModel()
 ) {
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    FloatingPageLayout(
+        title = stringResource(R.string.domain_rules_title),
+        onBack = { navController.popBackStack() },
+        actions = {
+            IconButton(onClick = { showAddDialog = true }) {
+                Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.common_add),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+        }
+    ) { contentTopPadding ->
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = liquidGlassTopAppBarContainerColor(MaterialTheme.colorScheme.background)
+        ) { padding ->
+            DomainRulesContent(
+                settingsViewModel = settingsViewModel,
+                nodesViewModel = nodesViewModel,
+                profilesViewModel = profilesViewModel,
+                showAddDialog = showAddDialog,
+                onAddDialogChange = { showAddDialog = it },
+                contentTopPadding = contentTopPadding,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            )
+        }
+    }
+}
+
+/**
+ * 域名分流列表 + 编辑对话框内容（不含顶栏/脚手架），供 DomainRulesScreen
+ * 薄壳与 CustomRulesScreen 的「域名分流」标签复用。新增对话框的显隐由调用方
+ * 通过 showAddDialog / onAddDialogChange 控制，编辑/删除状态留在内部。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+@Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
+fun DomainRulesContent(
+    settingsViewModel: SettingsViewModel = viewModel(),
+    nodesViewModel: NodesViewModel = viewModel(),
+    profilesViewModel: ProfilesViewModel = viewModel(),
+    showAddDialog: Boolean,
+    onAddDialogChange: (Boolean) -> Unit,
+    contentTopPadding: Dp,
+    modifier: Modifier = Modifier
+) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val allNodes by nodesViewModel.allNodes.collectAsStateWithLifecycle()
     val nodesForSelection by nodesViewModel.filteredAllNodes.collectAsStateWithLifecycle()
@@ -198,7 +222,6 @@ fun DomainRulesScreen(
         }
     }
 
-    var showAddDialog by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
 
     if (showAddDialog) {
@@ -206,10 +229,10 @@ fun DomainRulesScreen(
             nodes = allNodes,
             nodesForSelection = nodesForSelection,
             profiles = profiles,
-            onDismiss = { showAddDialog = false },
+            onDismiss = { onAddDialogChange(false) },
             onConfirm = { rule ->
                 settingsViewModel.addCustomRule(rule)
-                showAddDialog = false
+                onAddDialogChange(false)
             }
         )
     }
@@ -233,73 +256,52 @@ fun DomainRulesScreen(
         )
     }
 
-    FloatingPageLayout(
-        title = stringResource(R.string.domain_rules_title),
-        onBack = { navController.popBackStack() },
-        actions = {
-            IconButton(onClick = { showAddDialog = true }) {
-                Icon(
-                    Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.common_add),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-        }
-    ) { contentTopPadding ->
-        Scaffold(
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            containerColor = liquidGlassTopAppBarContainerColor(MaterialTheme.colorScheme.background)
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    top = contentTopPadding + 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (domainRules.isEmpty()) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlassEmptyStatePanel()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = stringResource(R.string.domain_rules_empty),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                        }
-                    }
-                } else {
-                    items(domainRules) { rule ->
-                        val mode = rule.outboundMode ?: when (rule.outbound) {
-                            OutboundTag.DIRECT -> RuleSetOutboundMode.DIRECT
-                            OutboundTag.BLOCK -> RuleSetOutboundMode.BLOCK
-                            OutboundTag.PROXY -> RuleSetOutboundMode.PROXY
-                        }
-                        val outboundText = resolveOutboundText(mode, rule.outboundValue, allNodes, profiles)
-                        DomainRuleItem(
-                            rule = rule,
-                            outboundText = "${stringResource(mode.displayNameRes)} - $outboundText",
-                            onClick = { editingRule = rule }
-                        )
-                    }
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = contentTopPadding + 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        ),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        if (domainRules.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassEmptyStatePanel()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.domain_rules_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
                 }
+            }
+        } else {
+            items(domainRules) { rule ->
+                val mode = rule.outboundMode ?: when (rule.outbound) {
+                    OutboundTag.DIRECT -> RuleSetOutboundMode.DIRECT
+                    OutboundTag.BLOCK -> RuleSetOutboundMode.BLOCK
+                    OutboundTag.PROXY -> RuleSetOutboundMode.PROXY
+                }
+                val outboundText = resolveOutboundText(mode, rule.outboundValue, allNodes, profiles)
+                DomainRuleItem(
+                    rule = rule,
+                    outboundText = "${stringResource(mode.displayNameRes)} - $outboundText",
+                    onClick = { editingRule = rule }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DomainRuleEditorDialog(
+fun DomainRuleEditorDialog(
     initialRule: CustomRule? = null,
     nodes: List<com.mubox.app.model.NodeUi>,
     nodesForSelection: List<com.mubox.app.model.NodeUi>? = null,
@@ -377,19 +379,6 @@ private fun DomainRuleEditorDialog(
 
     val selectionNodes = nodesForSelection ?: nodes
 
-    fun resolveNodeByStoredValue(value: String?): com.mubox.app.model.NodeUi? {
-        if (value.isNullOrBlank()) return null
-        val parts = value.split("::", limit = 2)
-        if (parts.size == 2) {
-            val profileId = parts[0]
-            val name = parts[1]
-            return nodes.find { it.sourceProfileId == profileId && it.name == name }
-        }
-        return nodes.find { it.id == value } ?: nodes.find { it.name == value }
-    }
-
-    fun toNodeRef(node: com.mubox.app.model.NodeUi): String = "${node.sourceProfileId}::${node.name}"
-
     if (showOutboundDialog) {
         val options = RuleSetOutboundMode.entries.map { stringResource(it.displayNameRes) }
         SingleSelectDialog(
@@ -425,7 +414,7 @@ private fun DomainRuleEditorDialog(
     }
 
     if (showNodeSelectionDialog) {
-        val selectedNode = resolveNodeByStoredValue(outboundValue)
+        val selectedNode = resolveNodeByStoredValue(outboundValue, nodes)
         NodePickerPage(
             title = stringResource(R.string.rulesets_select_node),
             profiles = profiles,
@@ -438,7 +427,7 @@ private fun DomainRuleEditorDialog(
     }
 
     if (showTargetSelectionDialog) {
-        val currentRef = resolveNodeByStoredValue(outboundValue)?.let { toNodeRef(it) } ?: outboundValue
+        val currentRef = resolveNodeByStoredValue(outboundValue, nodes)?.let { toNodeRef(it) } ?: outboundValue
         SingleSelectDialog(
             title = targetSelectionTitle,
             options = targetOptions.map { it.first },
@@ -516,7 +505,7 @@ private fun DomainRuleEditorDialog(
                     outboundMode == RuleSetOutboundMode.PROFILE) {
                     val targetName = when (outboundMode) {
                         RuleSetOutboundMode.NODE -> {
-                            val node = resolveNodeByStoredValue(outboundValue)
+                            val node = resolveNodeByStoredValue(outboundValue, nodes)
                             val profileName = profiles.find { it.id == node?.sourceProfileId }?.name
                             if (node != null && profileName != null) "${node.name} ($profileName)" else node?.name
                         }

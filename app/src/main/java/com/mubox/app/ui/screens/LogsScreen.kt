@@ -54,16 +54,24 @@ import com.mubox.app.ui.theme.liquidGlassTextFieldContainerColor
 import com.mubox.app.ui.theme.liquidGlassTextFieldPanel
 import com.mubox.app.ui.theme.liquidGlassIconButtonPanel
 import com.mubox.app.viewmodel.LogViewModel
+import com.mubox.app.viewmodel.SettingsViewModel
 import com.mubox.app.ui.theme.LiquidGlassFilterChip
 import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
 import com.mubox.app.ui.components.ConfirmDialog
+import com.mubox.app.ui.components.SettingSwitchItem
+import com.mubox.app.ui.components.StandardCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogsScreen(navController: NavController, viewModel: LogViewModel = viewModel()) {
+fun LogsScreen(
+    navController: NavController,
+    viewModel: LogViewModel = viewModel(),
+    settingsViewModel: SettingsViewModel = viewModel()
+) {
     val logs by viewModel.filteredLogs.collectAsStateWithLifecycle()
     val searchKeyword by viewModel.searchKeyword.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showClearLogsConfirm by remember { mutableStateOf(false) }
@@ -144,6 +152,21 @@ fun LogsScreen(navController: NavController, viewModel: LogViewModel = viewModel
                         .calculateBottomPadding() + 12.dp
                 )
             ) {
+                // 调试模式开关（原抽屉工具组移入此处）
+                item(key = "logs_debug_mode") {
+                    StandardCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        SettingSwitchItem(
+                            title = stringResource(R.string.settings_debug_mode),
+                            subtitle = stringResource(R.string.settings_debug_mode_subtitle),
+                            checked = settings.debugLoggingEnabled,
+                            onCheckedChange = { settingsViewModel.setDebugLoggingEnabled(it) }
+                        )
+                    }
+                }
                 item(key = "logs_search") {
                     LogsSearchField(
                         searchKeyword = searchKeyword,

@@ -24,6 +24,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mubox.app.ui.screens.AddNodeScreen
+import com.mubox.app.ui.screens.AboutScreen
 import com.mubox.app.ui.screens.DashboardScreen
 import com.mubox.app.ui.screens.NodeProtocolSelectScreen
 import com.mubox.app.ui.screens.NodesScreen
@@ -45,6 +46,7 @@ import com.mubox.app.ui.screens.DomainRulesScreen
 import com.mubox.app.ui.screens.TrafficStatsScreen
 import com.mubox.app.ui.screens.ConnectionInfoScreen
 import com.mubox.app.viewmodel.DashboardViewModel
+import com.mubox.app.viewmodel.InstalledAppsViewModel
 import com.mubox.app.viewmodel.NodesViewModel
 import com.mubox.app.viewmodel.ProfilesViewModel
 
@@ -76,12 +78,15 @@ sealed class Screen(val route: String) {
     object Logs : Screen("logs")
     object ConnectionSettings : Screen("connection_settings")
     object RuleSets : Screen("rule_sets")
-    object CustomRules : Screen("custom_rules")
+    object CustomRules : Screen("custom_rules") {
+        fun createRoute(tab: String = "all") = "custom_rules?tab=$tab"
+    }
     object DomainRules : Screen("domain_rules")
     object AppRouting : Screen("app_rules")
     object RuleSetHub : Screen("rule_set_hub")
     object TrafficStats : Screen("traffic_stats")
     object ConnectionInfo : Screen("connection_info")
+    object About : Screen("about")
 }
 
 const val NAV_ANIMATION_DURATION = 280
@@ -420,12 +425,26 @@ fun AppNavigation(
             popExitTransition = popExitTransition
         ) { RuleSetsScreen(navController) }
         composable(
-            route = Screen.CustomRules.route,
+            route = Screen.CustomRules.route + "?tab={tab}",
+            arguments = listOf(
+                androidx.navigation.navArgument("tab") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = "all"
+                }
+            ),
             enterTransition = enterTransition,
             exitTransition = exitTransition,
             popEnterTransition = popEnterTransition,
             popExitTransition = popExitTransition
-        ) { CustomRulesScreen(navController) }
+        ) { backStackEntry ->
+            CustomRulesScreen(
+                navController = navController,
+                nodesViewModel = viewModel(),
+                profilesViewModel = viewModel(),
+                installedAppsViewModel = viewModel(),
+                initialTab = backStackEntry.arguments?.getString("tab") ?: "all"
+            )
+        }
         composable(
             route = Screen.DomainRules.route,
             enterTransition = enterTransition,
@@ -461,5 +480,12 @@ fun AppNavigation(
             popEnterTransition = popEnterTransition,
             popExitTransition = popExitTransition
         ) { ConnectionInfoScreen(navController) }
+        composable(
+            route = Screen.About.route,
+            enterTransition = enterTransition,
+            exitTransition = exitTransition,
+            popEnterTransition = popEnterTransition,
+            popExitTransition = popExitTransition
+        ) { AboutScreen(navController) }
     }
 }
