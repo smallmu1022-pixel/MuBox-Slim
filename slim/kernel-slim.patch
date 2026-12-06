@@ -461,14 +461,12 @@ index 42182c2..8ff6c3e 100644
  }
  
 diff --git a/include/registry.go b/include/registry.go
-index fbb398d..1ea4ffb 100644
+index 9bb9220..1ea4ffb 100644
 --- a/include/registry.go
 +++ b/include/registry.go
-@@ -25,24 +25,15 @@ import (
- 	"github.com/sagernet/sing-box/protocol/direct"
+@@ -26,22 +26,14 @@ import (
  	"github.com/sagernet/sing-box/protocol/group"
  	"github.com/sagernet/sing-box/protocol/http"
--	"github.com/sagernet/sing-box/protocol/masque"
  	"github.com/sagernet/sing-box/protocol/mixed"
 -	"github.com/sagernet/sing-box/protocol/naive"
  	"github.com/sagernet/sing-box/protocol/redirect"
@@ -489,7 +487,7 @@ index fbb398d..1ea4ffb 100644
  	E "github.com/sagernet/sing/common/exceptions"
  )
  
-@@ -62,18 +53,12 @@ func InboundRegistry() *inbound.Registry {
+@@ -61,12 +53,7 @@ func InboundRegistry() *inbound.Registry {
  	http.RegisterInbound(registry)
  	mixed.RegisterInbound(registry)
  
@@ -502,13 +500,7 @@ index fbb398d..1ea4ffb 100644
  	vless.RegisterInbound(registry)
  	anytls.RegisterInbound(registry)
  
- 	registerQUICInbounds(registry)
- 	registerCloudflaredInbound(registry)
--	registerTailcatInbound(registry)
- 	registerStubForRemovedInbounds(registry)
- 
- 	return registry
-@@ -92,19 +77,12 @@ func OutboundRegistry() *outbound.Registry {
+@@ -90,14 +77,8 @@ func OutboundRegistry() *outbound.Registry {
  
  	socks.RegisterOutbound(registry)
  	http.RegisterOutbound(registry)
@@ -523,20 +515,7 @@ index fbb398d..1ea4ffb 100644
  	vless.RegisterOutbound(registry)
  	anytls.RegisterOutbound(registry)
  
- 	registerQUICOutbounds(registry)
--	registerTailcatOutbound(registry)
- 	registerStubForRemovedOutbounds(registry)
- 
- 	return registry
-@@ -116,7 +94,6 @@ func EndpointRegistry() *endpoint.Registry {
- 	registerWireGuardEndpoint(registry)
- 	registerOpenConnectEndpoint(registry)
- 	registerOpenVPNEndpoints(registry)
--	masque.RegisterEndpoint(registry)
- 	registerTailscaleEndpoint(registry)
- 
- 	return registry
-@@ -149,7 +126,6 @@ func ServiceRegistry() *service.Registry {
+@@ -145,7 +126,6 @@ func ServiceRegistry() *service.Registry {
  
  	api.RegisterService(registry)
  	resolved.RegisterService(registry)
