@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -99,7 +100,7 @@ fun AboutScreen(
                     )
                     .navigationBarsPadding()
             ) {
-                StandardCard {
+                StandardCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
                             text = stringResource(R.string.about_version, appVersion),
@@ -123,7 +124,7 @@ fun AboutScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                StandardCard {
+                StandardCard(modifier = Modifier.fillMaxWidth()) {
                     SettingItem(
                         title = stringResource(R.string.about_address),
                         value = "MuBoxForAndroid",
