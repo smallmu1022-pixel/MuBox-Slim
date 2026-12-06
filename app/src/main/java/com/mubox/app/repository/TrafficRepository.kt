@@ -3,6 +3,7 @@ package com.mubox.app.repository
 import android.annotation.TargetApi
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import android.system.Os
 import android.util.Log
 import androidx.core.content.edit
@@ -26,9 +27,14 @@ import kotlinx.coroutines.launch
 
 internal class MergedTrafficSaveScheduler(
     private val scope: CoroutineScope,
-    private val delayMs: Long,
+    private val delayMsProvider: () -> Long,
     private val save: () -> Boolean
 ) {
+    constructor(
+        scope: CoroutineScope,
+        delayMs: Long,
+        save: () -> Boolean
+    ) : this(scope, { delayMs }, save)
     private val stateLock = Any()
     private val executionLock = Any()
     private var scheduledJob: Job? = null
@@ -74,7 +80,7 @@ internal class MergedTrafficSaveScheduler(
         if (scheduledJob?.isActive == true) return
         val expectedGeneration = generation
         scheduledJob = scope.launch {
-            delay(delayMs)
+            delay(delayMsProvider())
             runScheduledSave(expectedGeneration)
         }
     }
@@ -792,6 +798,10 @@ class TrafficRepository private constructor(context: Context) {
         const val HEALTH_CHECK_NODE_ID = "__health_check__"
         private const val TAG = "TrafficRepository"
         private const val SAVE_DELAY_MS = 30_000L
+        internal const val SCREEN_OFF_SAVE_DELAY_MS = 120_000L
+
+        internal fun saveDelayMs(screenOn: Boolean): Long =
+            if (screenOn) SAVE_DELAY_MS else SCREEN_OFF_SAVE_DELAY_MS
 
         @Volatile
         private var instance: TrafficRepository? = null
@@ -831,8 +841,14 @@ class TrafficRepository private constructor(context: Context) {
     private var lastKnownClearTimestamp = 0L
     private var lastKnownMonthKey = getCurrentMonthKey()
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val saveScheduler = MergedTrafficSaveScheduler(saveScope, SAVE_DELAY_MS) {
+    private val saveScheduler = MergedTrafficSaveScheduler(saveScope, delayMsProvider = { saveDelayMs(isScreenOn()) }) {
         persistCurrentSnapshot()
+    }
+
+    private fun isScreenOn(): Boolean {
+        // 与 ScreenStateManager 同源：PowerManager.isInteractive；取不到时按亮屏处理（不断数）。
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return powerManager?.isInteractive ?: true
     }
 
     init {

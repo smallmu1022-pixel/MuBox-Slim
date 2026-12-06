@@ -36,6 +36,11 @@ internal class DirectConnectionIncidentHistory(
 
     @Synchronized
     fun recordNew(events: List<ConnectionTrafficEventData>): List<DirectConnectionIncident> {
+        // seenConnectionIds 只做去重：文件本来只留最近 MAX_DIRECT_INCIDENTS 条，
+        // 集合超过上限就整体清空，下次 recordNew 会把近期的连接重新记一遍。
+        if (seenConnectionIds.size > MAX_SEEN_CONNECTION_IDS) {
+            seenConnectionIds.clear()
+        }
         val incidents = events.asSequence()
             .filter { it.type == ConnectionTrafficAttributor.EVENT_NEW }
             .filter { event -> event.outbound == "direct" || "direct" in event.chain || "direct" in event.tags }
@@ -100,3 +105,4 @@ internal class DirectConnectionIncidentHistory(
 
 internal const val DIRECT_INCIDENT_RELATIVE_PATH = "diagnostics/direct_incidents.jsonl"
 internal const val MAX_DIRECT_INCIDENTS = 256
+internal const val MAX_SEEN_CONNECTION_IDS = 4096

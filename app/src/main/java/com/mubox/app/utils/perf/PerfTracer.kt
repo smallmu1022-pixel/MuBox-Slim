@@ -54,5 +54,7 @@ object PerfTracer {
         const val AUTO_FAILOVER = "auto_failover"
         const val HOT_RELOAD = "hot_reload"
         const val FULL_RESTART = "full_restart"
+        const val PATCH_CONFIG = "patch_config"
+        const val RULE_SET_READY = "rule_set_ready"
     }
 }

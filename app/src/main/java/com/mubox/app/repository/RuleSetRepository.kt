@@ -2,6 +2,8 @@ package com.mubox.app.repository
 
 import android.annotation.TargetApi
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import com.google.gson.stream.JsonReader
@@ -11,8 +13,11 @@ import com.mubox.app.model.RuleSet
 import com.mubox.app.model.RuleSetType
 import com.mubox.app.utils.NetworkClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import okhttp3.OkHttpClient
@@ -23,6 +28,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 class RuleSetRepository(context: Context) {
     private val context: Context = context.applicationContext
@@ -33,6 +39,7 @@ class RuleSetRepository(context: Context) {
         private const val RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com/"
         private const val JSDELIVR_CDN_PREFIX = "https://cdn.jsdelivr.net/gh/"
         private const val RULE_SET_MIN_SIZE_BYTES = 10L
+        internal const val RULE_SET_EXPIRE_MS = 24L * 60 * 60 * 1000
         private const val RULE_SET_BINARY_MAGIC = "SRS"
         private const val RULE_SET_VALIDATION_SAMPLE_BYTES = 1024
         private const val LEGACY_BUNDLED_ADS_SIZE = 5865L
@@ -108,6 +115,15 @@ class RuleSetRepository(context: Context) {
                 .joinToString("") { "%02x".format(it) }
                 .take(16)
             return "$prefix-$digest.srs"
+        }
+
+        internal fun isExpiredAt(lastModifiedMs: Long, nowMs: Long): Boolean {
+            return (nowMs - lastModifiedMs) > RULE_SET_EXPIRE_MS
+        }
+
+        internal fun ruleSetLastModifiedMs(ruleSetDir: File, tag: String): Long? {
+            val file = File(ruleSetDir, ruleSetCacheFileName(tag))
+            return file.takeIf { it.isFile }?.lastModified()
         }
 
         internal fun shouldDownloadRemoteRuleSet(
@@ -336,6 +352,9 @@ class RuleSetRepository(context: Context) {
 
     private val settingsRepository = SettingsRepository.getInstance(context)
 
+    private val backgroundRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundRefreshingTags = ConcurrentHashMap.newKeySet<String>()
+
     private val directClient: OkHttpClient by lazy {
         NetworkClient.createClientWithTimeout(
             connectTimeoutSeconds = 30,
@@ -400,6 +419,9 @@ class RuleSetRepository(context: Context) {
                     } else if (!cacheReady) {
                         allReady = false
                         Log.w(TAG, "Rule set ${ruleSet.tag} is not downloaded or invalid")
+                    } else if (file.isFile && isExpired(file)) {
+                        // 启动不阻塞：本次先用旧文件跑，后台刷新供下次启动使用。
+                        scheduleBackgroundRefresh(ruleSet, settings)
                     }
                 }
             }
@@ -444,6 +466,65 @@ class RuleSetRepository(context: Context) {
         return getRuleSetFile(tag).absolutePath
     }
 
+    fun getRuleSetLastModifiedMs(tag: String): Long? {
+        return ruleSetLastModifiedMs(ruleSetDir, tag)
+    }
+
+    /**
+     * 按规则集对象取最后更新时间。LOCAL 规则集的文件在 ruleSet.path，
+     * 不在托管缓存目录——只按 tag 查会把本地集误判为缺失。
+     */
+    fun getRuleSetLastModifiedMs(ruleSet: RuleSet): Long? {
+        return when (ruleSet.type) {
+            RuleSetType.LOCAL -> File(ruleSet.path).takeIf { it.isFile }?.lastModified()
+            RuleSetType.REMOTE -> ruleSetLastModifiedMs(ruleSetDir, ruleSet.tag)
+        }
+    }
+
+    fun isRuleSetExpired(tag: String): Boolean {
+        val lastModified = getRuleSetLastModifiedMs(tag) ?: return true
+        return isExpiredAt(lastModified, System.currentTimeMillis())
+    }
+
+    /**
+     * LOCAL 规则集是用户自管文件，不过期；文件不存在时由
+     * getRuleSetLastModifiedMs 返回 null 触发缺失分支，这里只判过期。
+     */
+    fun isRuleSetExpired(ruleSet: RuleSet): Boolean {
+        if (ruleSet.type == RuleSetType.LOCAL) return false
+        val lastModified = getRuleSetLastModifiedMs(ruleSet) ?: return true
+        return isExpiredAt(lastModified, System.currentTimeMillis())
+    }
+
+    private fun scheduleBackgroundRefresh(ruleSet: RuleSet, settings: AppSettings) {
+        if (!backgroundRefreshingTags.add(ruleSet.tag)) return
+        if (!isNetworkConnected()) {
+            backgroundRefreshingTags.remove(ruleSet.tag)
+            Log.i(TAG, "Skip background rule set refresh (offline): ${ruleSet.tag}")
+            return
+        }
+        backgroundRefreshScope.launch {
+            try {
+                val success = downloadCustomRuleSet(ruleSet, settings)
+                Log.i(TAG, "Background rule set refresh ${ruleSet.tag}: success=$success")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "Background rule set refresh failed: ${ruleSet.tag}", e)
+            } finally {
+                backgroundRefreshingTags.remove(ruleSet.tag)
+            }
+        }
+    }
+
+    private fun isNetworkConnected(): Boolean {
+        val connectivityManager =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     internal fun isRemoteRuleSetReady(ruleSet: RuleSet): Boolean {
         return isRemoteRuleSetCacheReady(ruleSet, getRuleSetFile(ruleSet.tag))
     }
@@ -466,10 +547,7 @@ class RuleSetRepository(context: Context) {
     }
 
     private fun isExpired(file: File): Boolean {
-
-        val lastModified = file.lastModified()
-        val now = System.currentTimeMillis()
-        return (now - lastModified) > 24 * 60 * 60 * 1000
+        return isExpiredAt(file.lastModified(), System.currentTimeMillis())
     }
 
     private suspend fun downloadCustomRuleSet(

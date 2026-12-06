@@ -29,8 +29,10 @@ import com.mubox.app.utils.LocaleHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 data class PerAppPolicyUpdateResult(
@@ -88,27 +90,29 @@ class SettingsRepository(context: Context) {
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
 
+    private val _missingRuleSetTags = MutableStateFlow<Set<String>>(emptySet())
+    val missingRuleSetTags: StateFlow<Set<String>> = _missingRuleSetTags.asStateFlow()
+
     suspend fun reloadFromStorage() {
         settingsStore.reload()
         repairInvalidEnabledRuleSets()
     }
 
     private suspend fun repairInvalidEnabledRuleSets() {
+        // 文件缺失不再静默禁用：保留启用状态，仅记录缺失，供界面提示“文件缺失，点我重新下载”。
+        refreshMissingRuleSetTags()
+    }
+
+    suspend fun refreshMissingRuleSetTags() {
         val current = settings.value
-        if (current.ruleSets.none { it.enabled }) return
-
         val ruleSetRepo = RuleSetRepository.getInstance(context)
-        val repaired = current.ruleSets.map { ruleSet ->
-            if (!ruleSet.enabled) return@map ruleSet
-            if (ruleSetRepo.prefetchRuleSet(ruleSet, allowNetwork = false)) return@map ruleSet
-
-            Log.w("SettingsRepository", "Disabling unavailable rule set ${ruleSet.tag}")
-            ruleSet.copy(enabled = false)
-        }
-        if (repaired == current.ruleSets) return
-
-        if (!settingsStore.updateSettingsAndWait { it.copy(ruleSets = repaired) }) {
-            Log.e("SettingsRepository", "Failed to persist repaired rule set state")
+        val missing = current.ruleSets.filter { it.enabled }.filterNot { ruleSet ->
+            runCatching { ruleSetRepo.prefetchRuleSet(ruleSet, allowNetwork = false) }
+                .getOrDefault(false)
+        }.map { it.tag }.toSet()
+        _missingRuleSetTags.value = missing
+        if (missing.isNotEmpty()) {
+            Log.w("SettingsRepository", "Rule sets enabled but files missing: $missing")
         }
     }
 

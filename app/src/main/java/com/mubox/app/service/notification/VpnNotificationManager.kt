@@ -44,7 +44,8 @@ class VpnNotificationManager(
         switchNodeAction = ACTION_SWITCH_NODE,
         resetConnectionsAction = ACTION_RESET_CONNECTIONS,
         stopAction = ACTION_STOP
-    )
+    ),
+    private val isScreenOn: () -> Boolean = { true }
 ) {
     companion object {
         private const val TAG = "VpnNotificationManager"
@@ -52,6 +53,10 @@ class VpnNotificationManager(
         const val CHANNEL_ID = "singbox_vpn_service_silent"
         private const val LEGACY_CHANNEL_ID = "singbox_vpn_service"
         private const val UPDATE_DEBOUNCE_MS = 3000L
+        internal const val SCREEN_OFF_UPDATE_DEBOUNCE_MS = 10_000L
+
+        internal fun updateDebounceMs(screenOn: Boolean): Long =
+            if (screenOn) UPDATE_DEBOUNCE_MS else SCREEN_OFF_UPDATE_DEBOUNCE_MS
     }
 
     private val notificationManager: NotificationManager by lazy {
@@ -183,7 +188,8 @@ class VpnNotificationManager(
                 return
             }
 
-            val delayMs = (UPDATE_DEBOUNCE_MS - (now - last)).coerceAtLeast(0L)
+            val debounceMs = updateDebounceMs(isScreenOn())
+            val delayMs = (debounceMs - (now - last)).coerceAtLeast(0L)
             if (delayMs <= 0L) {
                 lastUpdateAtMs.set(now)
                 pendingUpdate = null

@@ -42,6 +42,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -87,6 +88,60 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val perAppPolicyApplyState: StateFlow<PerAppPolicyApplyState> = _perAppPolicyApplyState.asStateFlow()
     private val _rootCapabilityError = MutableStateFlow("")
     val rootCapabilityError: StateFlow<String> = _rootCapabilityError.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            settings.collectLatest { repository.refreshMissingRuleSetTags() }
+        }
+    }
+
+    val missingRuleSetTags: StateFlow<Set<String>> = repository.missingRuleSetTags
+
+    fun ruleSetLastUpdatedMs(tag: String): Long? {
+        val ruleSet = settings.value.ruleSets.firstOrNull { it.tag == tag }
+        return if (ruleSet != null) {
+            ruleSetRepository.getRuleSetLastModifiedMs(ruleSet)
+        } else {
+            ruleSetRepository.getRuleSetLastModifiedMs(tag)
+        }
+    }
+
+    fun isRuleSetExpired(tag: String): Boolean {
+        val ruleSet = settings.value.ruleSets.firstOrNull { it.tag == tag }
+        return if (ruleSet != null) {
+            ruleSetRepository.isRuleSetExpired(ruleSet)
+        } else {
+            ruleSetRepository.isRuleSetExpired(tag)
+        }
+    }
+
+    /** 手动更新/重下载后刷新缺失集合，供规则集管理页的更新卡片调用。 */
+    fun refreshMissingRuleSetTags() {
+        viewModelScope.launch { repository.refreshMissingRuleSetTags() }
+    }
+
+    fun redownloadRuleSet(tag: String) {
+        viewModelScope.launch {
+            val ruleSet = settings.value.ruleSets.firstOrNull { it.tag == tag }
+            if (ruleSet == null) {
+                Log.w("SettingsViewModel", "redownloadRuleSet: unknown tag $tag")
+                return@launch
+            }
+            if (ruleSet.type != RuleSetType.REMOTE) {
+                Log.w("SettingsViewModel", "redownloadRuleSet: tag $tag is not a remote rule set")
+                return@launch
+            }
+            markRuleSetDownloading(tag)
+            try {
+                ruleSetRepository.prefetchRuleSet(ruleSet, forceUpdate = true, allowNetwork = true)
+            } catch (e: Exception) {
+                Log.w("SettingsViewModel", "redownloadRuleSet failed: $tag", e)
+            } finally {
+                markRuleSetDownloadFinished(tag)
+            }
+            repository.refreshMissingRuleSetTags()
+        }
+    }
 
     fun ensureDefaultRuleSetsReady() {
         viewModelScope.launch {

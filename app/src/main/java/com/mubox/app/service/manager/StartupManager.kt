@@ -320,7 +320,9 @@ class StartupManager(
         stepStart = SystemClock.elapsedRealtime()
         val settings = settingsDeferred.await()
         ensureLocalNetworkPermission(settings)
+        PerfTracer.begin(PerfTracer.Phases.PATCH_CONFIG)
         val configContent = patchConfig(rawConfigContent, settings)
+        PerfTracer.end(PerfTracer.Phases.PATCH_CONFIG)
         log("[parallelInit] patchConfig: ${SystemClock.elapsedRealtime() - stepStart}ms")
 
         dumpDebugOutbounds(configPath, configContent, settings.debugLoggingEnabled)
@@ -415,12 +417,14 @@ class StartupManager(
 
     private suspend fun ensureRuleSetReady(): Boolean {
         val t = SystemClock.elapsedRealtime()
+        PerfTracer.begin(PerfTracer.Phases.RULE_SET_READY)
         val result = runCatching {
             RuleSetRepository.getInstance(context).ensureRuleSetsReady(
                 forceUpdate = false,
                 allowNetwork = false
             ) { }
         }.getOrDefault(false)
+        PerfTracer.end(PerfTracer.Phases.RULE_SET_READY)
         log("[parallelInit] ruleSetReady: ${SystemClock.elapsedRealtime() - t}ms, ready=$result")
         return result
     }

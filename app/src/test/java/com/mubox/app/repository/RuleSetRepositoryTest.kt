@@ -2,6 +2,8 @@ package com.mubox.app.repository
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.mubox.app.model.RuleSet
@@ -217,6 +219,40 @@ class RuleSetRepositoryTest {
         assertTrue(body.contains("ruleSetRepo.prefetchRuleSet("))
         assertTrue(body.contains("allowNetwork = false"))
         assertTrue(body.contains("ruleSet.copy(enabled = false)"))
+    }
+
+    @Test
+    fun ruleSetExpiresJustAfter24Hours() {
+        val now = 1_000_000_000_000L
+        val expireMs = RuleSetRepository.RULE_SET_EXPIRE_MS
+        assertEquals(24L * 60 * 60 * 1000, expireMs)
+        assertFalse(RuleSetRepository.isExpiredAt(now, now))
+        assertFalse(RuleSetRepository.isExpiredAt(now - expireMs, now))
+        assertTrue(RuleSetRepository.isExpiredAt(now - expireMs - 1L, now))
+    }
+
+    @Test
+    fun missingRuleSetFileHasNoLastModifiedTime() {
+        val dir = java.nio.file.Files.createTempDirectory("ruleset_missing_").toFile()
+        try {
+            assertNull(RuleSetRepository.ruleSetLastModifiedMs(dir, "geosite-cn"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun presentRuleSetFileReportsItsLastModifiedTime() {
+        val dir = java.nio.file.Files.createTempDirectory("ruleset_present_").toFile()
+        try {
+            val file = File(dir, "geosite-cn.srs")
+            file.writeText("SRS\u0001binary-payload")
+            val lastModified = RuleSetRepository.ruleSetLastModifiedMs(dir, "geosite-cn")
+            assertNotNull(lastModified)
+            assertEquals(file.lastModified(), lastModified)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

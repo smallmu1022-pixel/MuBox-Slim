@@ -50,6 +50,20 @@ class CommandManager(
         internal const val BASE_COMMAND_CLIENT_COUNT = 3
         internal const val TELEGRAM_PACKAGE = "org.telegram.messenger"
         internal const val GROUP_STATUS_INTERVAL_MS = 500L
+        internal const val STATUS_INTERVAL_MS = 3000L
+        internal const val CONNECTIONS_INTERVAL_MS = 1000L
+        internal const val POWER_SAVING_STATUS_INTERVAL_MS = 10_000L
+        internal const val POWER_SAVING_GROUP_INTERVAL_MS = 5_000L
+        internal const val POWER_SAVING_CONNECTIONS_INTERVAL_MS = 10_000L
+
+        internal fun statusIntervalNs(powerSaving: Boolean): Long =
+            (if (powerSaving) POWER_SAVING_STATUS_INTERVAL_MS else STATUS_INTERVAL_MS) * 1_000_000L
+
+        internal fun groupStatusIntervalNs(powerSaving: Boolean): Long =
+            (if (powerSaving) POWER_SAVING_GROUP_INTERVAL_MS else GROUP_STATUS_INTERVAL_MS) * 1_000_000L
+
+        internal fun connectionsIntervalNs(powerSaving: Boolean): Long =
+            (if (powerSaving) POWER_SAVING_CONNECTIONS_INTERVAL_MS else CONNECTIONS_INTERVAL_MS) * 1_000_000L
         internal const val COMMAND_LOG_READY_TIMEOUT_MS = 5_000L
         internal const val COMMAND_LOG_HEARTBEAT_TIMEOUT_MS = 15_000L
         internal const val COMMAND_LOG_STABLE_WINDOW_MS = 30_000L
@@ -134,6 +148,21 @@ class CommandManager(
 
     // Command Server/Client
     internal var commandServer: CommandServer? = null
+
+    @Volatile
+    var isPowerSavingMode: Boolean = false
+        private set
+
+    /**
+     * 省电降频开关：只改标志位。命令通道的推送间隔是建 client 时的
+     * CommandClientOptions（创建后不可改），新间隔在下次创建 client
+     *（启动/重连）时生效；已在跑的 client 保持创建时的间隔。
+     */
+    fun setPowerSavingMode(enabled: Boolean) {
+        if (isPowerSavingMode == enabled) return
+        isPowerSavingMode = enabled
+        Log.i(TAG, "Power saving mode changed: powerSaving=$enabled")
+    }
     internal var commandClient: CommandClient? = null
     internal var commandClientGroup: CommandClient? = null
     internal var commandClientLogs: CommandClient? = null
@@ -428,24 +457,24 @@ class CommandManager(
         try {
             val statusClient = createConnectedCommandClient(statusHandler, fdProvider) {
                 addCommand(Libbox.CommandStatus)
-                statusInterval = 3000L * 1000L * 1000L
+                statusInterval = statusIntervalNs(isPowerSavingMode)
             }
             createdClients += statusClient
-            Log.i(TAG, "CommandClient connected (Status, interval=3s)")
+            Log.i(TAG, "CommandClient connected (Status, interval=${statusIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
 
             val groupClient = createConnectedCommandClient(groupHandler, fdProvider) {
                 addCommand(Libbox.CommandGroup)
-                statusInterval = GROUP_STATUS_INTERVAL_MS * 1000L * 1000L
+                statusInterval = groupStatusIntervalNs(isPowerSavingMode)
             }
             createdClients += groupClient
-            Log.i(TAG, "CommandClient connected (Group, interval=${GROUP_STATUS_INTERVAL_MS}ms)")
+            Log.i(TAG, "CommandClient connected (Group, interval=${groupStatusIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
 
             val connectionsClient = createConnectedCommandClient(connectionsHandler, fdProvider) {
                 addCommand(Libbox.CommandConnections)
-                statusInterval = 1000L * 1000L * 1000L
+                statusInterval = connectionsIntervalNs(isPowerSavingMode)
             }
             createdClients += connectionsClient
-            Log.i(TAG, "CommandClient connected (Connections, interval=1s)")
+            Log.i(TAG, "CommandClient connected (Connections, interval=${connectionsIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
             synchronized(runtimeAccess) {
                 check(generation == activeCommandSessionGeneration) { "Command runtime changed during startup" }
                 commandClient = statusClient
