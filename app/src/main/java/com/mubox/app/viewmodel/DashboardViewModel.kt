@@ -21,6 +21,7 @@ import com.mubox.app.model.AppSettings
 import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.model.NodeUi
 import com.mubox.app.model.ProfileUi
+import com.mubox.app.model.RoutingMode
 import com.mubox.app.manager.VpnServiceManager
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.ipc.SingBoxRemote
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -136,7 +138,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _exitIpState = MutableStateFlow<ExitIpState>(ExitIpState.Unavailable)
     val exitIpState: StateFlow<ExitIpState> = _exitIpState.asStateFlow()
     private var exitIpFetchJob: Job? = null
-    private var lastExitIpFetchKey: Pair<Long, String?>? = null
+    private var lastExitIpFetchKey: Triple<Long, String?, RoutingMode>? = null
     @Volatile internal var statsUiActive = false
     internal val trafficMonitor = DashboardTrafficMonitor(viewModelScope) { snapshot ->
         _statsBase.update { current ->
@@ -397,13 +399,24 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
         }
 
-        // 出口 IP：仅在首次连接成功、切换节点后获取一次，不轮询。
-        // 触发键 =（连接锚点，节点 Id）：锚点变 = 新一次接通；节点变 = 运行中换节点。
+        // 出口 IP：仅在首次连接成功、切换节点 / 切换路由模式后获取一次，不轮询。
+        // 触发键 =（连接锚点，节点 Id，路由模式）：锚点变 = 新一次接通；
+        // 节点变 = 运行中换节点；模式变 = 切模式（站内重启，锚点与节点都不变）。
         viewModelScope.launch {
-            combine(connectionState, activeNodeId, _connectedAtElapsedMs) { state, nodeId, connectedAt ->
-                Triple(state, nodeId, connectedAt)
-            }.distinctUntilChanged().collect { (state, nodeId, connectedAt) ->
+            combine(
+                connectionState,
+                activeNodeId,
+                _connectedAtElapsedMs,
+                settingsRepository.settings.map { it.routingMode }
+            ) { state, nodeId, connectedAt, routingMode ->
+                state to Triple(connectedAt, nodeId, routingMode)
+            }.distinctUntilChanged().collect { (state, key) ->
+                val connectedAt = key.first
                 if (state != ConnectionState.Connected || connectedAt == null) {
+                    // 拉取进行中被状态抖动打断时也要清键：这次拉取已被取消、
+                    // 结果会被丢弃，键留着的话恢复后键去重会跳过重拉，IP 永远停在旧值
+                    //（切节点重启慢于 2 秒防抖时必现：先拉、再被取消、恢复后不重拉）。
+                    val fetchInFlight = exitIpFetchJob?.isActive == true
                     exitIpFetchJob?.cancel()
                     exitIpFetchJob = null
                     if (connectedAt == null) {
@@ -412,14 +425,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         if (_exitIpState.value != ExitIpState.Unavailable) {
                             _exitIpState.value = ExitIpState.Unavailable
                         }
-                    } else if (_exitIpState.value !is ExitIpState.Available) {
+                    } else if (fetchInFlight || _exitIpState.value !is ExitIpState.Available) {
                         // 瞬时抖动且还没拿到 IP：只清键，回来后重新拉
                         lastExitIpFetchKey = null
                     }
-                    // 瞬时抖动且已有 IP：键和显示都保留，回来后不再重复拉取
+                    // 瞬时抖动、已有 IP、且没有拉取在途：键和显示都保留，回来后不再重复拉取
                     return@collect
                 }
-                val key = connectedAt to nodeId
                 if (key == lastExitIpFetchKey) return@collect
                 lastExitIpFetchKey = key
                 refreshExitIp()
@@ -1130,10 +1142,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val proxyPort = settingsRepository.settings.value.proxyPort
             val ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
             if (_connectionState.value != ConnectionState.Connected) return@launch
-            _exitIpState.value = if (ip.isNullOrBlank()) {
-                ExitIpState.Failed
+            // 已被新一次拉取取代的旧任务不写回：不盖掉新任务的键、不闪“获取失败”。
+            if (!isActive) return@launch
+            if (ip.isNullOrBlank()) {
+                // 拉取失败不记键：否则界面一直挂“获取失败”，直到下次切节点/切模式。
+                lastExitIpFetchKey = null
+                _exitIpState.value = ExitIpState.Failed
             } else {
-                ExitIpState.Available(ip)
+                _exitIpState.value = ExitIpState.Available(ip)
             }
         }
     }
