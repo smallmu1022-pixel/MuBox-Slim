@@ -142,6 +142,8 @@
     <string name="settings_import_data_subtitle">Restore configurations and settings from backup file</string>
     <string name="settings_about_app">About App</string>
     <string name="settings_about_mubox">About MuBox</string>
+    <string name="settings_check_update">Check for Updates</string>
+    <string name="settings_auto_check_update">Auto Check for Updates</string>
     <string name="settings_restart_needed">Settings changed, restart to take effect</string>
 
     <!-- Connection Settings -->
@@ -195,7 +197,7 @@
     <string name="routing_settings_manage_rulesets">Manage Rule Sets</string>
 
     <!-- TUN Settings -->
-    <string name="tun_settings_title">Traffic Capture Settings</string>
+    <string name="tun_settings_title">Per-App Proxy</string>
     <string name="tun_settings_capture_mode">Traffic Capture Mode</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>
     <string name="traffic_capture_mode_root">Root Transparent Proxy</string>
@@ -461,6 +463,10 @@
     <!-- Rule Sets -->
     <string name="rulesets_title">Rule Set Management</string>
     <string name="rulesets_empty">No rule sets</string>
+    <string name="rulesets_last_updated">Last updated: %1$s</string>
+    <string name="rulesets_expired">Expired</string>
+    <string name="rulesets_file_missing_redownload">File missing, tap to re-download</string>
+    <string name="rulesets_file_missing_local">File missing, please re-select the local file</string>
     <string name="rulesets_add">Add Rule Set</string>
     <string name="rulesets_edit">Edit Rule Set</string>
     <string name="rulesets_delete_title">Delete Rule Set</string>

@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,10 +47,64 @@ fun AppRoutingScreen(
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val appRoutingSupported = settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.PROXY_ONLY
+
+    var showAddGroupDialog by remember { mutableStateOf(false) }
+
+    FloatingPageLayout(
+        title = stringResource(R.string.app_rules_title),
+        onBack = { navController.popBackStack() },
+        actions = {
+            if (appRoutingSupported) {
+                IconButton(onClick = { showAddGroupDialog = true }) {
+                    Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.onBackground)
+                }
+            }
+        }
+    ) { contentTopPadding ->
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = liquidGlassTopAppBarContainerColor(MaterialTheme.colorScheme.background)
+        ) { padding ->
+            AppRoutingContent(
+                settingsViewModel = settingsViewModel,
+                nodesViewModel = nodesViewModel,
+                profilesViewModel = profilesViewModel,
+                installedAppsViewModel = installedAppsViewModel,
+                showAddDialog = showAddGroupDialog,
+                onAddDialogChange = { showAddGroupDialog = it },
+                contentTopPadding = contentTopPadding,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            )
+        }
+    }
+}
+
+/**
+ * 应用分流列表 + 分组编辑对话框内容（不含顶栏/脚手架），供 AppRoutingScreen
+ * 薄壳与 CustomRulesScreen 的「应用分流」标签复用。新增对话框的显隐由调用方
+ * 通过 showAddDialog / onAddDialogChange 控制，编辑/删除状态留在内部。
+ * PROXY_ONLY 模式下不显示新增入口，只显示不支持提示（与原页一致）。
+ */
+@Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppRoutingContent(
+    settingsViewModel: SettingsViewModel = viewModel(),
+    nodesViewModel: NodesViewModel = viewModel(),
+    profilesViewModel: ProfilesViewModel = viewModel(),
+    installedAppsViewModel: InstalledAppsViewModel = viewModel(),
+    showAddDialog: Boolean,
+    onAddDialogChange: (Boolean) -> Unit,
+    contentTopPadding: Dp,
+    modifier: Modifier = Modifier
+) {
+    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val appRoutingSupported = settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.PROXY_ONLY
     val context = LocalContext.current
     val requestLocalNetworkPermission = rememberLocalNetworkPermissionRequest()
 
-    var showAddGroupDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<AppGroup?>(null) }
     var showDeleteGroupConfirm by remember { mutableStateOf<AppGroup?>(null) }
 
@@ -130,7 +185,7 @@ fun AppRoutingScreen(
         }
     }
 
-    if (showAddGroupDialog) {
+    if (showAddDialog) {
         AppGroupEditorDialog(
             installedApps = selectableApps,
             nodes = allNodes,
@@ -138,11 +193,11 @@ fun AppRoutingScreen(
             profiles = profiles,
             loadIcon = loadAppIcon,
             loadIcons = loadAppIcons,
-            onDismiss = { showAddGroupDialog = false },
+            onDismiss = { onAddDialogChange(false) },
             onConfirm = { group ->
                 saveGroupWithPermissionCheck(group) {
                     settingsViewModel.addAppGroup(group)
-                    showAddGroupDialog = false
+                    onAddDialogChange(false)
                 }
             }
         )
@@ -202,70 +257,59 @@ fun AppRoutingScreen(
         )
     }
 
-    FloatingPageLayout(
-        title = stringResource(R.string.app_rules_title),
-        onBack = { navController.popBackStack() },
-        actions = {
-            if (appRoutingSupported) {
-                IconButton(onClick = { showAddGroupDialog = true }) {
-                    Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.onBackground)
-                }
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = contentTopPadding + 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        ),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        if (!appRoutingSupported) {
+            item {
+                EmptyState(
+                    Icons.Rounded.Info,
+                    stringResource(R.string.app_routing_proxy_only_unsupported),
+                    stringResource(R.string.app_routing_proxy_only_unsupported_hint)
+                )
             }
-        }
-    ) { contentTopPadding ->
-        Scaffold(
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            containerColor = liquidGlassTopAppBarContainerColor(MaterialTheme.colorScheme.background)
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    top = contentTopPadding + 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (!appRoutingSupported) {
-                    item {
-                        EmptyState(
-                            Icons.Rounded.Info,
-                            stringResource(R.string.app_routing_proxy_only_unsupported),
-                            stringResource(R.string.app_routing_proxy_only_unsupported_hint)
-                        )
+        } else if (settings.appGroups.isEmpty()) {
+            item {
+                EmptyState(
+                    Icons.Rounded.Folder,
+                    stringResource(R.string.app_rules_empty_groups),
+                    stringResource(R.string.app_rules_empty_groups_hint)
+                )
+            }
+        } else {
+            item {
+                Text(
+                    text = "经系统组件（WebView/下载器）发出的流量不受排除控制",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            items(settings.appGroups) { group ->
+                val effectiveGroup = group.copy(
+                    apps = if (inventoryAvailable) {
+                        group.apps.filter { it.packageName in capturedPackages }
+                    } else {
+                        emptyList()
                     }
-                } else if (settings.appGroups.isEmpty()) {
-                    item {
-                        EmptyState(
-                            Icons.Rounded.Folder,
-                            stringResource(R.string.app_rules_empty_groups),
-                            stringResource(R.string.app_rules_empty_groups_hint)
-                        )
-                    }
-                } else {
-                    items(settings.appGroups) { group ->
-                        val effectiveGroup = group.copy(
-                            apps = if (inventoryAvailable) {
-                                group.apps.filter { it.packageName in capturedPackages }
-                            } else {
-                                emptyList()
-                            }
-                        )
-                        val mode = group.outboundMode ?: RuleSetOutboundMode.PROXY
-                        val outboundText = resolveOutboundText(mode, group.outboundValue, allNodes, profiles)
-                        AppGroupCard(
-                            group = effectiveGroup,
-                            outboundText = "${stringResource(mode.displayNameRes)} -> $outboundText",
-                            icons = previewIcons,
-                            onClick = { editingGroup = group },
-                            onToggle = { toggleGroupWithPermissionCheck(group) },
-                            onDelete = { showDeleteGroupConfirm = group }
-                        )
-                    }
-                }
+                )
+                val mode = group.outboundMode ?: RuleSetOutboundMode.PROXY
+                val outboundText = resolveOutboundText(mode, group.outboundValue, allNodes, profiles)
+                AppGroupCard(
+                    group = effectiveGroup,
+                    outboundText = "${stringResource(mode.displayNameRes)} -> $outboundText",
+                    icons = previewIcons,
+                    onClick = { editingGroup = group },
+                    onToggle = { toggleGroupWithPermissionCheck(group) },
+                    onDelete = { showDeleteGroupConfirm = group }
+                )
             }
         }
     }
@@ -292,32 +336,5 @@ fun EmptyState(icon: ImageVector, title: String, subtitle: String) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
-    }
-}
-
-@Composable
-private fun resolveOutboundText(
-    mode: RuleSetOutboundMode,
-    value: String?,
-    nodes: List<NodeUi>,
-    profiles: List<ProfileUi>
-): String {
-    return when (mode) {
-        RuleSetOutboundMode.DIRECT -> stringResource(R.string.outbound_tag_direct)
-        RuleSetOutboundMode.BLOCK -> stringResource(R.string.outbound_tag_block)
-        RuleSetOutboundMode.PROXY -> stringResource(R.string.outbound_tag_proxy)
-        RuleSetOutboundMode.NODE -> {
-            val parts = value?.split("::", limit = 2)
-            val node = if (!value.isNullOrBlank() && parts != null && parts.size == 2) {
-                val profileId = parts[0]
-                val name = parts[1]
-                nodes.find { it.sourceProfileId == profileId && it.name == name }
-            } else {
-                nodes.find { it.id == value } ?: nodes.find { it.name == value }
-            }
-            val profileName = profiles.find { p -> p.id == node?.sourceProfileId }?.name
-            if (node != null && profileName != null) "${node.name} ($profileName)" else stringResource(R.string.app_rules_not_selected)
-        }
-        RuleSetOutboundMode.PROFILE -> profiles.find { it.id == value }?.name ?: stringResource(R.string.app_rules_unknown_profile)
     }
 }

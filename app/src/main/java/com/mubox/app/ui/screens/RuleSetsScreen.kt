@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,14 +28,20 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.model.RuleSet
+import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.ui.components.AppNotificationManager
 import com.mubox.app.ui.components.ConfirmDialog
 import com.mubox.app.ui.components.FloatingPageLayout
+import com.mubox.app.ui.components.InputDialog
+import com.mubox.app.ui.components.SettingItem
+import com.mubox.app.ui.components.SettingSwitchItem
 import com.mubox.app.ui.components.SingleSelectDialog
+import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.ui.components.rememberLocalNetworkPermissionRequest
 import com.mubox.app.ui.navigation.Screen
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,7 +49,7 @@ import com.mubox.app.viewmodel.NodesViewModel
 import com.mubox.app.viewmodel.ProfilesViewModel
 import com.mubox.app.viewmodel.SettingsViewModel
 import com.mubox.app.model.RuleSetOutboundMode
-import com.mubox.app.model.NodeUi
+import com.mubox.app.model.RuleSetType
 import com.mubox.app.ui.theme.LiquidGlassDialogEffect
 import com.mubox.app.ui.theme.isLiquidGlassTheme
 import com.mubox.app.ui.theme.liquidGlassCheckboxColors
@@ -57,6 +64,9 @@ import com.mubox.app.ui.theme.liquidGlassTextButtonPanel
 import kotlinx.coroutines.launch
 import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 internal val defaultRuleSetTags = setOf(
     "geosite-cn",
@@ -100,6 +110,7 @@ fun RuleSetsScreen(
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val downloadingRuleSets by settingsViewModel.downloadingRuleSets.collectAsStateWithLifecycle()
     val defaultRuleSetDownloadState by settingsViewModel.defaultRuleSetDownloadState.collectAsStateWithLifecycle()
+    val missingRuleSetTags by settingsViewModel.missingRuleSetTags.collectAsStateWithLifecycle()
     val allNodes by nodesViewModel.allNodes.collectAsStateWithLifecycle()
     val nodesForSelection by nodesViewModel.filteredAllNodes.collectAsStateWithLifecycle()
     val profiles by profilesViewModel.profiles.collectAsStateWithLifecycle()
@@ -138,20 +149,6 @@ fun RuleSetsScreen(
     val availableInbounds = listOf("tun", "mixed")
 
     val selectionNodes = nodesForSelection
-
-    // Helper functions for node resolution
-    fun resolveNodeByStoredValue(value: String?): NodeUi? {
-        if (value.isNullOrBlank()) return null
-        val parts = value.split("::", limit = 2)
-        if (parts.size == 2) {
-            val profileId = parts[0]
-            val name = parts[1]
-            return allNodes.find { it.sourceProfileId == profileId && it.name == name }
-        }
-        return allNodes.find { it.id == value } ?: allNodes.find { it.name == value }
-    }
-
-    fun toNodeRef(node: NodeUi): String = "${node.sourceProfileId}::${node.name}"
 
     // Reordering State
     val ruleSets = remember { mutableStateListOf<RuleSet>() }
@@ -323,7 +320,7 @@ fun RuleSetsScreen(
     if (showTargetSelectionDialog && outboundEditingRuleSet != null) {
         val currentRuleSet = checkNotNull(outboundEditingRuleSet)
         val currentValue = currentRuleSet.outboundValue
-        val currentRef = resolveNodeByStoredValue(currentValue)?.let { toNodeRef(it) } ?: currentValue
+        val currentRef = resolveNodeByStoredValue(currentValue, allNodes)?.let { toNodeRef(it) } ?: currentValue
         val selectedIndex = targetOptions.indexOfFirst { it.second == currentRef }
         SingleSelectDialog(
             title = targetSelectionTitle,
@@ -346,7 +343,7 @@ fun RuleSetsScreen(
     if (showNodeSelectionDialog && outboundEditingRuleSet != null) {
         val currentRuleSet = checkNotNull(outboundEditingRuleSet)
         val currentValue = currentRuleSet.outboundValue
-        val selectedNode = resolveNodeByStoredValue(currentValue)
+        val selectedNode = resolveNodeByStoredValue(currentValue, allNodes)
         NodePickerPage(
             title = stringResource(R.string.rulesets_select_node),
             profiles = profiles,
@@ -516,6 +513,10 @@ fun RuleSetsScreen(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // 规则集更新卡片（原抽屉工具组「更新规则集」+ 设置组「规则集定时更新/更新间隔」移入此处）
+                item(key = "rulesets_update_card") {
+                    RuleSetUpdateCard(settingsViewModel = settingsViewModel)
+                }
                 if (ruleSets.isEmpty() && !defaultRuleSetDownloadState.isActive) {
                     item {
                         Box(
@@ -710,41 +711,48 @@ fun RuleSetsScreen(
                                 )
                             }
                     ) {
-                        RuleSetItem(
-                            ruleSet = ruleSet,
-                            isSelectionMode = isSelectionMode,
-                            isSelected = selectedItems[ruleSet.id] ?: false,
-                            isDownloading = downloadingRuleSets.contains(ruleSet.tag),
-                            onClick = {
-                                if (isSelectionMode) {
-                                    toggleSelection(ruleSet.id)
-                                }
-                            },
-                            onToggle = { enabled ->
-                                if (enabled && ruleSet.outboundMode == RuleSetOutboundMode.DIRECT) {
-                                    requestLocalNetworkPermission {
-                                        settingsViewModel.updateRuleSet(ruleSet.copy(enabled = true))
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            RuleSetItem(
+                                ruleSet = ruleSet,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = selectedItems[ruleSet.id] ?: false,
+                                isDownloading = downloadingRuleSets.contains(ruleSet.tag),
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        toggleSelection(ruleSet.id)
                                     }
-                                } else {
-                                    settingsViewModel.updateRuleSet(ruleSet.copy(enabled = enabled))
+                                },
+                                onToggle = { enabled ->
+                                    if (enabled && ruleSet.outboundMode == RuleSetOutboundMode.DIRECT) {
+                                        requestLocalNetworkPermission {
+                                            settingsViewModel.updateRuleSet(ruleSet.copy(enabled = true))
+                                        }
+                                    } else {
+                                        settingsViewModel.updateRuleSet(ruleSet.copy(enabled = enabled))
+                                    }
+                                },
+                                onEditClick = { editingRuleSet = ruleSet },
+                                onDeleteClick = { settingsViewModel.deleteRuleSet(ruleSet.id) },
+                                outboundDisplayName = when (ruleSet.outboundMode) {
+                                    RuleSetOutboundMode.NODE -> resolveNodeByStoredValue(ruleSet.outboundValue, allNodes)?.name
+                                    RuleSetOutboundMode.PROFILE -> profiles.find { it.id == ruleSet.outboundValue }?.name
+                                    else -> null
+                                },
+                                onOutboundClick = {
+                                    outboundEditingRuleSet = ruleSet
+                                    showOutboundModeDialog = true
+                                },
+                                onInboundClick = {
+                                    outboundEditingRuleSet = ruleSet
+                                    showInboundDialog = true
                                 }
-                            },
-                            onEditClick = { editingRuleSet = ruleSet },
-                            onDeleteClick = { settingsViewModel.deleteRuleSet(ruleSet.id) },
-                            outboundDisplayName = when (ruleSet.outboundMode) {
-                                RuleSetOutboundMode.NODE -> resolveNodeByStoredValue(ruleSet.outboundValue)?.name
-                                RuleSetOutboundMode.PROFILE -> profiles.find { it.id == ruleSet.outboundValue }?.name
-                                else -> null
-                            },
-                            onOutboundClick = {
-                                outboundEditingRuleSet = ruleSet
-                                showOutboundModeDialog = true
-                            },
-                            onInboundClick = {
-                                outboundEditingRuleSet = ruleSet
-                                showInboundDialog = true
-                            }
-                        )
+                            )
+                            RuleSetFreshnessLine(
+                                ruleSet = ruleSet,
+                                settingsViewModel = settingsViewModel,
+                                missingRuleSetTags = missingRuleSetTags
+                            )
+                        }
                     }
                 }
             }
@@ -752,3 +760,169 @@ fun RuleSetsScreen(
     }
 }
 
+
+/**
+ * 规则集更新卡片（原抽屉「更新规则集」动作行 + 「规则集定时更新」开关 +
+ * 「更新间隔」条件行移入此处）。更新逻辑照抄抽屉 AppDrawer.kt L247-280。
+ */
+@Composable
+private fun RuleSetUpdateCard(
+    settingsViewModel: SettingsViewModel
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    var isUpdatingRuleSets by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf("") }
+    var showIntervalDialog by remember { mutableStateOf(false) }
+
+    val preparingUpdateMsg = stringResource(R.string.settings_preparing_update)
+    val updateSuccessMsg = stringResource(R.string.settings_update_success)
+    val updateFailedMsg = stringResource(R.string.settings_update_failed)
+    val rulesetUpdateSuccessMsg = stringResource(R.string.settings_ruleset_update_success)
+    val rulesetUpdateFailedMsg = stringResource(R.string.settings_ruleset_update_failed)
+    val intervalMinMsg = stringResource(R.string.settings_update_interval_min)
+
+    if (showIntervalDialog) {
+        InputDialog(
+            title = stringResource(R.string.settings_update_interval),
+            initialValue = settings.ruleSetAutoUpdateInterval.toString(),
+            onConfirm = { newValue ->
+                val interval = newValue.filter { it.isDigit() }.toIntOrNull()
+                if (interval != null && interval >= 15) {
+                    settingsViewModel.setRuleSetAutoUpdateInterval(interval)
+                } else {
+                    AppNotificationManager.showMessage(context, intervalMinMsg)
+                }
+                showIntervalDialog = false
+            },
+            onDismiss = { showIntervalDialog = false }
+        )
+    }
+
+    StandardCard {
+        Column {
+            SettingItem(
+                title = stringResource(R.string.settings_update_rulesets),
+                subtitle = if (isUpdatingRuleSets) updateMessage.takeIf { it.isNotEmpty() } else null,
+                trailing = {
+                    TextButton(
+                        modifier = Modifier.liquidGlassTextButtonPanel(),
+                        colors = liquidGlassTextButtonColors(
+                            contentColor = liquidGlassTextButtonContentColor(MaterialTheme.colorScheme.primary)
+                        ),
+                        enabled = !isUpdatingRuleSets,
+                        onClick = {
+                            if (!isUpdatingRuleSets) {
+                                isUpdatingRuleSets = true
+                                updateMessage = preparingUpdateMsg
+                                scope.launch {
+                                    try {
+                                        val success = RuleSetRepository.getInstance(context).ensureRuleSetsReady(
+                                            forceUpdate = true,
+                                            allowNetwork = true
+                                        ) {
+                                            updateMessage = it
+                                        }
+                                        updateMessage = if (success) updateSuccessMsg else updateFailedMsg
+                                        AppNotificationManager.showMessage(
+                                            context = context,
+                                            message = if (success) rulesetUpdateSuccessMsg else rulesetUpdateFailedMsg
+                                        )
+                                    } catch (e: Exception) {
+                                        updateMessage = "Error: ${e.message}"
+                                        AppNotificationManager.showMessage(
+                                            context = context,
+                                            message = "$rulesetUpdateFailedMsg: ${e.message}"
+                                        )
+                                    } finally {
+                                        kotlinx.coroutines.delay(1000)
+                                        settingsViewModel.refreshMissingRuleSetTags()
+                                        isUpdatingRuleSets = false
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.common_update))
+                    }
+                }
+            )
+            SettingSwitchItem(
+                title = stringResource(R.string.settings_ruleset_auto_update),
+                subtitle = if (settings.ruleSetAutoUpdateEnabled) {
+                    pluralStringResource(
+                        R.plurals.settings_ruleset_auto_update_enabled,
+                        settings.ruleSetAutoUpdateInterval,
+                        settings.ruleSetAutoUpdateInterval
+                    )
+                } else {
+                    stringResource(R.string.settings_ruleset_auto_update_disabled)
+                },
+                checked = settings.ruleSetAutoUpdateEnabled,
+                onCheckedChange = { settingsViewModel.setRuleSetAutoUpdateEnabled(it) }
+            )
+            if (settings.ruleSetAutoUpdateEnabled) {
+                SettingItem(
+                    title = stringResource(R.string.settings_update_interval),
+                    value = pluralStringResource(
+                        R.plurals.settings_update_interval_value,
+                        settings.ruleSetAutoUpdateInterval,
+                        settings.ruleSetAutoUpdateInterval
+                    ),
+                    onClick = { showIntervalDialog = true }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 每行规则集下面的小字：最后更新时间 + 过期标记（>24h 标“已过期”）；
+ * 文件缺失时显示“文件缺失，点我重新下载”，点后调 redownloadRuleSet。
+ * 数据来自 SettingsViewModel 的接口约定方法（另一位起草员实现）。
+ * 注意：缺失判断取 missingRuleSetTags 与 ruleSetLastUpdatedMs(tag) == null
+ * 的并集——任一口径说缺失就按缺失显示，避免静默漏报。
+ */
+@Composable
+private fun RuleSetFreshnessLine(
+    ruleSet: RuleSet,
+    settingsViewModel: SettingsViewModel,
+    missingRuleSetTags: Set<String>
+) {
+    val lastUpdatedMs = settingsViewModel.ruleSetLastUpdatedMs(ruleSet.tag)
+    val isMissing = ruleSet.tag in missingRuleSetTags || lastUpdatedMs == null
+    if (isMissing) {
+        // LOCAL 集没有远程可重下，只显示缺失、不给点击；REMOTE 才可点重下载。
+        val isRemote = ruleSet.type == RuleSetType.REMOTE
+        Text(
+            text = stringResource(
+                if (isRemote) R.string.rulesets_file_missing_redownload
+                else R.string.rulesets_file_missing_local
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isRemote) Modifier.clickable { settingsViewModel.redownloadRuleSet(ruleSet.tag) }
+                    else Modifier
+                )
+                .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+        )
+    } else {
+        val dateText = remember(lastUpdatedMs) {
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(lastUpdatedMs))
+        }
+        val expired = settingsViewModel.isRuleSetExpired(ruleSet.tag)
+        Text(
+            text = buildString {
+                append(stringResource(R.string.rulesets_last_updated, dateText))
+                if (expired) append(" · ${stringResource(R.string.rulesets_expired)}")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (expired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+        )
+    }
+}

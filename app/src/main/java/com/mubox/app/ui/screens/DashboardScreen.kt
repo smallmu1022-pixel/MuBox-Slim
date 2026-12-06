@@ -3,9 +3,7 @@ package com.mubox.app.ui.screens
 import android.text.format.Formatter
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -56,8 +51,6 @@ import com.mubox.app.model.PingDisplayText
 import com.mubox.app.model.RoutingMode
 import com.mubox.app.ui.navigation.Screen as AppScreen
 import com.mubox.app.viewmodel.DashboardViewModel
-import com.mubox.app.viewmodel.ExitIpState
-import com.mubox.app.viewmodel.formatConnectedDurationHms
 import com.mubox.app.viewmodel.SettingsViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mubox.app.ui.components.BigToggle
@@ -71,7 +64,6 @@ import com.mubox.app.ui.components.AppNotificationManager
 import com.mubox.app.ui.components.rememberLocalNetworkPermissionRequest
 import com.mubox.app.ui.theme.Neutral500
 import com.mubox.app.R
-import com.mubox.app.utils.ExitIpFetcher
 import com.mubox.app.utils.LocalNetworkPermission
 import com.mubox.app.viewmodel.NodesViewModel
 import android.app.Activity
@@ -406,17 +398,6 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 2.5 出口 IP / 已连接时长（方案 B：时间在左，IP 在右；
-                // 小尺寸：标签 10sp、数值 12sp、行高约 36dp，比流量卡矮一截，保持低调）
-                ExitIpRow(
-                    durationMs = stats.duration,
-                    exitIpState = exitIpState,
-                    ipHidden = settings.hideExitIp,
-                    onToggleIpVisibility = { settingsViewModel.setHideExitIp(!settings.hideExitIp) },
-                    onRefreshExitIp = { viewModel.refreshExitIpManually() }
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
                 // Always show InfoCard but with placeholder data when not connected
                 val isConnected = connectionState == ConnectionState.Connected
 
@@ -445,7 +426,13 @@ fun DashboardScreen(
                         { viewModel.retestCurrentNodePing() }
                     } else {
                         null
-                    }
+                    },
+                    // 出口 IP / 已连接时长并进流量卡底部一行
+                    durationMs = stats.duration,
+                    exitIpState = exitIpState,
+                    ipHidden = settings.hideExitIp,
+                    onToggleIpVisibility = { settingsViewModel.setHideExitIp(!settings.hideExitIp) },
+                    onRefreshExitIp = { viewModel.refreshExitIpManually() }
                 )
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -539,113 +526,5 @@ private fun TodayProxyTrafficCell(
             style = MaterialTheme.typography.labelSmall,
             color = liquidGlassStrongContentColor(MaterialTheme.colorScheme.onSurfaceVariant)
         )
-    }
-}
-
-/**
- * 主界面出口 IP / 已连接时长行（方案 B：时间在左，IP 在右）。
- * 定稿小尺寸：标签 10sp、数值 12sp、整行约 36dp，比流量卡矮一截，不撑满。
- * 未连接时时长 00:00:00、IP 显示“—”；获取失败显示“获取失败”。
- * 眼睛只在拿到 IP 后出现，点一下隐藏（遮后两段），状态存 Settings 持久化。
- * 点 IP（或“获取失败”）可手动重新拉取一次；未连接时点 IP 无效。
- */
-@Composable
-private fun ExitIpRow(
-    durationMs: Long,
-    exitIpState: ExitIpState,
-    ipHidden: Boolean,
-    onToggleIpVisibility: () -> Unit,
-    onRefreshExitIp: () -> Unit
-) {
-    StandardCard(modifier = Modifier.fillMaxWidth(), border = null) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 左：已连接时长（stats.duration 每秒走一格；未连接时为 0 -> 00:00:00）
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = stringResource(R.string.dashboard_connected_duration),
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = formatConnectedDurationHms(durationMs),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            // 中间分隔线
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(24.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-            // 右：出口 IP
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = stringResource(R.string.dashboard_exit_ip),
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = when (val state = exitIpState) {
-                            ExitIpState.Unavailable -> "—"
-                            ExitIpState.Failed -> stringResource(R.string.dashboard_exit_ip_failed)
-                            is ExitIpState.Available ->
-                                if (ipHidden) ExitIpFetcher.maskExitIp(state.ip) else state.ip
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        // 已拿到 IP 或获取失败时，点 IP 手动重新拉取一次；
-                        // 未连接（“—”）时不响应点击。
-                        modifier = if (exitIpState is ExitIpState.Available || exitIpState is ExitIpState.Failed) {
-                            Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = false, radius = 12.dp),
-                                onClick = onRefreshExitIp
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-                    if (exitIpState is ExitIpState.Available) {
-                        // 不用 IconButton：它强制 48dp 最小触摸区，会把行高撑大；
-                        // 这里用小面积 clickable，保持行高约 36dp。
-                        Row(
-                            modifier = Modifier
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = ripple(bounded = false, radius = 12.dp),
-                                    onClick = onToggleIpVisibility
-                                )
-                                .padding(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (ipHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = stringResource(
-                                    if (ipHidden) R.string.dashboard_exit_ip_show else R.string.dashboard_exit_ip_hide
-                                ),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

@@ -140,6 +140,8 @@
     <string name="settings_import_data_subtitle">从备份文件恢复配置和设置</string>
     <string name="settings_about_app">关于应用</string>
     <string name="settings_about_mubox">关于 MuBox</string>
+    <string name="settings_check_update">检查更新</string>
+    <string name="settings_auto_check_update">自动检查更新</string>
     <string name="settings_restart_needed">设置已修改，重启后生效</string>
 
     <!-- Connection Settings -->
@@ -191,7 +193,7 @@
     <string name="routing_settings_manage_rulesets">管理规则集</string>
 
     <!-- TUN Settings -->
-    <string name="tun_settings_title">流量接管设置</string>
+    <string name="tun_settings_title">分应用代理</string>
     <string name="tun_settings_capture_mode">流量接管模式</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>
     <string name="traffic_capture_mode_root">Root 透明代理</string>
@@ -455,6 +457,10 @@
     <!-- Rule Sets -->
     <string name="rulesets_title">规则集管理</string>
     <string name="rulesets_empty">暂无规则集</string>
+    <string name="rulesets_last_updated">最后更新：%1$s</string>
+    <string name="rulesets_expired">已过期</string>
+    <string name="rulesets_file_missing_redownload">文件缺失，点我重新下载</string>
+    <string name="rulesets_file_missing_local">文件缺失，请重新选择本地文件</string>
     <string name="rulesets_add">添加规则集</string>
     <string name="rulesets_edit">编辑规则集</string>
     <string name="rulesets_delete_title">删除规则集</string>

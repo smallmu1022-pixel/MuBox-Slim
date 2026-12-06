@@ -23,6 +23,7 @@ import androidx.navigation.NavController
 import com.mubox.app.model.CustomRule
 import com.mubox.app.model.OutboundTag
 import com.mubox.app.model.RuleType
+import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.ui.components.ClickableDropdownField
 import com.mubox.app.ui.components.ConfirmDialog
 import com.mubox.app.ui.components.FloatingPageLayout
@@ -38,6 +39,9 @@ import com.mubox.app.ui.theme.liquidGlassTextButtonContentColor
 import com.mubox.app.ui.theme.liquidGlassTextButtonColors
 import com.mubox.app.ui.theme.liquidGlassTextButtonPanel
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
+import com.mubox.app.viewmodel.InstalledAppsViewModel
+import com.mubox.app.viewmodel.NodesViewModel
+import com.mubox.app.viewmodel.ProfilesViewModel
 import com.mubox.app.viewmodel.SettingsViewModel
 import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,15 +53,39 @@ private fun Modifier.customRuleItemPressFeedback(onClick: () -> Unit): Modifier 
         onClick = onClick
     )
 
+/** 自定义规则页的三个标签；未知 tab 参数一律回落到 ALL，绝不丢内容。 */
+private enum class CustomRulesTab(val arg: String) {
+    ALL("all"),
+    DOMAIN("domain"),
+    APP("app");
+
+    companion object {
+        fun from(arg: String?): CustomRulesTab =
+            entries.find { it.arg == arg } ?: ALL
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomRulesScreen(
     navController: NavController,
-    settingsViewModel: SettingsViewModel = viewModel()
+    settingsViewModel: SettingsViewModel = viewModel(),
+    nodesViewModel: NodesViewModel = viewModel(),
+    profilesViewModel: ProfilesViewModel = viewModel(),
+    installedAppsViewModel: InstalledAppsViewModel = viewModel(),
+    initialTab: String = "all"
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    // 存 tab 的 arg 字符串（enum 本身不可 rememberSaveable）
+    var selectedTabArg by rememberSaveable { mutableStateOf(CustomRulesTab.from(initialTab).arg) }
+    val selectedTab = CustomRulesTab.from(selectedTabArg)
     var showAddDialog by remember { mutableStateOf(false) }
+    var showDomainAddDialog by remember { mutableStateOf(false) }
+    var showAppAddDialog by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
+
+    // 应用分流只在非 PROXY_ONLY 模式下可用（与 AppRoutingScreen 原逻辑一致）
+    val appRoutingSupported = settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.PROXY_ONLY
 
     if (showAddDialog) {
         CustomRuleEditorDialog(
@@ -89,12 +117,26 @@ fun CustomRulesScreen(
         title = stringResource(R.string.custom_rules_title),
         onBack = { navController.popBackStack() },
         actions = {
-            IconButton(onClick = { showAddDialog = true }) {
-                Icon(
-                    Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.common_add),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
+            // ＋ 跟着标签走；应用分流在 PROXY_ONLY 模式下不显示
+            val showAddButton = when (selectedTab) {
+                CustomRulesTab.ALL -> true
+                CustomRulesTab.DOMAIN -> true
+                CustomRulesTab.APP -> appRoutingSupported
+            }
+            if (showAddButton) {
+                IconButton(onClick = {
+                    when (selectedTab) {
+                        CustomRulesTab.ALL -> showAddDialog = true
+                        CustomRulesTab.DOMAIN -> showDomainAddDialog = true
+                        CustomRulesTab.APP -> showAppAddDialog = true
+                    }
+                }) {
+                    Icon(
+                        Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.common_add),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
             }
         }
     ) { contentTopPadding ->
@@ -102,39 +144,101 @@ fun CustomRulesScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = liquidGlassTopAppBarContainerColor(MaterialTheme.colorScheme.background)
         ) { padding ->
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    top = contentTopPadding + 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(padding)
             ) {
-                if (settings.customRules.isEmpty()) {
-                    item {
-                        Box(
+                TabRow(
+                    selectedTabIndex = selectedTab.ordinal,
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        top = contentTopPadding + 16.dp,
+                        end = 16.dp
+                    )
+                ) {
+                    Tab(
+                        selected = selectedTab == CustomRulesTab.ALL,
+                        onClick = { selectedTabArg = CustomRulesTab.ALL.arg },
+                        text = { Text(stringResource(R.string.common_all)) }
+                    )
+                    Tab(
+                        selected = selectedTab == CustomRulesTab.DOMAIN,
+                        onClick = { selectedTabArg = CustomRulesTab.DOMAIN.arg },
+                        text = { Text(stringResource(R.string.domain_rules_title)) }
+                    )
+                    Tab(
+                        selected = selectedTab == CustomRulesTab.APP,
+                        onClick = { selectedTabArg = CustomRulesTab.APP.arg },
+                        text = { Text(stringResource(R.string.app_rules_title)) }
+                    )
+                }
+
+                when (selectedTab) {
+                    CustomRulesTab.ALL -> {
+                        LazyColumn(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlassEmptyStatePanel()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                top = 16.dp,
+                                end = 16.dp,
+                                bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.custom_rules_empty),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
+                            if (settings.customRules.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .liquidGlassEmptyStatePanel()
+                                            .padding(32.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.custom_rules_empty),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(settings.customRules) { rule ->
+                                    CustomRuleItem(
+                                        rule = rule,
+                                        onClick = { editingRule = rule }
+                                    )
+                                }
+                            }
                         }
                     }
-                } else {
-                    items(settings.customRules) { rule ->
-                        CustomRuleItem(
-                            rule = rule,
-                            onClick = { editingRule = rule }
+                    CustomRulesTab.DOMAIN -> {
+                        DomainRulesContent(
+                            settingsViewModel = settingsViewModel,
+                            nodesViewModel = nodesViewModel,
+                            profilesViewModel = profilesViewModel,
+                            showAddDialog = showDomainAddDialog,
+                            onAddDialogChange = { showDomainAddDialog = it },
+                            contentTopPadding = 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+                    CustomRulesTab.APP -> {
+                        AppRoutingContent(
+                            settingsViewModel = settingsViewModel,
+                            nodesViewModel = nodesViewModel,
+                            profilesViewModel = profilesViewModel,
+                            installedAppsViewModel = installedAppsViewModel,
+                            showAddDialog = showAppAddDialog,
+                            onAddDialogChange = { showAppAddDialog = it },
+                            contentTopPadding = 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
                         )
                     }
                 }
