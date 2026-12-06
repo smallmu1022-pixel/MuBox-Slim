@@ -12,6 +12,9 @@ interface NodeLatencyDao {
     @Query("SELECT * FROM node_latencies")
     suspend fun getAll(): List<NodeLatencyEntity>
 
+    @Query("SELECT * FROM node_latencies WHERE nodeId = :nodeId LIMIT 1")
+    suspend fun getById(nodeId: String): NodeLatencyEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(latencies: List<NodeLatencyEntity>)
 

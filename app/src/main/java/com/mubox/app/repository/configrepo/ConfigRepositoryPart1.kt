@@ -726,6 +726,17 @@ internal suspend fun ConfigRepository.applyLatencyResults(results: Map<String, S
     }
 }
 
+/**
+ * 按名字解析节点 ID（profileId + tag → 指纹 ID）。计费保护守卫解析
+ * "profile::name" / 裸名引用时用；名字本身算不出指纹，必须查已加载的节点列表。
+ * 列表里没有时返回 null（调用方按“不是受保护节点”处理）。
+ */
+internal fun ConfigRepository.resolveNodeIdByName(profileId: String, tag: String): String? {
+    val nodes = profileNodes[profileId]
+    if (nodes != null) return nodes.firstOrNull { it.name == tag }?.id
+    return _allNodes.value.firstOrNull { it.sourceProfileId == profileId && it.name == tag }?.id
+}
+
 internal fun ConfigRepository.buildMeteredSafeLatencyOutbounds(
     profileId: String,
     config: SingBoxConfig,
@@ -744,7 +755,10 @@ internal fun ConfigRepository.buildMeteredSafeLatencyOutbounds(
                 sourceProfileId = referenceProfileId,
                 reference = reference,
                 protectedNodeIds = protectedNodeIds,
-                allowedProtectedNodeId = allowedProtectedNodeId
+                allowedProtectedNodeId = allowedProtectedNodeId,
+                resolveNodeId = { targetProfileId, targetTag ->
+                    resolveNodeIdByName(targetProfileId, targetTag)
+                }
             )
         }
     ) { detourProfileId ->
@@ -775,7 +789,10 @@ internal fun ConfigRepository.buildLatencyRuntimeContext(
             config = SingBoxConfig(dns = overrideConfig),
             sourceProfileId = profileId,
             protectedNodeIds = protectedNodeIds,
-            includeGroupReferences = false
+            includeGroupReferences = false,
+            resolveNodeId = { targetProfileId, targetTag ->
+                resolveNodeIdByName(targetProfileId, targetTag)
+            }
         )
     }.orEmpty()
     if (dnsProtectionViolations.isNotEmpty()) {

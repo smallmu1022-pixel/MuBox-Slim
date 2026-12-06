@@ -461,7 +461,10 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
             ?: loadConfig(profile.id)?.let { oldConfig ->
                 extractNodesFromConfigSync(oldConfig, profile.id)
             }.orEmpty()
-        val oldNodeNames = oldNodes.map { it.name }.toSet()
+        // 同步路径的迁移是 scope.launch 异步的：先显式 await 一次，确保旧列表
+        // 里已无 legacyId，否则被改名的旧节点会被误判为删除（延迟被删）。
+        migrateLegacyNodeIds(profile.id, oldNodes)
+        val oldNodeIds = oldNodes.map { it.id }.toSet()
         val profileUrl = profile.url
         if (profileUrl.isNullOrBlank()) {
             return@withContext SubscriptionUpdateResult.Failed(profile.name, "Subscription URL is empty")
@@ -479,11 +482,12 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
 
         val deduplicatedConfig = deduplicateTags(config)
         val newNodes = extractNodesFromConfig(deduplicatedConfig, profile.id)
-        val newNodeNames = newNodes.map { it.name }.toSet()
-        val addedNodes = newNodeNames - oldNodeNames
-        val removedNodes = oldNodeNames - newNodeNames
-        val removedNodeItems = oldNodes.filter { it.name in removedNodes }
-        val removedNodeIds = removedNodeItems.mapTo(mutableSetOf(), NodeUi::id)
+        // 按 ID 对比：纯改名不算增删（改名前后指纹相同），避免误删延迟/资格/保护。
+        val newNodeIds = newNodes.map { it.id }.toSet()
+        val addedNodes = newNodeIds - oldNodeIds
+        val removedNodeIds = oldNodeIds - newNodeIds
+        val removedNodeItems = oldNodes.filter { it.id in removedNodeIds }
+        val removedNodes = removedNodeIds
         val allNodesBeforeUpdate = _allNodes.value.takeIf { it.isNotEmpty() } ?: loadAllNodesSnapshot()
         val remainingNodes = allNodesBeforeUpdate.filter { it.sourceProfileId != profile.id } + newNodes
         val removedNodeReferences = removedNodeItems.flatMapTo(mutableSetOf()) { node ->
@@ -1007,7 +1011,7 @@ internal fun ConfigRepository.buildRuntimeNodeMappings(
         .filter { it.type.lowercase() in physicalTypes && it.tag in runtimePhysicalTags }
         .forEach { outbound ->
             if (result.containsKey(outbound.tag)) return@forEach
-            val nodeId = ConfigRepository.stableNodeId(activeProfileId, outbound.tag)
+            val nodeId = ConfigRepository.stableNodeId(activeProfileId, outbound)
             result[outbound.tag] = RuntimeNodeRef(
                 nodeId = nodeId,
                 nodeName = outbound.tag,
@@ -1019,7 +1023,7 @@ internal fun ConfigRepository.buildRuntimeNodeMappings(
         .filter { it.tag in runtimePhysicalTags }
         .forEach { endpoint ->
             if (result.containsKey(endpoint.tag)) return@forEach
-            val nodeId = ConfigRepository.stableNodeId(activeProfileId, endpoint.tag)
+            val nodeId = ConfigRepository.stableNodeId(activeProfileId, endpoint)
             result[endpoint.tag] = RuntimeNodeRef(
                 nodeId = nodeId,
                 nodeName = endpoint.tag,

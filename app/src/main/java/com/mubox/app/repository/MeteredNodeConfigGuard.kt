@@ -90,7 +90,8 @@ internal object MeteredNodeConfigGuard {
         protectedNodeIds: Set<String>,
         includeGroupReferences: Boolean,
         includeDeclaredNodes: Boolean = includeGroupReferences,
-        allowedProtectedNodeId: String? = null
+        allowedProtectedNodeId: String? = null,
+        resolveNodeId: ((profileId: String, tag: String) -> String?)? = null
     ): List<String> {
         if (protectedNodeIds.isEmpty()) return emptyList()
 
@@ -104,17 +105,24 @@ internal object MeteredNodeConfigGuard {
                     sourceProfileId = sourceProfileId,
                     reference = reference,
                     protectedNodeIds = protectedNodeIds,
-                    allowedProtectedNodeId = allowedProtectedNodeId
+                    allowedProtectedNodeId = allowedProtectedNodeId,
+                    resolveNodeId = resolveNodeId
                 )
             }
         }
     }
 
+    /**
+     * 判定引用是否指向受保护节点。引用有三种形态：原始 ID、profileId::name、裸名。
+     * 指纹 ID 下名字算不出 ID：生产调用方必须传 resolveNodeId（按节点列表查名字 → 指纹 ID）；
+     * 不传时退回 legacyNodeId，只兼容旧格式的受保护集合与单测，不得依赖它做生产判定。
+     */
     fun isProtectedNodeReference(
         sourceProfileId: String,
         reference: String?,
         protectedNodeIds: Set<String>,
-        allowedProtectedNodeId: String? = null
+        allowedProtectedNodeId: String? = null,
+        resolveNodeId: ((profileId: String, tag: String) -> String?)? = null
     ): Boolean {
         val normalized = reference?.trim().orEmpty()
         val targetNodeId = when {
@@ -124,8 +132,12 @@ internal object MeteredNodeConfigGuard {
                 val parts = normalized.split("::", limit = 2)
                 val targetProfileId = if (parts.size == 2) parts[0].trim() else sourceProfileId
                 val targetTag = if (parts.size == 2) parts[1].trim() else normalized
-                ConfigRepository.stableNodeId(targetProfileId, targetTag)
-                    .takeIf { targetProfileId.isNotBlank() && targetTag.isNotBlank() }
+                if (targetProfileId.isBlank() || targetTag.isBlank()) {
+                    null
+                } else {
+                    resolveNodeId?.invoke(targetProfileId, targetTag)
+                        ?: ConfigRepository.legacyNodeId(targetProfileId, targetTag)
+                }
             }
         }
         return targetNodeId != null &&

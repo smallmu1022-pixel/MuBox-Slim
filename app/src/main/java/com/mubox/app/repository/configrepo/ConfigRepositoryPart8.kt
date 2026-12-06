@@ -63,6 +63,11 @@ internal fun ConfigRepository.buildRunOutbounds(
         }
     }
 
+    // 指纹 ID 下名字算不出 ID：守卫解析 "profile::name" / 裸名引用时按节点列表查。
+    fun resolveGuardNodeId(refProfileId: String, nodeName: String): String? {
+        return allNodes.firstOrNull { it.sourceProfileId == refProfileId && it.name == nodeName }?.id
+    }
+
     fun resolveNodeRefToId(value: String?): String? {
         if (value.isNullOrBlank()) return null
         val parts = value.split("::", limit = 2)
@@ -131,7 +136,8 @@ internal fun ConfigRepository.buildRunOutbounds(
             config = baseConfig,
             sourceProfileId = activeProfileId,
             protectedNodeIds = protectedNodeIds,
-            includeGroupReferences = false
+            includeGroupReferences = false,
+            resolveNodeId = { refProfileId, nodeName -> resolveGuardNodeId(refProfileId, nodeName) }
         )
     )
     dnsOverrideConfig?.let { overrideConfig ->
@@ -140,7 +146,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 config = SingBoxConfig(dns = overrideConfig),
                 sourceProfileId = activeProfileId,
                 protectedNodeIds = protectedNodeIds,
-                includeGroupReferences = false
+                includeGroupReferences = false,
+                resolveNodeId = { refProfileId, nodeName -> resolveGuardNodeId(refProfileId, nodeName) }
             ).map { violation -> "DNS 覆盖：$violation" }
         )
     }
@@ -174,7 +181,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 protectedNodeIds = protectedNodeIds,
                 includeGroupReferences = true,
                 includeDeclaredNodes = false,
-                allowedProtectedNodeId = allowedProtectedNodeId
+                allowedProtectedNodeId = allowedProtectedNodeId,
+                resolveNodeId = { refProfileId, nodeName -> resolveGuardNodeId(refProfileId, nodeName) }
             )
         )
     }
@@ -339,7 +347,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 config = SingBoxConfig(outbounds = listOf(sourceOutbound)),
                 sourceProfileId = sourceProfileId,
                 protectedNodeIds = protectedNodeIds,
-                includeGroupReferences = false
+                includeGroupReferences = false,
+                resolveNodeId = { refProfileId, nodeName -> resolveGuardNodeId(refProfileId, nodeName) }
             ).map { violation -> "跨配置节点「${node.name}」：$violation" }
         )
         crossProfileRoots[nodeId] = sourceProfileId to sourceOutbound.tag
@@ -354,7 +363,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                     sourceProfileId = sourceProfileId,
                     reference = reference,
                     protectedNodeIds = protectedNodeIds,
-                    allowedProtectedNodeId = allowedProtectedNodeId
+                    allowedProtectedNodeId = allowedProtectedNodeId,
+                    resolveNodeId = { refProfileId, nodeName -> resolveGuardNodeId(refProfileId, nodeName) }
                 )
             }
         ) { sourceProfileId ->

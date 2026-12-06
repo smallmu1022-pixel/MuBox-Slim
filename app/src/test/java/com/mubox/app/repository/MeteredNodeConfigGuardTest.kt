@@ -15,6 +15,7 @@ import com.mubox.app.model.RuleSetConfig
 import com.mubox.app.model.RuleSetOutboundMode
 import com.mubox.app.model.SingBoxConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,7 +66,7 @@ class MeteredNodeConfigGuardTest {
 
     @Test
     fun sourceConfigGuardBlocksQualifiedProtectedDetour() {
-        val protectedNodeId = ConfigRepository.stableNodeId("profile-c", "New-HTTP")
+        val protectedNodeId = ConfigRepository.legacyNodeId("profile-c", "New-HTTP")
         val config = SingBoxConfig(
             outbounds = listOf(
                 Outbound(
@@ -93,7 +94,7 @@ class MeteredNodeConfigGuardTest {
 
     @Test
     fun sourceConfigGuardBlocksProtectedSelectorUnlessNodeWasManuallySelected() {
-        val protectedNodeId = ConfigRepository.stableNodeId("profile-c", "New-HTTP")
+        val protectedNodeId = ConfigRepository.legacyNodeId("profile-c", "New-HTTP")
         val config = SingBoxConfig(
             outbounds = listOf(
                 Outbound(
@@ -358,5 +359,75 @@ class MeteredNodeConfigGuardTest {
         )
 
         assertEquals(setOf("metered"), unauthorized.keys)
+    }
+
+    @Test
+    fun isProtectedNodeReference_resolvesNameViaResolverToFingerprintId() {
+        // 指纹 ID 下名字引用必须经解析器查节点列表；只按名字算 legacyId 会 miss。
+        val fingerprintId = ConfigRepository.stableNodeId(
+            "profile-c",
+            Outbound(type = "http", tag = "New-HTTP")
+        )
+        val resolver: (String, String) -> String? = { profileId, tag ->
+            if (profileId == "profile-c" && tag == "New-HTTP") fingerprintId else null
+        }
+
+        assertTrue(
+            MeteredNodeConfigGuard.isProtectedNodeReference(
+                sourceProfileId = "profile-a",
+                reference = "profile-c::New-HTTP",
+                protectedNodeIds = setOf(fingerprintId),
+                resolveNodeId = resolver
+            )
+        )
+        assertTrue(
+            MeteredNodeConfigGuard.isProtectedNodeReference(
+                sourceProfileId = "profile-c",
+                reference = "New-HTTP",
+                protectedNodeIds = setOf(fingerprintId),
+                resolveNodeId = resolver
+            )
+        )
+    }
+
+    @Test
+    fun isProtectedNodeReference_unresolvedNameIsNotProtected() {
+        val fingerprintId = ConfigRepository.stableNodeId(
+            "profile-c",
+            Outbound(type = "http", tag = "New-HTTP")
+        )
+        // 解析器查不到（节点已删）：名字引用不再命中，不会误拦。
+        assertFalse(
+            MeteredNodeConfigGuard.isProtectedNodeReference(
+                sourceProfileId = "profile-a",
+                reference = "profile-c::New-HTTP",
+                protectedNodeIds = setOf(fingerprintId),
+                resolveNodeId = { _, _ -> null }
+            )
+        )
+    }
+
+    @Test
+    fun findSourceConfigViolations_resolvesDetourViaResolver() {
+        val fingerprintId = ConfigRepository.stableNodeId(
+            "profile-c",
+            Outbound(type = "http", tag = "New-HTTP")
+        )
+        val config = SingBoxConfig(
+            outbounds = listOf(
+                Outbound(type = "vless", tag = "regular", detour = "profile-c::New-HTTP")
+            )
+        )
+        val violations = MeteredNodeConfigGuard.findSourceConfigViolations(
+            config = config,
+            sourceProfileId = "profile-a",
+            protectedNodeIds = setOf(fingerprintId),
+            includeGroupReferences = false,
+            resolveNodeId = { profileId, tag ->
+                if (profileId == "profile-c" && tag == "New-HTTP") fingerprintId else null
+            }
+        )
+        assertEquals(1, violations.size)
+        assertTrue(violations.single().contains("profile-c::New-HTTP"))
     }
 }

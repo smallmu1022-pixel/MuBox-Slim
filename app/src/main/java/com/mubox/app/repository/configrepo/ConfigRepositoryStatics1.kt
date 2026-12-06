@@ -497,14 +497,152 @@ internal fun ConfigRepository.Companion.resolveManualProfileTarget(
         ?: nodes.minByOrNull(NodeUi::id)
 }
 
-internal fun ConfigRepository.Companion.stableNodeId(profileId: String, outboundTag: String): String {
-    val key = "$profileId|$outboundTag"
+internal fun ConfigRepository.Companion.legacyNodeId(profileId: String, outboundTag: String): String {
+    return cachedNodeId("$profileId|$outboundTag")
+}
+
+private fun cachedNodeId(key: String): String {
     synchronized(nodeIdCache) {
         nodeIdCache[key]?.let { return it }
         val id = UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
         nodeIdCache[key] = id
         return id
     }
+}
+
+private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+/** 服务器规范化：IP 字面量原样，域名小写。 */
+internal fun ConfigRepository.Companion.normalizeFingerprintServer(server: String?): String {
+    val value = server?.trim().orEmpty()
+    if (value.isEmpty()) return ""
+    val isIpLiteral = IPV4_LITERAL_REGEX.matches(value) ||
+        (value.contains(':') && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' })
+    return if (isIpLiteral) value else value.lowercase()
+}
+
+private fun wireGuardPeerFingerprint(peer: WireGuardPeer): String {
+    return buildString {
+        append("peer.server=").append(ConfigRepository.normalizeFingerprintServer(peer.server)).append('\n')
+        append("peer.server_port=").append(peer.serverPort?.toString().orEmpty()).append('\n')
+        append("peer.public_key=").append(peer.publicKey?.trim().orEmpty()).append('\n')
+        append("peer.pre_shared_key=").append(peer.preSharedKey?.trim().orEmpty()).append('\n')
+        append("peer.allowed_ips=").append(
+            peer.allowedIps.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
+        )
+    }
+}
+
+/**
+ * 节点指纹：只含身份字段（协议/服务器/端口/凭据/SNI/flow/传输关键配置），
+ * 名称（tag）只用于展示，不参与身份。字段一律带标签拼成规范字符串；
+ * null 与空白统一按空处理；type 与域名小写；多值字段排序。
+ * 规范字符串含密码/UUID，只存在于内存，绝不落盘、不进日志。
+ * Outbound 上没有 `users` 字段（`users` 只在 Inbound 上），Hysteria2
+ * 的凭据取 password/auth/auth_str。
+ */
+internal fun ConfigRepository.Companion.nodeFingerprint(outbound: Outbound): String {
+    val lines = ArrayList<String>()
+    val type = outbound.type.trim().lowercase()
+    lines.add("type=$type")
+    lines.add("server=${normalizeFingerprintServer(outbound.server)}")
+    lines.add("server_port=${outbound.serverPort?.toString().orEmpty()}")
+    when (type) {
+        "vless" -> lines.add("uuid=${outbound.uuid?.trim().orEmpty()}")
+        "trojan" -> lines.add("password=${outbound.password?.trim().orEmpty()}")
+        "hysteria2" -> {
+            lines.add("password=${outbound.password?.trim().orEmpty()}")
+            lines.add("auth=${outbound.auth?.trim().orEmpty()}")
+            lines.add("auth_str=${outbound.authStr?.trim().orEmpty()}")
+            outbound.obfs?.let { obfs ->
+                lines.add("obfs.type=${obfs.type?.trim().orEmpty()}")
+                lines.add("obfs.password=${obfs.password?.trim().orEmpty()}")
+            }
+        }
+        "anytls" -> lines.add("password=${outbound.password?.trim().orEmpty()}")
+        "socks", "http" -> {
+            lines.add("username=${outbound.username?.trim().orEmpty()}")
+            lines.add("password=${outbound.password?.trim().orEmpty()}")
+        }
+        "wireguard" -> {
+            outbound.privateKey?.let { keys ->
+                lines.add(
+                    "private_key=" + keys.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
+                )
+            }
+            outbound.peers.orEmpty().map { peer -> wireGuardPeerFingerprint(peer) }.sorted().forEach { lines.add(it) }
+        }
+    }
+    lines.add("security=${outbound.security?.trim().orEmpty()}")
+    lines.add("flow=${outbound.flow?.trim().orEmpty()}")
+    lines.add("method=${outbound.method?.trim().orEmpty()}")
+    outbound.tls?.let { tls ->
+        lines.add("tls.server_name=${tls.serverName?.trim().orEmpty()}")
+        tls.reality?.let { reality ->
+            lines.add("tls.reality.public_key=${reality.publicKey?.trim().orEmpty()}")
+            lines.add("tls.reality.short_id=${reality.shortId?.trim().orEmpty()}")
+        }
+        tls.utls?.let { utls ->
+            lines.add("tls.utls.fingerprint=${utls.fingerprint?.trim().orEmpty()}")
+        }
+    }
+    outbound.transport?.let { transport ->
+        lines.add("transport.type=${transport.type?.trim().orEmpty()}")
+        lines.add("transport.path=${transport.path?.trim().orEmpty()}")
+        lines.add(
+            "transport.host=" + transport.host.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+                .joinToString(",")
+        )
+        transport.headers.orEmpty().entries
+            .sortedBy { (key, _) -> key.trim().lowercase() }
+            .forEach { (key, value) -> lines.add("transport.header.${key.trim().lowercase()}=${value.trim()}") }
+        lines.add("transport.method=${transport.method?.trim().orEmpty()}")
+        lines.add("transport.service_name=${transport.serviceName?.trim().orEmpty()}")
+    }
+    return lines.joinToString("\n")
+}
+
+/**
+ * Endpoint 指纹（WireGuard 等）：先按与列表同一条转换转成逻辑 outbound 再算指纹，
+ * 保证运行时映射里的 ID 与 createNodeUi 算出的一致；非 wireguard 的 endpoint
+ * 没有对应转换，按 type + private_key + peers 直接拼（列表里没有这类节点，
+ * 只需确定性）。
+ */
+internal fun ConfigRepository.Companion.endpointFingerprint(endpoint: Endpoint): String {
+    val converted = convertWireGuardEndpointToOutbound(endpoint)
+    if (converted != null) return nodeFingerprint(converted)
+    val lines = ArrayList<String>()
+    lines.add("type=${endpoint.type.trim().lowercase()}")
+    endpoint.privateKey?.let { lines.add("private_key=${it.trim()}") }
+    endpoint.peers.orEmpty().map { peer -> wireGuardPeerFingerprint(peer) }.sorted().forEach { lines.add(it) }
+    return lines.joinToString("\n")
+}
+
+/** 指纹 ID：ID 格式仍是 UUID 字符串，与旧 ID 一致。 */
+internal fun ConfigRepository.Companion.stableNodeId(profileId: String, outbound: Outbound): String {
+    return cachedNodeId("$profileId|${nodeFingerprint(outbound)}")
+}
+
+internal fun ConfigRepository.Companion.stableNodeId(profileId: String, endpoint: Endpoint): String {
+    return cachedNodeId("$profileId|${endpointFingerprint(endpoint)}")
+}
+
+/**
+ * 按 ID 去重（保留第一个，丢掉后面的并记日志）。同一配置里指纹完全相同的
+ * 两个 outbound 是同一个节点（只换了名字），留一个不丢功能。
+ */
+internal fun ConfigRepository.Companion.deduplicateNodeIds(profileId: String, nodes: List<NodeUi>): List<NodeUi> {
+    if (nodes.size < 2) return nodes
+    val seen = HashSet<String>(nodes.size)
+    val result = ArrayList<NodeUi>(nodes.size)
+    for (node in nodes) {
+        if (seen.add(node.id)) {
+            result.add(node)
+        } else {
+            Log.w(TAG, "Dropped duplicate node ${node.name} (id=${node.id}) in profile $profileId")
+        }
+    }
+    return result
 }
 
 internal fun ConfigRepository.Companion.buildRouteGroupAutoTag(groupTag: String): String {

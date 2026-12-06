@@ -79,13 +79,15 @@ internal fun migrateNodeRoutingReferences(
     val newQualified = newQualifiedReference.trim()
     val oldBare = oldBareReference.trim()
     val newBare = newBareReference.trim()
-    if (oldId.isEmpty() || newId.isEmpty() || oldId == newId) {
+    if (oldId.isEmpty() || newId.isEmpty()) {
         return settings.copy(
             customNodeOrder = settings.customNodeOrder.map { value ->
                 if (value.trim() == oldId && oldId.isNotEmpty()) newId else value
             }.distinct()
         )
     }
+    // 注意：oldId == newId 时不能提前返回。指纹 ID 下纯改名不换 ID，但名字引用
+    //（profileId::name、裸名）仍要跟着改名走；此时 ID 映射是恒等映射。
 
     val bareReplacement = when {
         oldBare.isEmpty() -> null

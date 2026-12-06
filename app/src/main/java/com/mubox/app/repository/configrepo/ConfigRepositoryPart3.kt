@@ -305,7 +305,10 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
             }
         }
 
-        deferredNodes.awaitAll().filterNotNull()
+        val nodes = deferredNodes.awaitAll().filterNotNull()
+        val dedupedNodes = ConfigRepository.deduplicateNodeIds(profileId, nodes)
+        migrateLegacyNodeIds(profileId, dedupedNodes)
+        dedupedNodes
     }
 }
 
@@ -336,9 +339,14 @@ internal fun ConfigRepository.extractNodesFromConfigSync(
     }
     if (validOutbounds.isEmpty()) return emptyList()
 
-    return validOutbounds.mapNotNull { outbound ->
+    val nodes = validOutbounds.mapNotNull { outbound ->
         createNodeUi(outbound, profileId, nodeToGroup, trafficRepo)
     }
+    val dedupedNodes = ConfigRepository.deduplicateNodeIds(profileId, nodes)
+    // 迁移是尽力而为、幂等：不在同步路径上阻塞调用方；订阅刷新等需要
+    // 确定顺序的路径由调用方显式 await migrateLegacyNodeIds。
+    scope.launch { migrateLegacyNodeIds(profileId, dedupedNodes) }
+    return dedupedNodes
 }
 
 /** 订阅信息位 / 占位地址，不当作可测节点。 */
@@ -369,7 +377,7 @@ internal fun ConfigRepository.createNodeUi(
         group = "Default"
     }
 
-    val id = ConfigRepository.stableNodeId(profileId, outbound.tag)
+    val id = ConfigRepository.stableNodeId(profileId, outbound)
     val meteredProtected = isNodeMeteredProtected(id)
 
     return NodeUi(

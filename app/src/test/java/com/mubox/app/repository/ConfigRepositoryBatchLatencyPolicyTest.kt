@@ -223,7 +223,7 @@ class ConfigRepositoryBatchLatencyPolicyTest {
         val source = listOf(
             Outbound(type = "vless", tag = "tested", detour = "profile-b::front")
         )
-        val protectedNodeIds = setOf(ConfigRepository.stableNodeId("profile-b", "New-HTTP"))
+        val protectedNodeIds = setOf(ConfigRepository.legacyNodeId("profile-b", "New-HTTP"))
 
         val resolved = ConfigRepository.resolveLatencyRuntimeDetours(
             sourceProfileId = "profile-a",
@@ -260,7 +260,7 @@ class ConfigRepositoryBatchLatencyPolicyTest {
             Outbound(type = "socks", tag = "safe"),
             Outbound(type = "http", tag = "New-HTTP")
         )
-        val protectedNodeIds = setOf(ConfigRepository.stableNodeId("profile-a", "New-HTTP"))
+        val protectedNodeIds = setOf(ConfigRepository.legacyNodeId("profile-a", "New-HTTP"))
 
         val resolved = ConfigRepository.resolveLatencyRuntimeDetours(
             sourceProfileId = "profile-a",

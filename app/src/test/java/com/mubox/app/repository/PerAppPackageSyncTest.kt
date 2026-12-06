@@ -438,6 +438,55 @@ class PerAppPackageSyncTest {
     }
 
     @Test
+    fun migrateNodeRoutingReferences_pureRenameKeepsIdButUpdatesNameReferences() {
+        // 指纹 ID 下纯改名不换 ID，但名字引用（profileId::name、裸名）仍要跟着改名走。
+        val settings = AppSettings(
+            customNodeOrder = listOf("same-id", "keep-id"),
+            appRules = listOf(
+                AppRule(
+                    packageName = "com.id",
+                    appName = "ID",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "same-id"
+                )
+            ),
+            appGroups = listOf(
+                AppGroup(
+                    name = "Qualified",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "profile-a::Old"
+                )
+            ),
+            customRules = listOf(
+                CustomRule(
+                    name = "Bare",
+                    type = RuleType.DOMAIN,
+                    value = "example.com",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "Old"
+                )
+            )
+        )
+
+        val result = migrateNodeRoutingReferences(
+            settings = settings,
+            oldNodeId = "same-id",
+            newNodeId = "same-id",
+            oldQualifiedReference = "profile-a::Old",
+            newQualifiedReference = "profile-a::New",
+            oldBareReference = "Old",
+            newBareReference = "New",
+            oldBareNameIsUnique = true,
+            newBareNameIsUnique = true
+        )
+
+        assertEquals(listOf("same-id", "keep-id"), result.customNodeOrder)
+        assertEquals("same-id", result.appRules.single().outboundValue)
+        assertEquals("profile-a::New", result.appGroups.single().outboundValue)
+        assertEquals("New", result.customRules.single().outboundValue)
+    }
+
+    @Test
     fun removeDeletedRoutingReferences_keepsSameNameNodeFromAnotherProfile() {
         val settings = AppSettings(
             appRules = listOf(

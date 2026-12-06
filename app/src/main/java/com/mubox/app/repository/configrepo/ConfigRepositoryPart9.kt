@@ -315,13 +315,75 @@ internal fun ConfigRepository.migrateNodeSelectionState(
 
 internal suspend fun ConfigRepository.migrateNodeLatency(oldNodeId: String, newNodeId: String) {
     if (oldNodeId == newNodeId) return
-    val latency = savedNodeLatencies.remove(oldNodeId) ?: return
-    savedNodeLatencies[newNodeId] = latency
+    val latency = savedNodeLatencies.remove(oldNodeId)
+    if (latency != null) {
+        savedNodeLatencies[newNodeId] = latency
+        runCatching {
+            nodeLatencyDao.upsert(newNodeId, latency.latencyMs, latency.testedAt, latency.testMethod?.name)
+            nodeLatencyDao.deleteByNodeIds(listOf(oldNodeId))
+        }.onFailure { error ->
+            Log.w(ConfigRepository.TAG, "Failed to migrate persisted node latency", error)
+        }
+        return
+    }
+    // 内存表里没有：查 DAO 回补（旧版本只写盘、启动时尚未加载到内存的场景）。
+    // 不回补的话 DAO 里的行永远搬不过去。
     runCatching {
-        nodeLatencyDao.upsert(newNodeId, latency.latencyMs, latency.testedAt, latency.testMethod?.name)
+        val persisted = nodeLatencyDao.getById(oldNodeId) ?: return@runCatching
+        savedNodeLatencies[newNodeId] = SavedNodeLatency(
+            latencyMs = persisted.latencyMs,
+            testedAt = persisted.testedAt,
+            testMethod = persisted.testMethod?.let { methodName ->
+                runCatching { LatencyTestMethod.valueOf(methodName) }.getOrNull()
+            }
+        )
+        nodeLatencyDao.upsert(newNodeId, persisted.latencyMs, persisted.testedAt, persisted.testMethod)
         nodeLatencyDao.deleteByNodeIds(listOf(oldNodeId))
     }.onFailure { error ->
-        Log.w(ConfigRepository.TAG, "Failed to migrate persisted node latency", error)
+        Log.w(ConfigRepository.TAG, "Failed to migrate persisted node latency from database", error)
+    }
+}
+
+/**
+ * 一次性迁移：旧名字 ID（legacyNodeId）→ 新指纹 ID。
+ * 只搬有状态的节点（延迟/选择态/保护/自动选择资格任一命中 legacyId）；
+ * 无状态时直接跳过，升级后第二次起全部跳过，接近零成本。幂等，可反复调用。
+ * 注意：自动选择资格只搬显式 false（默认就是 true，与缺失等价，无需搬）。
+ */
+internal suspend fun ConfigRepository.migrateLegacyNodeIds(profileId: String, nodes: List<NodeUi>) {
+    if (nodes.isEmpty()) return
+    val uniqueNameCount = nodes.groupingBy { it.name }.eachCount()
+    for (node in nodes) {
+        val legacyId = ConfigRepository.legacyNodeId(profileId, node.name)
+        if (legacyId == node.id) continue
+        val hasLatency = savedNodeLatencies.containsKey(legacyId)
+        val isSelected = getProfileLastSelectedNode(profileId) == legacyId ||
+            _activeNodeId.value == legacyId ||
+            VpnStateStore.getSelectedNodeId() == legacyId
+        val isProtected = NodeProtectionStore.isProtected(legacyId)
+        val hasEligibilityOptOut = !nodeAutoSelectionMmkv.decodeBool(legacyId, true)
+        if (!hasLatency && !isSelected && !isProtected && !hasEligibilityOptOut) continue
+        migrateNodeSelectionState(profileId, legacyId, node.id, node.name)
+        migrateNodeLatency(legacyId, node.id)
+        NodeProtectionStore.migrateNode(legacyId, node.id, node.name)
+        if (hasEligibilityOptOut) {
+            saveNodeAutoSelectionEligibility(node.id, false)
+            nodeAutoSelectionMmkv.removeValueForKey(legacyId)
+        }
+        // 名称没变，新旧引用相同，只搬 ID 键的引用。
+        val qualifiedReference = "$profileId::${node.name}"
+        val bareNameIsUnique = uniqueNameCount[node.name] == 1
+        settingsRepository.migrateNodeRoutingReferences(
+            oldNodeId = legacyId,
+            newNodeId = node.id,
+            oldQualifiedReference = qualifiedReference,
+            newQualifiedReference = qualifiedReference,
+            oldBareReference = node.name,
+            newBareReference = node.name,
+            oldBareNameIsUnique = bareNameIsUnique,
+            newBareNameIsUnique = bareNameIsUnique,
+            notify = false
+        )
     }
 }
 
@@ -517,7 +579,10 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
             config.proxies.orEmpty().any { it.tag == node.name }
     ) { "Outbound not found: ${node.name}" }
     val (newConfig, finalTag) = replaceOutboundInConfig(config, node.name, newOutbound)
-    val updatedNodeId = ConfigRepository.stableNodeId(profileId, finalTag)
+    // 指纹按入库后的 outbound 算：finalTag 可能经去重加了后缀，与 newOutbound.tag 不同。
+    val updatedNodeId = ConfigRepository.stableNodeId(profileId, newOutbound.copy(tag = finalTag))
+    val idChanged = updatedNodeId != node.id
+    val nameChanged = finalTag != node.name
     val oldQualifiedReference = "$profileId::${node.name}"
     val newQualifiedReference = "$profileId::$finalTag"
     val oldBareNameIsUnique = allNodesSnapshot.count { it.name == node.name } == 1
@@ -530,7 +595,8 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
     try {
         writeConfigFileOrThrow(profileId, newConfig)
         cacheConfig(profileId, newConfig)
-        if (updatedNodeId != node.id) {
+        // 指纹 ID 下纯改名不换 ID，但名字引用仍要跟着改名走；ID 变化时三路引用都要搬。
+        if (idChanged || nameChanged) {
             check(
                 settingsRepository.migrateNodeRoutingReferences(
                     oldNodeId = node.id,
@@ -549,7 +615,7 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
         check(saveNodeAutoSelectionEligibility(updatedNodeId, autoSelectionEligible)) {
             "Failed to persist automatic selection eligibility for ${node.name}"
         }
-        if (updatedNodeId != node.id) {
+        if (idChanged) {
             protectionMigrated = true
             NodeProtectionStore.migrateNode(node.id, updatedNodeId, finalTag)
         }
@@ -598,7 +664,7 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
         NodeProtectionStore.authorizeManualNode(previousAuthorization)
         throw e
     }
-    if (updatedNodeId != node.id) {
+    if (idChanged) {
         nodeAutoSelectionMmkv.removeValueForKey(node.id)
         migrateNodeSelectionState(profileId, node.id, updatedNodeId, finalTag)
         migrateNodeLatency(node.id, updatedNodeId)
@@ -607,6 +673,9 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
                 if (runtimeTag in oldRuntimeTags) finalTag else nodeName
             }
         }
+    } else if (nameChanged) {
+        // 指纹未变（纯改名）：延迟与选择态无需搬移，但刷新选中节点的显示名称。
+        migrateNodeSelectionState(profileId, node.id, node.id, finalTag)
     }
     return PersistedNodeMutation(newConfig, finalTag, previousEligibility, previousProtection)
 }
@@ -791,9 +860,15 @@ internal suspend fun ConfigRepository.refreshNodesAfterNodeMutation(
 ): List<NodeUi> {
     val oldNodes = profileNodes[profileId] ?: _nodes.value
     val latencyById = oldNodes.associate { it.id to it.latencyMs }
-    val updatedNodeId = ConfigRepository.stableNodeId(profileId, newTag)
     val originalLatency = oldNodes.find { it.id == oldNodeId }?.latencyMs
     val newNodes = extractNodesFromConfig(newConfig, profileId)
+    // 指纹 ID：优先取新列表里同名节点的 ID（与 createNodeUi 算出的一致）；
+    // 列表里找不到时再按入库 outbound 算；都找不到则沿用旧 ID。
+    val updatedNodeId = newNodes.find { it.name == newTag }?.id
+        ?: ConfigRepository.normalizeWireGuardEndpointsForInternalUse(newConfig).outbounds
+            ?.firstOrNull { it.tag == newTag }
+            ?.let { ConfigRepository.stableNodeId(profileId, it) }
+        ?: oldNodeId
     val mergedNodes = mergeMutatedNodeLatencies(
         newNodes = newNodes,
         latencyById = latencyById,

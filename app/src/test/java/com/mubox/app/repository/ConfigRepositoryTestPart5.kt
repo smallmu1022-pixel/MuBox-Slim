@@ -122,8 +122,8 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         val profileId = "profile-123"
         val outboundTag = "node-abc"
 
-        val id1 = ConfigRepository.stableNodeId(profileId, outboundTag)
-        val id2 = ConfigRepository.stableNodeId(profileId, outboundTag)
+        val id1 = ConfigRepository.legacyNodeId(profileId, outboundTag)
+        val id2 = ConfigRepository.legacyNodeId(profileId, outboundTag)
 
         assertEquals(id1, id2)
         assertTrue(id1.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
@@ -131,9 +131,9 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdDifferentInputs() {
-        val id1 = ConfigRepository.stableNodeId("profile-1", "node-a")
-        val id2 = ConfigRepository.stableNodeId("profile-1", "node-b")
-        val id3 = ConfigRepository.stableNodeId("profile-2", "node-a")
+        val id1 = ConfigRepository.legacyNodeId("profile-1", "node-a")
+        val id2 = ConfigRepository.legacyNodeId("profile-1", "node-b")
+        val id3 = ConfigRepository.legacyNodeId("profile-2", "node-a")
 
         assertNotEquals(id1, id2)
         assertNotEquals(id1, id3)
@@ -142,7 +142,7 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdSpecialCharacters() {
-        val id = ConfigRepository.stableNodeId("profile/with/slashes", "node#with#hash")
+        val id = ConfigRepository.legacyNodeId("profile/with/slashes", "node#with#hash")
 
         assertNotNull(id)
         assertTrue(id.isNotBlank())
@@ -183,9 +183,9 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdEmptyInputs() {
-        val id1 = ConfigRepository.stableNodeId("", "node")
-        val id2 = ConfigRepository.stableNodeId("profile", "")
-        val id3 = ConfigRepository.stableNodeId("", "")
+        val id1 = ConfigRepository.legacyNodeId("", "node")
+        val id2 = ConfigRepository.legacyNodeId("profile", "")
+        val id3 = ConfigRepository.legacyNodeId("", "")
 
         assertNotNull(id1)
         assertNotNull(id2)
@@ -195,12 +195,12 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdUnicodeCharacters() {
-        val id = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val id = ConfigRepository.legacyNodeId("日本配置", "香港节点-01")
 
         assertNotNull(id)
         assertTrue(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
 
-        val id2 = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val id2 = ConfigRepository.legacyNodeId("日本配置", "香港节点-01")
         assertEquals(id, id2)
     }
 
@@ -211,7 +211,7 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
         val startTime = System.nanoTime()
         repeat(10000) {
-            ConfigRepository.stableNodeId(profileId, outboundTag)
+            ConfigRepository.legacyNodeId(profileId, outboundTag)
         }
         val duration = System.nanoTime() - startTime
 
