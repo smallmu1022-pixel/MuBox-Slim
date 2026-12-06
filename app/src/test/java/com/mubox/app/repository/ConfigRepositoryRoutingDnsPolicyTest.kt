@@ -306,6 +306,29 @@ class ConfigRepositoryRoutingDnsPolicyTest {
     }
 
     @Test
+    fun fakeIpDefaultExclusionsCoverPlayCdnHosts() {
+        // 热修 v1.1.8：Play CDN 域名排除出 FakeIP。日志证据（2026-12-06 Fake DNS ON）：
+        // rr4---sn-oj5hn5-59.googlevideo.com、i.ytimg.com、
+        // prod-lt-playstoregatewayadapter-pa.googleapis.com 都拿到了 198.18.0.x 假 IP。
+        val values = AppSettings.DEFAULT_FAKE_DNS_EXCLUDED_DOMAINS
+            .split("\n", "\r").map { it.trim() }.filter { it.isNotEmpty() }
+        val rules = ConfigRepository.buildFakeIpExcludeDnsRules(values = values, serverTag = "remote")
+
+        // "*.googlevideo.com" / "*.ytimg.com" 必须是后缀规则，才能盖住 rr*---sn-* 主机和
+        // i.ytimg.com；prod-lt-… 是精确规则——它以 "prod-lt-" 开头、没有点号边界，
+        // 27 项 Play 保护后缀命中不了它，只能精确排除。
+        val suffixes = rules.flatMap { it.domainSuffix.orEmpty() }
+        val exacts = rules.flatMap { it.domain.orEmpty() }
+        assertTrue(suffixes.contains("googlevideo.com"))
+        assertTrue(suffixes.contains("ytimg.com"))
+        assertTrue(exacts.contains("prod-lt-playstoregatewayadapter-pa.googleapis.com"))
+        assertTrue(rules.all { it.server == "remote" && it.action == "route" })
+        // 原有 11 项登录/本地域名排除不受影响。
+        assertTrue(exacts.contains("accounts.google.com"))
+        assertTrue(suffixes.contains("arpa"))
+    }
+
+    @Test
     fun defaultBlockAddsCatchAllDnsResponseBeforeFallbackRules() {
         val rules = ConfigRepository.buildDefaultDnsBlockRules(RoutingMode.RULE, DefaultRule.BLOCK)
 
