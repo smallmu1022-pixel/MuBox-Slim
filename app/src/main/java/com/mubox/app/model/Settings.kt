@@ -117,9 +117,17 @@ data class AppSettings(
         const val DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15,fc00::/18"
         const val LEGACY_LOCAL_DNS = "local"
         const val LEGACY_DOMAIN_LOCAL_DNS = "https://dns.alidns.com/dns-query"
+        // 热修 v1.1.8：Play CDN 域名排除出 FakeIP。日志证据（2026-12-06 Fake DNS ON）：
+        // rr4---sn-oj5hn5-59.googlevideo.com、i.ytimg.com、prod-lt-playstoregatewayadapter-pa.googleapis.com
+        // 都拿到了 198.18.0.x 假 IP，各自分到不同假 IP、打断 HTTP/2 连接复用，每个新主机名
+        // 都要付一次拨号时远程 DNS 解析（1 秒多），Play 下载因此变慢。排除后它们走 remote
+        // 真实 DNS，与 Fake DNS 关闭时一致。"*." 前缀是后缀匹配（buildFakeIpExcludeDnsRules
+        // 只把 "*." / "." 开头的当后缀，裸域名是精确匹配，盖不住 rr* 子域名）；prod-lt-…
+        // 是精确域名——它以 "prod-lt-" 开头、没有点号边界，27 项 Play 保护后缀命中不了它。
         const val DEFAULT_FAKE_DNS_EXCLUDED_DOMAINS = "accounts.google.com\noauth.googleusercontent.com\n" +
             "appleid.apple.com\nidmsa.apple.com\nlogin.microsoftonline.com\nlogin.live.com\n" +
-            "lan\nlocal\nlocalhost\nlocaldomain\narpa"
+            "lan\nlocal\nlocalhost\nlocaldomain\narpa\n" +
+            "*.googlevideo.com\n*.ytimg.com\nprod-lt-playstoregatewayadapter-pa.googleapis.com"
 
         fun validateLatencyTestUrl(value: String?): String? {
             val candidate = value?.trim().orEmpty()
