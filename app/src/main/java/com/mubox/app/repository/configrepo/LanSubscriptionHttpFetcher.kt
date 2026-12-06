@@ -63,7 +63,8 @@ internal object LanSubscriptionHttpFetcher {
     fun fetch(
         url: String,
         userAgent: String,
-        timeoutBudget: SubscriptionAttemptTimeoutBudget
+        timeoutBudget: SubscriptionAttemptTimeoutBudget,
+        conditionalHeaders: Map<String, String> = emptyMap()
     ): FetchOutcome {
         val deadlineMs = System.currentTimeMillis() + timeoutBudget.callTimeoutSeconds * 1000L
         var currentUrl = url
@@ -71,7 +72,7 @@ internal object LanSubscriptionHttpFetcher {
         while (true) {
             val target = resolveTarget(currentUrl)
                 ?: return FetchOutcome.HandBackToOkHttp(currentUrl)
-            val response = executeOnce(target, userAgent, timeoutBudget, deadlineMs)
+            val response = executeOnce(target, userAgent, timeoutBudget, deadlineMs, conditionalHeaders)
             val location = response.header("Location")
             if (response.code !in REDIRECT_STATUS_CODES || location.isNullOrBlank()) {
                 return FetchOutcome.Completed(response)
@@ -173,7 +174,8 @@ internal object LanSubscriptionHttpFetcher {
         target: LanTarget,
         userAgent: String,
         timeoutBudget: SubscriptionAttemptTimeoutBudget,
-        deadlineMs: Long
+        deadlineMs: Long,
+        conditionalHeaders: Map<String, String> = emptyMap()
     ): Response {
         val socket = Socket()
         try {
@@ -183,7 +185,7 @@ internal object LanSubscriptionHttpFetcher {
             )
             socket.soTimeout = timeoutMs(deadlineMs, timeoutBudget.readTimeoutSeconds)
             socket.getOutputStream().apply {
-                write(buildRequest(target, userAgent).toByteArray(Charsets.US_ASCII))
+                write(buildRequest(target, userAgent, conditionalHeaders).toByteArray(Charsets.US_ASCII))
                 flush()
             }
             val input = BufferedInputStream(socket.getInputStream())
@@ -210,7 +212,11 @@ internal object LanSubscriptionHttpFetcher {
         }
     }
 
-    private fun buildRequest(target: LanTarget, userAgent: String): String {
+    private fun buildRequest(
+        target: LanTarget,
+        userAgent: String,
+        conditionalHeaders: Map<String, String> = emptyMap()
+    ): String {
         val uri = target.uri
         val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         val requestTarget = if (uri.rawQuery != null) "$path?${uri.rawQuery}" else path
@@ -228,6 +234,19 @@ internal object LanSubscriptionHttpFetcher {
             append("Host: ").append(hostHeader).append("\r\n")
             append("User-Agent: ").append(userAgent).append("\r\n")
             append("Accept: ").append(SUBSCRIPTION_ACCEPT_HEADER).append("\r\n")
+            // 条件请求头（ETag / Last-Modified）：只发纯 ASCII 的名与值，
+            // 请求体是 US_ASCII 编码，非 ASCII 字符会被编码器替换，索性不发；
+            // 值里含 CR/LF 会污染请求行（头注入），直接丢弃。
+            conditionalHeaders.forEach { (name, value) ->
+                val cleanName = name.trim()
+                val cleanValue = value.trim()
+                if (cleanName.isNotEmpty() && cleanValue.isNotEmpty() &&
+                    cleanName.all { it.isLetterOrDigit() || it == '-' } &&
+                    cleanValue.all { it.code in 32..126 }
+                ) {
+                    append(cleanName).append(": ").append(cleanValue).append("\r\n")
+                }
+            }
             append("Accept-Encoding: gzip\r\n")
             append("Connection: close\r\n")
             uri.userInfo?.let { userInfo ->

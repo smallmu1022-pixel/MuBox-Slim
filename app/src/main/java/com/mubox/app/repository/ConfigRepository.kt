@@ -273,6 +273,12 @@ class ConfigRepository(context: Context) {
         MMKV.mmkvWithID("subscription_ua_memory", MMKV.SINGLE_PROCESS_MODE)
     }
 
+    // 订阅条件请求记忆：ETag / Last-Modified / 内容哈希（纯 HTTP 传输态，不进 Room）。
+    // 与记住 UA 的 store 同模式：只在主进程跑订阅更新，SINGLE_PROCESS_MODE。
+    internal val subscriptionConditionalMmkv: MMKV by lazy {
+        MMKV.mmkvWithID("subscription_conditional", MMKV.SINGLE_PROCESS_MODE)
+    }
+
     internal val subscriptionUaFailureCountMemory = ConcurrentHashMap<String, Int>()
 
     internal val subscriptionUaBlockedUntilMemory = ConcurrentHashMap<String, Long>()

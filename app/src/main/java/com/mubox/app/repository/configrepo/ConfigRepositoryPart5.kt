@@ -456,6 +456,9 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
     updateRunId: Long
 ): SubscriptionUpdateResult = withContext(Dispatchers.IO) {
     var previousConfigText: String? = null
+    var removedLatencySnapshot: List<Pair<String, SavedNodeLatency>> = emptyList()
+    var removedEligibilitySnapshot: Map<String, Boolean> = emptyMap()
+    var removedProtectionSnapshot: Map<String, Boolean> = emptyMap()
     try {
         val oldNodes = profileNodes[profile.id]
             ?: loadConfig(profile.id)?.let { oldConfig ->
@@ -470,12 +473,23 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
             return@withContext SubscriptionUpdateResult.Failed(profile.name, "Subscription URL is empty")
         }
 
-        val fetchResult = fetchAndParseSubscription(
+        val outcome = fetchAndParseSubscription(
             url = profileUrl,
             onProgress = {},
             onStageChanged = { stage -> setProfileUpdateStage(profile.id, updateRunId, stage) }
         )
-            ?: return@withContext SubscriptionUpdateResult.Failed(profile.name, "Failed to fetch subscription")
+        if (ConfigRepository.shouldSkipSubscriptionRebuild(outcome)) {
+            // 服务器说没变：跳过解析、diff、写盘、删延迟、reload 全套；
+            // 只记这次检查跑过，不碰配置文件、节点、延迟、运行时。
+            _profiles.update { list ->
+                list.map {
+                    if (it.id == profile.id) it.copy(lastUpdated = System.currentTimeMillis()) else it
+                }
+            }
+            saveProfiles()
+            return@withContext SubscriptionUpdateResult.SuccessNoChanges(profile.name, totalCount = oldNodes.size)
+        }
+        val fetchResult = (outcome as SubscriptionFetchOutcome.Fetched).result
 
         val config = fetchResult.config
         val userInfo = fetchResult.userInfo
@@ -506,6 +520,16 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
         writeConfigFileOrThrow(profile.id, deduplicatedConfig)
 
         cacheConfig(profile.id, deduplicatedConfig)
+        // 删除前先快照：之后若失败（如 reload 抛错），catch 里按快照恢复三项。
+        removedLatencySnapshot = removedNodeIds.mapNotNull { nodeId ->
+            savedNodeLatencies[nodeId]?.let { nodeId to it }
+        }
+        removedEligibilitySnapshot = removedNodeIds.associateWith { nodeId ->
+            nodeAutoSelectionMmkv.decodeBool(nodeId, true)
+        }
+        removedProtectionSnapshot = removedNodeIds.associateWith { nodeId ->
+            NodeProtectionStore.isProtected(nodeId)
+        }
         if (removedNodeIds.isNotEmpty()) {
             check(
                 settingsRepository.removeDeletedRoutingReferences(
@@ -584,6 +608,35 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
                 updateAllNodesAndGroups()
             }.onFailure { restoreError ->
                 Log.e(ConfigRepository.TAG, "Failed to restore previous config after subscription update failure", restoreError)
+            }
+        }
+        // 恢复删除前快照的延迟 / 资格 / 保护。
+        // 已知局限：设置里的路由引用删除不在回滚范围（节点回来了，自定义规则里
+        // 被删掉的引用不会自动回来），见 PR 描述。
+        if (removedLatencySnapshot.isNotEmpty()) {
+            runCatching {
+                removedLatencySnapshot.forEach { (nodeId, latency) ->
+                    savedNodeLatencies[nodeId] = latency
+                    nodeLatencyDao.upsert(nodeId, latency.latencyMs, latency.testedAt, latency.testMethod?.name)
+                }
+            }.onFailure { restoreError ->
+                Log.e(ConfigRepository.TAG, "Failed to restore node latencies after subscription update failure", restoreError)
+            }
+        }
+        if (removedEligibilitySnapshot.isNotEmpty()) {
+            runCatching {
+                removedEligibilitySnapshot.forEach { (nodeId, eligible) ->
+                    saveNodeAutoSelectionEligibility(nodeId, eligible)
+                }
+            }.onFailure { restoreError ->
+                Log.e(ConfigRepository.TAG, "Failed to restore node auto-selection eligibility after subscription update failure", restoreError)
+            }
+        }
+        removedProtectionSnapshot.filterValues { it }.keys.forEach { nodeId ->
+            runCatching {
+                NodeProtectionStore.setProtected(nodeId, true)
+            }.onFailure { restoreError ->
+                Log.e(ConfigRepository.TAG, "Failed to restore metered protection after subscription update failure", restoreError)
             }
         }
         SubscriptionUpdateResult.Failed(profile.name, e.message ?: "Subscription update failed")

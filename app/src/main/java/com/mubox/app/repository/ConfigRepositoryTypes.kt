@@ -45,8 +45,27 @@ data class ConfigRepositorySubscriptionAttemptResult(
     val shouldStopFallback: Boolean = false,
     val terminalError: Exception? = null,
     // 本次已解析出配置，但其中没有瘦身版可用的节点（只剩分组选择器等）。
-    val parsedButNoValidNodes: Boolean = false
+    val parsedButNoValidNodes: Boolean = false,
+    // 服务器明确说内容未变（304）或内容哈希与已存一致：调用方应跳过解析/重建全套。
+    val notModified: Boolean = false,
+    // 本次成功响应带回的条件值（供调用方持久化；304 / 哈希命中时为空）。
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val contentHash: String? = null
 )
+
+/** 订阅条件请求记忆（ETag / Last-Modified / 内容哈希），只以拆散的字符串进 MMKV。 */
+internal data class SubscriptionConditional(
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val contentHash: String? = null
+)
+
+/** fetchAndParseSubscription 的显式返回：拉到内容，或明确未变化（不用 null 冒充）。 */
+internal sealed interface SubscriptionFetchOutcome {
+    data class Fetched(val result: ConfigRepositoryFetchResult) : SubscriptionFetchOutcome
+    object NotModified : SubscriptionFetchOutcome
+}
 
 data class ConfigRepositoryRunOutboundsContext(
     val outbounds: List<Outbound>,
