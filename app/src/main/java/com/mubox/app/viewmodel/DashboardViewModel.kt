@@ -138,7 +138,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _exitIpState = MutableStateFlow<ExitIpState>(ExitIpState.Unavailable)
     val exitIpState: StateFlow<ExitIpState> = _exitIpState.asStateFlow()
     private var exitIpFetchJob: Job? = null
-    private var lastExitIpFetchKey: Triple<Long, String?, RoutingMode>? = null
+    private var lastExitIpFetchKey: Triple<Long?, String?, RoutingMode>? = null
     @Volatile internal var statsUiActive = false
     internal val trafficMonitor = DashboardTrafficMonitor(viewModelScope) { snapshot ->
         _statsBase.update { current ->
