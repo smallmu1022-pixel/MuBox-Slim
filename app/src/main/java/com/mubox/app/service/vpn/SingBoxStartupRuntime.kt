@@ -437,6 +437,7 @@ internal fun SingBoxService.handleResourceExhaustionSignal(reason: String) {
     autoFailoverJob?.cancel()
     autoFailoverJob = null
     autoFailoverCandidateCache.clear()
+    nodeFailureScorer.clear()
     val registration = resourceGuardRegistration ?: run {
         startResourceGuard()
         resourceGuardRegistration

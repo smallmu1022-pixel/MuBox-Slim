@@ -598,6 +598,7 @@ internal fun SingBoxService.stopVpn(
     if (!startCleanup) return
 
     autoFailoverCandidateCache.clear()
+    nodeFailureScorer.clear()
     autoFailoverOverrideActive = false
     activeAutoGroupTag = null
     autoGroupRestoreInFlight.set(false)

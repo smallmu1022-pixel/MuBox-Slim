@@ -375,6 +375,7 @@ class SingBoxService : VpnService() {
     internal val layeredNetworkHealthSampler = LayeredNetworkHealthSampler()
     internal val sameNodeRecoveryInFlight = AtomicBoolean(false)
     internal val autoFailoverCandidateCache = AutoFailoverCandidateCache()
+    internal val nodeFailureScorer = NodeFailureScorer()
     internal val autoGroupRestoreInFlight = AtomicBoolean(false)
     @Volatile internal var autoFailoverOverrideActive = false
     @Volatile internal var activeAutoGroupTag: String? = null

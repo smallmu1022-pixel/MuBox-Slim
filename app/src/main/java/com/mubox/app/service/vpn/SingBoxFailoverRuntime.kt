@@ -80,6 +80,13 @@ internal suspend fun SingBoxService.runAutoFailoverProbeSequenceBody(trigger: St
             )
         }
 
+        // 瞬时抖动：当前节点尚未连续失败 N 次，或备用只快一点点——
+        // 不切换，关闭当前连接让其在本节点上重拨（同节点恢复的第一步），
+        // 下次触发时计分会继续累计，满 N 次再切。
+        firstEvaluation.outcome == NodeAutoFailoverPolicy.ProbeOutcome.PREFER_RECONNECT_CURRENT -> {
+            reconnectCurrentNodeForTransientFailure(currentTag, firstEvaluation, trigger)
+        }
+
         firstEvaluation.outcome !=
             NodeAutoFailoverPolicy.ProbeOutcome.CURRENT_FAILED_WITH_ALTERNATIVE -> {
             LogRepository.getInstance().addLog(
@@ -124,6 +131,10 @@ internal suspend fun SingBoxService.handleSecondAutoFailoverProbe(
     delay(SingBoxService.resolveAutoFailoverRetryDelayMs(trigger))
     val secondEvaluation = runAutoFailoverProbeRound(currentTag, trigger)
     when {
+        secondEvaluation.outcome == NodeAutoFailoverPolicy.ProbeOutcome.PREFER_RECONNECT_CURRENT -> {
+            reconnectCurrentNodeForTransientFailure(currentTag, secondEvaluation, trigger)
+        }
+
         secondEvaluation.outcome !=
             NodeAutoFailoverPolicy.ProbeOutcome.CURRENT_FAILED_WITH_ALTERNATIVE -> {
             LogRepository.getInstance().addLog(
@@ -162,12 +173,16 @@ internal suspend fun SingBoxService.runAutoFailoverProbeRound(
     }
 
     // dns/active 失败已证明运行态挂了，离线测速不得把当前节点判回健康
+    // 本轮先用此前累计的计分判，再把本轮结果记入计分（失败 +1、成功清零）。
+    val scoreBeforeRound = nodeFailureScorer.scoreFor(currentTag)
     val evaluation = NodeAutoFailoverPolicy.evaluateProbe(
         currentTag = currentTag,
         urlTestResults = results,
         quarantinedTags = quarantinedTags,
-        treatCurrentAsFailed = SingBoxService.isHealthFastPathTrigger(trigger)
+        treatCurrentAsFailed = SingBoxService.isHealthFastPathTrigger(trigger),
+        currentScore = scoreBeforeRound
     )
+    recordAutoFailoverProbeRoundScore(currentTag, evaluation)
     LogRepository.getInstance().addLog(
         "INFO: Health failover probe result current=$currentTag outcome=${evaluation.outcome} " +
             "currentDelay=${evaluation.currentDelayMs ?: -1} " +
@@ -176,6 +191,50 @@ internal suspend fun SingBoxService.runAutoFailoverProbeRound(
             "samples=${results.size} source=$sampleSource trigger=$trigger"
     )
     return evaluation
+}
+
+/**
+ * 把本轮探测结果记入节点失败计分：只有“当前节点失败、且有健康备用”
+ * 才能归因到当前节点；全网失败（NETWORK_FAILURE/NO_RESULTS）不记，
+ * 避免断网期间把健康节点误判为不可用。
+ * 健康（CURRENT_HEALTHY）记成功：连续失败清零，并更新延迟/抖动基线。
+ * 快路径下即使本轮有延迟也记失败——在线信号已证明真实流量挂了，
+ * 那个延迟是假活，不能当作健康基线。
+ */
+internal fun SingBoxService.recordAutoFailoverProbeRoundScore(
+    currentTag: String,
+    evaluation: NodeAutoFailoverPolicy.ProbeEvaluation
+) {
+    val now = System.currentTimeMillis()
+    when (evaluation.outcome) {
+        NodeAutoFailoverPolicy.ProbeOutcome.CURRENT_HEALTHY -> {
+            nodeFailureScorer.recordSuccess(currentTag, now, evaluation.currentDelayMs)
+        }
+        NodeAutoFailoverPolicy.ProbeOutcome.CURRENT_FAILED_WITH_ALTERNATIVE,
+        NodeAutoFailoverPolicy.ProbeOutcome.PREFER_RECONNECT_CURRENT -> {
+            nodeFailureScorer.recordFailure(currentTag, now)
+        }
+        else -> Unit
+    }
+}
+
+/**
+ * 瞬时抖动时留在当前节点：关闭当前连接、让其在本节点上重拨，
+ * 而不是切到备用节点。切换本身（握手、排空、隔离）成本更高，
+ * 且抖动节点往往重拨一次就恢复。
+ */
+internal suspend fun SingBoxService.reconnectCurrentNodeForTransientFailure(
+    currentTag: String,
+    evaluation: NodeAutoFailoverPolicy.ProbeEvaluation,
+    trigger: String
+) {
+    val closed = commandManager.closeConnections()
+    LogRepository.getInstance().addLog(
+        "INFO: Health failover probe stay current=$currentTag reason=transient_jitter " +
+            "currentDelay=${evaluation.currentDelayMs ?: -1} " +
+            "alt=${evaluation.alternativeTag ?: "(none)"} " +
+            "altDelay=${evaluation.alternativeDelayMs ?: -1} closed=$closed trigger=$trigger"
+    )
 }
 
 internal fun SingBoxService.resolveAutoFailoverFallbackDelays(
