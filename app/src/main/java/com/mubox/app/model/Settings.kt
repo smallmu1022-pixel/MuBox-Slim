@@ -91,6 +91,13 @@ data class AppSettings(
 
     @SerializedName("customRules") val customRules: List<CustomRule> = emptyList(),
     @SerializedName("ruleSets") val ruleSets: List<RuleSet> = emptyList(),
+    // First-install bootstrap marker (v16): tags of the five default rule
+    // sets that the startup bootstrap has already processed. A per-tag set,
+    // not a single boolean, so a partially successful first run retries only
+    // the missing tags next startup, and a tag the user manually disabled
+    // after it was enabled is never re-processed. Missing in old records:
+    // Gson reads it as null, normalized to emptySet() by the v16 migration.
+    @SerializedName("defaultRuleSetsBootstrappedTags") val defaultRuleSetsBootstrappedTags: Set<String> = emptySet(),
     @SerializedName("appRules") val appRules: List<AppRule> = emptyList(),
     @SerializedName("appGroups") val appGroups: List<AppGroup> = emptyList(),
 

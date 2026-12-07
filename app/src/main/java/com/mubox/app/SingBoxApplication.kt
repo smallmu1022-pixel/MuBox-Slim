@@ -96,6 +96,17 @@ class SingBoxApplication : Application(), Configuration.Provider {
                 // 首次重算会取消旧版遗留的两个独立周期任务。
                 BackgroundUpdateWorker.rescheduleAll(this@SingBoxApplication)
 
+                // 新装首次启动：下载五条默认规则集并逐条启用（bootstrap）。
+                // 只在主进程跑（:bg 进程不碰设置）；非阻塞，失败只记日志，
+                // 离线时本次保持禁用，下次启动重试。
+                applicationScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        SettingsRepository.getInstance(this@SingBoxApplication).bootstrapDefaultRuleSets()
+                    }.onFailure {
+                        android.util.Log.w("SingBoxApp", "Default rule set bootstrap failed", it)
+                    }
+                }
+
                 // 历史版本可能已注册周期恢复任务；升级后必须主动取消，禁止进入 App 后自动点火。
                 VpnKeepaliveWorker.cancel(this@SingBoxApplication)
             }

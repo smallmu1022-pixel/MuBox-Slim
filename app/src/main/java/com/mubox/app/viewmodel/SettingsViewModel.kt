@@ -193,11 +193,43 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
                     defaultRuleSetDownloadTags.add(ruleSet.tag)
                     markRuleSetDownloading(ruleSet.tag)
-                    try {
+                    val ready = try {
                         ruleSetRepository.prefetchRuleSet(ruleSet, forceUpdate = false, allowNetwork = true)
                     } finally {
                         markRuleSetDownloadFinished(ruleSet.tag)
                         defaultRuleSetDownloadTags.remove(ruleSet.tag)
+                    }
+
+                    if (ready) {
+                        // Enable the freshly downloaded set. Re-read the list:
+                        // the download takes time and the stored list may have
+                        // changed meanwhile (same pattern as updateRuleSet).
+                        // The entry is unchanged when its source matches the
+                        // seeded default — a whole-object comparison would
+                        // always fail here because the seeded entry was stored
+                        // with enabled=false while the default says true.
+                        // No toast on failure: this is background bootstrap,
+                        // not a manual user action (unlike updateRuleSet).
+                        val latestSets = repository.getRuleSets().toMutableList()
+                        val latestIndex = latestSets.indexOfFirst { it.id == ruleSet.id }
+                        if (latestIndex != -1 &&
+                            SettingsRepository.isSameRuleSetSource(latestSets[latestIndex], ruleSet)
+                        ) {
+                            if (!latestSets[latestIndex].enabled) {
+                                latestSets[latestIndex] = latestSets[latestIndex].copy(enabled = true)
+                                repository.setRuleSets(latestSets)
+                            }
+                            // Only mark when the entry is actually enabled
+                            // afterwards: setRuleSets re-validates and may force
+                            // it back to disabled (e.g. legacy cache without a
+                            // .source record), in which case the next startup
+                            // must retry it.
+                            if (repository.getRuleSets().firstOrNull { it.id == ruleSet.id }?.enabled == true) {
+                                repository.markDefaultRuleSetBootstrapped(ruleSet.tag)
+                            }
+                        }
+                    } else {
+                        Log.w("SettingsViewModel", "Default rule set ${ruleSet.tag} was not enabled: file not ready")
                     }
 
                     completedCount += 1
