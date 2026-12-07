@@ -87,7 +87,7 @@ data class AppSettings(
 
     @SerializedName("latencyTestMethod") val latencyTestMethod: LatencyTestMethod = LatencyTestMethod.AUTO,
     @SerializedName("latencyTestUrl") val latencyTestUrl: String = DEFAULT_LATENCY_TEST_URL,
-    @SerializedName("latencyTestTimeout") val latencyTestTimeout: Int = 5000,
+    @SerializedName("latencyTestTimeout") val latencyTestTimeout: Int = 10000,
     @SerializedName("latencyTestConcurrency") val latencyTestConcurrency: Int = 5,
 
     @SerializedName("ghProxyMirror") val ghProxyMirror: GhProxyMirror = GhProxyMirror.JSDELIVR_CDN,
@@ -133,7 +133,7 @@ data class AppSettings(
         // L2 fallback upstream: also reached via the proxy detour, never direct
         // local DNS (which would risk pollution).
         const val DEFAULT_REMOTE_DNS_FALLBACK = "https://8.8.8.8/dns-query"
-        const val DEFAULT_LATENCY_TEST_URL = "https://www.gstatic.com/generate_204"
+        const val DEFAULT_LATENCY_TEST_URL = "https://cp.cloudflare.com/generate_204"
         const val DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15,fc00::/18"
         const val LEGACY_LOCAL_DNS = "local"
         const val LEGACY_DOMAIN_LOCAL_DNS = "https://dns.alidns.com/dns-query"
@@ -213,8 +213,8 @@ enum class LatencyTestMethod(@StringRes val displayNameRes: Int) {
     @SerializedName("TCP_PING") TCP_PING(R.string.latency_method_tcp_ping),
 
     // Legacy values from before v1.0.1. Kept only so existing settings still
-    // deserialize; they are normalized to a selectable method on load and are
-    // never offered in the UI.
+    // deserialize; they are normalized to AUTO on load (the method picker
+    // was removed) and are never offered in the UI.
     @SerializedName("TCP") TCP(R.string.latency_test_tcp),
     @SerializedName("REAL_RTT") REAL_RTT(R.string.latency_test_rtt),
     @SerializedName("HANDSHAKE") HANDSHAKE(R.string.latency_test_handshake);
@@ -226,8 +226,6 @@ enum class LatencyTestMethod(@StringRes val displayNameRes: Int) {
     }
 
     companion object {
-        val selectable: List<LatencyTestMethod> = listOf(AUTO, URL_TEST, TCP_PING)
-
     }
 }
 

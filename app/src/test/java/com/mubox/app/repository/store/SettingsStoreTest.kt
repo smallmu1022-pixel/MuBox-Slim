@@ -442,30 +442,36 @@ class SettingsStoreTest {
 
         assertEquals(LatencyTestMethod.AUTO, AppSettings().latencyTestMethod)
         assertEquals(
-            listOf(LatencyTestMethod.AUTO, LatencyTestMethod.URL_TEST, LatencyTestMethod.TCP_PING),
-            LatencyTestMethod.selectable
-        )
-        assertEquals(
             LatencyTestMethod.AUTO,
             SettingsStore.migrateSettings(SettingsEntity.CURRENT_VERSION, missing).latencyTestMethod
         )
     }
 
     @Test
-    fun autoAndManualLatencyMethodsRoundTripAndExplicitManualChoicesArePreserved() {
+    fun latencyTestDefaultsUseTenSecondTimeoutAndCloudflareUrl() {
+        assertEquals(10_000, AppSettings().latencyTestTimeout)
+        assertEquals("https://cp.cloudflare.com/generate_204", AppSettings.DEFAULT_LATENCY_TEST_URL)
+        assertEquals("https://cp.cloudflare.com/generate_204", AppSettings().latencyTestUrl)
+    }
+
+    @Test
+    fun storedManualLatencyMethodsNormalizeToAutoOnMigration() {
         val gson = Gson()
-        listOf(
-            LatencyTestMethod.AUTO,
-            LatencyTestMethod.URL_TEST,
-            LatencyTestMethod.TCP_PING
-        ).forEach { method ->
+        // 序列化仍保留原始值（备份/恢复口径不变），加载迁移时一律归一为 AUTO。
+        listOf(LatencyTestMethod.URL_TEST, LatencyTestMethod.TCP_PING).forEach { method ->
             val json = gson.toJson(AppSettings(latencyTestMethod = method))
             val restored = gson.fromJson(json, AppSettings::class.java)
             val migrated = SettingsStore.migrateSettings(SettingsEntity.CURRENT_VERSION, restored)
 
             assertTrue(json.contains("\"latencyTestMethod\":\"${method.name}\""))
-            assertEquals("$method should survive stored JSON", method, migrated.latencyTestMethod)
+            assertEquals("$method should normalize to AUTO on load", LatencyTestMethod.AUTO, migrated.latencyTestMethod)
         }
+        // AUTO 本身不受影响。
+        val autoMigrated = SettingsStore.migrateSettings(
+            SettingsEntity.CURRENT_VERSION,
+            AppSettings(latencyTestMethod = LatencyTestMethod.AUTO)
+        )
+        assertEquals(LatencyTestMethod.AUTO, autoMigrated.latencyTestMethod)
     }
 
     @Test

@@ -265,10 +265,11 @@ class SettingsStore private constructor(context: Context) {
                 Log.w(TAG, "Recovering missing latency test method to AUTO")
                 return settings.copy(latencyTestMethod = LatencyTestMethod.AUTO)
             }
-            val normalized = current.normalized()
-            if (normalized == current) return settings
-            Log.i(TAG, "Normalized legacy latency test method $current -> $normalized")
-            return settings.copy(latencyTestMethod = normalized)
+            // 测速方式已收敛为自动：历史手动值（URL_TEST / TCP_PING）及旧枚举
+            // 一律归一为 AUTO；枚举值本身保留，仅作每节点实测方法的存储值。
+            if (current.normalized() == LatencyTestMethod.AUTO) return settings
+            Log.i(TAG, "Normalized latency test method $current -> AUTO")
+            return settings.copy(latencyTestMethod = LatencyTestMethod.AUTO)
         }
 
         private fun normalizeRoutingMode(settings: AppSettings): AppSettings {
