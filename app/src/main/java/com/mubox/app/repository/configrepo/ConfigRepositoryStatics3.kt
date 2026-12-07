@@ -635,7 +635,8 @@ internal fun ConfigRepository.Companion.ensureDynamicRemoteDnsServers(
     semantics: List<ConfigRepository.OutboundSemantic>,
     remoteDnsAddr: String,
     remoteStrategy: String?,
-    remoteResolver: DomainResolveConfig?
+    remoteResolver: DomainResolveConfig?,
+    connectTimeout: String? = null
 ) {
     semantics.asSequence()
         .filterIsInstance<ConfigRepository.OutboundSemantic.RouteTag>()
@@ -649,7 +650,8 @@ internal fun ConfigRepository.Companion.ensureDynamicRemoteDnsServers(
                         detourTag = detourTag,
                         remoteDnsAddr = remoteDnsAddr,
                         remoteStrategy = remoteStrategy,
-                        remoteResolver = remoteResolver
+                        remoteResolver = remoteResolver,
+                        connectTimeout = connectTimeout
                     )
                 )
             }
@@ -660,10 +662,11 @@ internal fun ConfigRepository.Companion.buildDynamicDnsServersForTest(
     semantics: List<ConfigRepository.OutboundSemantic>,
     remoteDnsAddr: String,
     remoteStrategy: String?,
-    remoteResolver: DomainResolveConfig?
+    remoteResolver: DomainResolveConfig?,
+    connectTimeout: String? = null
 ): List<DnsServer> {
     val servers = mutableListOf<DnsServer>()
-    ensureDynamicRemoteDnsServers(servers, semantics, remoteDnsAddr, remoteStrategy, remoteResolver)
+    ensureDynamicRemoteDnsServers(servers, semantics, remoteDnsAddr, remoteStrategy, remoteResolver, connectTimeout)
     return servers
 }
 
@@ -671,14 +674,16 @@ internal fun ConfigRepository.Companion.buildDynamicRemoteDnsServer(
     detourTag: String,
     remoteDnsAddr: String,
     remoteStrategy: String?,
-    remoteResolver: DomainResolveConfig?
+    remoteResolver: DomainResolveConfig?,
+    connectTimeout: String? = null
 ): DnsServer {
     return buildDnsServer(
         address = remoteDnsAddr,
         tag = buildDynamicDnsServerTag(detourTag),
         detour = detourTag,
         domainStrategy = remoteStrategy,
-        domainResolver = remoteResolver
+        domainResolver = remoteResolver,
+        connectTimeout = connectTimeout
     )
 }
 

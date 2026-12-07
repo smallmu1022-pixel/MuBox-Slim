@@ -152,6 +152,8 @@ internal fun ConfigRepository.buildRunDns(
             echQueryServerTag = echQueryServerTag
         )
     )
+    // L1: hardcoded 5s DNS query timeout (configurable setting arrives in L2).
+    val dnsTimeout = ConfigRepository.dnsTimeoutString(5)
     val localResolver = ConfigRepository.buildDnsResolverForAddress(localDnsAddr)
     val localServer = ConfigRepository.buildDnsServer(
         address = localDnsAddr,
@@ -167,7 +169,8 @@ internal fun ConfigRepository.buildRunDns(
         tag = "remote",
         detour = remoteDetour,
         domainStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode),
-        domainResolver = remoteResolver
+        domainResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
     dnsServers.add(remoteServer)
     val remoteStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode)
@@ -176,7 +179,8 @@ internal fun ConfigRepository.buildRunDns(
         semantics = listOf(ConfigRepository.OutboundSemantic.RouteTag(proxyDetourTag)),
         remoteDnsAddr = remoteDnsAddr,
         remoteStrategy = remoteStrategy,
-        remoteResolver = remoteResolver
+        remoteResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
     val bootstrapDnsAddresses = listOf(localDnsAddr, remoteDnsAddr)
 
@@ -388,7 +392,8 @@ internal fun ConfigRepository.buildRunDns(
         semantics = domainSemantics + ruleSetSemantics + packageSemantics,
         remoteDnsAddr = remoteDnsAddr,
         remoteStrategy = remoteStrategy,
-        remoteResolver = remoteResolver
+        remoteResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
 
     dnsRules.addAll(ConfigRepository.buildOutboundDomainResolverDnsRules(outboundsContext.outbounds))
@@ -484,6 +489,7 @@ internal fun ConfigRepository.buildRunDns(
         finalServer = finalServer,
         strategy = resolveDnsStrategy(settings.dnsStrategy, settings.ipVersionMode),
         disableCache = !settings.dnsCacheEnabled,
+        timeout = dnsTimeout,
         fakeip = fakeIpConfig
     )
 

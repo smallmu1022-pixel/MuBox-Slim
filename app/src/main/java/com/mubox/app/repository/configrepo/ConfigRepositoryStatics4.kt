@@ -476,6 +476,7 @@ internal fun ConfigRepository.Companion.applyDnsOverride(
         reverseMapping = overrideConfig.reverseMapping ?: baseConfig.reverseMapping,
         cacheCapacity = overrideConfig.cacheCapacity ?: baseConfig.cacheCapacity,
         clientSubnet = overrideConfig.clientSubnet ?: baseConfig.clientSubnet,
+        timeout = overrideConfig.timeout ?: baseConfig.timeout,
         fakeip = overrideConfig.fakeip ?: baseConfig.fakeip
     )
 }
@@ -792,12 +793,19 @@ internal fun ConfigRepository.Companion.shouldUseParsedDnsHost(scheme: String?):
     return scheme == null || scheme in setOf("https", "h3", "tls", "quic", "tcp", "udp", "dhcp")
 }
 
+// L1: hardcoded 5s DNS timeout (configurable dnsQueryTimeoutSec arrives in L2).
+// Gson reads a missing stored timeout as 0, so map <= 0 to the 5s default
+// BEFORE clamping (bare coerceIn would map 0 to 3s, not 5s).
+internal fun ConfigRepository.Companion.dnsTimeoutString(seconds: Int): String =
+    "${(if (seconds <= 0) 5 else seconds).coerceIn(3, 10)}s"
+
 internal fun ConfigRepository.Companion.buildDnsServer(
     address: String,
     tag: String,
     detour: String? = null,
     domainStrategy: String? = null,
-    domainResolver: DomainResolveConfig? = null): DnsServer {
+    domainResolver: DomainResolveConfig? = null,
+    connectTimeout: String? = null): DnsServer {
     val trimmed = address.trim()
     buildSpecialDnsServerOrNull(trimmed, tag, detour, domainStrategy, domainResolver)?.let {
         return it
@@ -835,7 +843,8 @@ internal fun ConfigRepository.Companion.buildDnsServer(
             server = host,
             serverPort = port,
             domainResolver = runtimeDomainResolver(host),
-            detour = detour
+            detour = detour,
+            connectTimeout = connectTimeout
         )
     }
 
@@ -860,7 +869,8 @@ internal fun ConfigRepository.Companion.buildDnsServer(
         serverPort = port,
         pathRaw = path,
         domainResolver = runtimeDomainResolver(host),
-        detour = detour
+        detour = detour,
+        connectTimeout = connectTimeout
     )
 }
 
