@@ -347,7 +347,7 @@ internal fun NodePickerPage(
                     }
                 }
             } else {
-                items(visibleNodes, key = { it.id }) { node ->
+                items(visibleNodes, key = { it.id + "|" + it.name }) { node ->
                     val isSelected = !isAutoSelectionEnabled && node.id == selectedNodeId
                     val onClick = {
                         onSelectNode(node)
