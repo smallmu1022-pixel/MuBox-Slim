@@ -456,6 +456,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setRemoteDns(value) }
     }
 
+    fun setRemoteDnsFallbackEnabled(value: Boolean) {
+        viewModelScope.launch { repository.setRemoteDnsFallbackEnabled(value) }
+    }
+
+    fun setRemoteDnsFallbackUrl(value: String) {
+        viewModelScope.launch { repository.setRemoteDnsFallbackUrl(value) }
+    }
+
+    fun setDnsQueryTimeoutSec(value: Int) {
+        viewModelScope.launch { repository.setDnsQueryTimeoutSec(value) }
+    }
+
     fun setFakeDnsEnabled(value: Boolean) {
         viewModelScope.launch { repository.setFakeDnsEnabled(value) }
     }

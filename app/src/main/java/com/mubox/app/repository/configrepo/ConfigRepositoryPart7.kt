@@ -133,7 +133,10 @@ internal fun ConfigRepository.buildRunDns(
     }
 
     val localDnsAddr = ConfigRepository.normalizeLocalDns(settings.localDns)
-    val remoteDnsAddr = ConfigRepository.normalizeRemoteDns(settings.remoteDns)
+    // L2: the effective address is the fallback URL while the primary is
+    // unhealthy (RemoteDnsHealthStore); everything downstream (remote server,
+    // dynamic servers, bootstrap rules) derives from it.
+    val remoteDnsAddr = ConfigRepository.resolveEffectiveRemoteDns(settings)
     val bootstrapStrategy = resolveDnsStrategy(settings.serverAddressStrategy, settings.ipVersionMode)
     val bootstrapTag = "dns-bootstrap"
     dnsServers.add(
@@ -152,8 +155,9 @@ internal fun ConfigRepository.buildRunDns(
             echQueryServerTag = echQueryServerTag
         )
     )
-    // L1: hardcoded 5s DNS query timeout (configurable setting arrives in L2).
-    val dnsTimeout = ConfigRepository.dnsTimeoutString(5)
+    // L2: the DNS query timeout is now the dnsQueryTimeoutSec setting
+    // (dnsTimeoutString maps <= 0 to the 5s default, then clamps 3..10).
+    val dnsTimeout = ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec)
     val localResolver = ConfigRepository.buildDnsResolverForAddress(localDnsAddr)
     val localServer = ConfigRepository.buildDnsServer(
         address = localDnsAddr,

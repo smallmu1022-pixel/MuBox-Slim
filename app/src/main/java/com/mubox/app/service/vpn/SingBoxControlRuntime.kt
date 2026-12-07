@@ -435,6 +435,12 @@ internal fun SingBoxService.startVpn(
     } else {
         continueStartVpnAfterForeground(configPath, startToken, recoveryLease)
     }
+    // L2: if a previous run left the store on the fallback upstream (service
+    // restart in the same process), resume probing the primary for switch-back;
+    // the loop died with the old scope, and a healthy backup emits no signal
+    // that would restart it. Guarded no-op unless on fallback; never throws.
+    runCatching { resumeRemoteDnsSwitchBackIfNeeded() }
+        .onFailure { error -> Log.w(SingBoxService.TAG, "Failed to resume DNS switch-back loop", error) }
 }
 
 internal fun SingBoxService.startForegroundForVpnStart(): Boolean {

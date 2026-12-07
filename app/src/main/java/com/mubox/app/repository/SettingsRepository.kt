@@ -300,6 +300,21 @@ class SettingsRepository(context: Context) {
         updateSettingsAndNotifyRestart { it.copy(remoteDns = value) }
     }
 
+    suspend fun setRemoteDnsFallbackEnabled(value: Boolean) {
+        updateSettingsAndNotifyRestart { it.copy(remoteDnsFallbackEnabled = value) }
+    }
+
+    suspend fun setRemoteDnsFallbackUrl(value: String) {
+        // Do NOT use ConfigRepository.normalizeRemoteDns here: it defaults to
+        // 1.1.1.1 (the primary), not the fallback, and does no validation.
+        val normalized = value.trim().ifBlank { AppSettings.DEFAULT_REMOTE_DNS_FALLBACK }
+        updateSettingsAndNotifyRestart { it.copy(remoteDnsFallbackUrl = normalized) }
+    }
+
+    suspend fun setDnsQueryTimeoutSec(value: Int) {
+        updateSettingsAndNotifyRestart { it.copy(dnsQueryTimeoutSec = value.coerceIn(3, 10)) }
+    }
+
     suspend fun setFakeDnsEnabled(value: Boolean) {
         updateSettingsAndNotifyRestart { it.copy(fakeDnsEnabled = value) }
     }
@@ -775,6 +790,15 @@ class SettingsRepository(context: Context) {
                 fakeIpRange = normalizeFakeIpRange(imported),
                 // Fake DNS is permanently disabled: an old backup must not re-enable it.
                 fakeDnsEnabled = false,
+                // L2: a backup predates the fallback fields, so Gson reads a
+                // missing URL as null and a missing timeout as 0; normalize
+                // those here. The Boolean is left as imported on purpose:
+                // without a stored version, missing and explicitly-false are
+                // indistinguishable, and forcing true would override a user's
+                // explicit opt-out. Normal upgrades recover the true default
+                // through the version-gated SettingsStore migration instead.
+                remoteDnsFallbackUrl = normalizeRemoteDnsFallbackUrl(imported),
+                dnsQueryTimeoutSec = normalizeDnsQueryTimeoutSec(imported),
                 proxyPort = sanitizeProxyPort(imported.proxyPort),
                 latencyTestUrl = AppSettings.validateLatencyTestUrl(imported.latencyTestUrl)
                     ?: current.latencyTestUrl,
@@ -814,6 +838,19 @@ class SettingsRepository(context: Context) {
         private fun normalizeFakeIpRange(settings: AppSettings): String {
             val fakeIpRange: String? = runCatching { settings.fakeIpRange }.getOrNull()
             return fakeIpRange?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_FAKE_IP_RANGE
+        }
+
+        private fun normalizeRemoteDnsFallbackUrl(settings: AppSettings): String {
+            val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
+            return fallbackUrl?.trim().takeIf { it.isNotBlank() }
+                ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK
+        }
+
+        private fun normalizeDnsQueryTimeoutSec(settings: AppSettings): Int {
+            val value = settings.dnsQueryTimeoutSec
+            // Same rule as ConfigRepository.dnsTimeoutString: a missing stored
+            // value reads as 0 and maps to the 5s default, not the 3s minimum.
+            return if (value <= 0) 5 else value.coerceIn(3, 10)
         }
 
 

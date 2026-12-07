@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mubox.app.model.*
+import com.mubox.app.service.RemoteDnsHealthStore
 import java.net.URI
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -734,6 +735,38 @@ internal fun ConfigRepository.Companion.normalizeLocalDns(value: String?): Strin
 internal fun ConfigRepository.Companion.normalizeRemoteDns(value: String?): String {
     val trimmed = value?.trim().orEmpty()
     return trimmed.ifBlank { AppSettings.DEFAULT_REMOTE_DNS }
+}
+
+// L2: effective remote DNS address for config generation. When the primary is
+// unhealthy and fallback is enabled, the backup URL is used; otherwise the
+// primary. Pure (the health state is passed in) so it stays unit-testable
+// without the in-memory store. The fallback is never the local direct DNS:
+// a dead upstream must not silently route queries to a pollutable resolver.
+internal fun ConfigRepository.Companion.resolveEffectiveRemoteDnsAddress(
+    primary: String,
+    fallbackUrl: String,
+    fallbackEnabled: Boolean,
+    primaryUnhealthy: Boolean
+): String {
+    val normalizedFallback = fallbackUrl.trim()
+    return if (
+        fallbackEnabled && primaryUnhealthy &&
+        normalizedFallback.isNotBlank() &&
+        !normalizedFallback.equals(primary.trim(), ignoreCase = true)
+    ) {
+        normalizeRemoteDns(normalizedFallback)
+    } else {
+        normalizeRemoteDns(primary)
+    }
+}
+
+internal fun ConfigRepository.Companion.resolveEffectiveRemoteDns(settings: AppSettings): String {
+    return resolveEffectiveRemoteDnsAddress(
+        primary = settings.remoteDns,
+        fallbackUrl = settings.remoteDnsFallbackUrl,
+        fallbackEnabled = settings.remoteDnsFallbackEnabled,
+        primaryUnhealthy = RemoteDnsHealthStore.isPrimaryUnhealthy
+    )
 }
 
 internal fun ConfigRepository.Companion.buildDnsResolverForAddress(address: String): DomainResolveConfig? {

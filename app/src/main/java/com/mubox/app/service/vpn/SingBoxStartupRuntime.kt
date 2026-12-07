@@ -378,7 +378,41 @@ internal fun SingBoxService.handleKernelLogForHealthSignal(message: String) {
             handleActiveOutboundFailure(signal)
             return
         }
-        HealthSignalKind.REMOTE_DNS_TIMEOUT -> Unit
+        HealthSignalKind.REMOTE_DNS_TIMEOUT -> {
+            // L2: remote-DNS fallback owns this signal when it can act (or a
+            // switch is already decided/in flight). Gate BEFORE the
+            // notification / failover-escalation fall-through below.
+            val settings = remoteDnsSettings()
+            val nowWallMs = System.currentTimeMillis()
+            val inGracePeriod = isAutoFailoverStartupGracePeriod(nowWallMs) ||
+                isAutoFailoverNetworkGracePeriod(nowWallMs)
+            // Mirrors NodeAutoFailoverPolicy.resolveAutoFailoverTrafficSignalAtMs:
+            // a health fast-path signal while the app is in the foreground
+            // counts as recent-traffic evidence (otherwise a dead network
+            // would starve lastMeaningfulTrafficAtMs and block the switch
+            // forever, since failing queries produce no successful traffic).
+            val hasRecentTraffic =
+                NodeAutoFailoverPolicy.hasRecentMeaningfulTraffic(lastMeaningfulTrafficAtMs, nowWallMs) ||
+                    isAppInForeground
+            if (
+                RemoteDnsHealthMonitor.shouldPreferDnsFallback(
+                    signal,
+                    settings,
+                    SystemClock.elapsedRealtime(),
+                    inGracePeriod,
+                    hasRecentTraffic
+                )
+            ) {
+                RemoteDnsHealthMonitor.onRemoteDnsTimeout(
+                    signal = signal,
+                    settings = settings,
+                    scope = serviceScope,
+                    canSwitchNow = { remoteDnsCanSwitchNow() },
+                    onSwitchRequested = { target -> executeRemoteDnsSwitch(target) }
+                )
+                return
+            }
+        }
     }
 
     val runningConfig = loadLastRunningConfig()
@@ -515,6 +549,15 @@ internal fun SingBoxService.notifyMainNodeFailureIfNeeded(nodeTag: String?) {
 @Suppress("CognitiveComplexMethod", "ComplexCondition")
 internal fun SingBoxService.submitSameNodeRecovery(layer: SameNodeFailureLayer, trigger: String) {
     if (!SingBoxService.isRunning || SingBoxService.isStarting || isStopping || SingBoxService.isManuallyStopped) {
+        return
+    }
+    // L2: never let a dns_remote_timeout same-node recovery (or its
+    // BUDGET_EXHAUSTED / Failed escalation to node failover) race a DNS
+    // fallback switch that is pending or in flight. No current caller passes
+    // a dns_remote_timeout trigger in VPN mode, so this is a defensive guard;
+    // the DNS signal path is gated in handleKernelLogForHealthSignal above.
+    if (trigger.startsWith("dns_remote_timeout") && RemoteDnsHealthStore.switchInFlight) {
+        Log.d(SingBoxService.TAG, "[SameNodeRecovery] ignored dns_remote_timeout during DNS fallback switch")
         return
     }
     if (autoFailoverJob?.isActive == true || !sameNodeRecoveryInFlight.compareAndSet(false, true)) {
@@ -811,4 +854,61 @@ internal fun SingBoxService.isAutoFailoverNetworkGracePeriod(nowAtMs: Long): Boo
         return false
     }
     return nowAtMs - eventAtMs < SingBoxService.AUTO_FAILOVER_NETWORK_GRACE_MS
+}
+
+/** L2: synchronous settings snapshot for the DNS-fallback gate. */
+internal fun SingBoxService.remoteDnsSettings(): AppSettings {
+    return SettingsRepository.getInstance(applicationContext).settings.value
+}
+
+/**
+ * L2 switch guard, re-checked just before flipping the store: the VPN must be
+ * running, outside the 30s startup grace and the 4s network-change grace, and
+ * there must be recent meaningful traffic (or the app in the foreground — see
+ * the gate in handleKernelLogForHealthSignal).
+ */
+internal fun SingBoxService.remoteDnsCanSwitchNow(): Boolean {
+    if (!SingBoxService.isRunning || SingBoxService.isStarting || isStopping) return false
+    val nowMs = System.currentTimeMillis()
+    if (isAutoFailoverStartupGracePeriod(nowMs) || isAutoFailoverNetworkGracePeriod(nowMs)) return false
+    return NodeAutoFailoverPolicy.hasRecentMeaningfulTraffic(lastMeaningfulTrafficAtMs, nowMs) ||
+        isAppInForeground
+}
+
+/**
+ * L2 switch execution (VPN): clear the aggregator's pre-switch failures,
+ * regenerate the running config (which reads the flipped store), then perform
+ * a full restart. Returns false when the switch could not be executed, so the
+ * monitor rolls the store back. When the VPN is not running, the store flip
+ * is the persistence — the next start picks it up — so return true without
+ * restarting (performFullRestart would start the VPN directly, which is not
+ * wanted here).
+ */
+internal suspend fun SingBoxService.executeRemoteDnsSwitch(target: DnsUpstream): Boolean {
+    if (!SingBoxService.isRunning || SingBoxService.isStarting || isStopping) {
+        Log.i(SingBoxService.TAG, "Remote DNS switch to $target: VPN not running, upstream persisted for next start")
+        return true
+    }
+    healthSignalAggregator.clearDnsFailures()
+    val generationResult = ConfigRepository.getInstance(applicationContext).generateConfigFile()
+        ?: run {
+            Log.e(SingBoxService.TAG, "Remote DNS switch to $target failed: config regeneration returned null")
+            return false
+        }
+    val restarted = performFullRestart(generationResult.path)
+    Log.i(
+        SingBoxService.TAG,
+        "Remote DNS switch to $target: regenerated ${generationResult.path}, full restart=$restarted"
+    )
+    return restarted
+}
+
+/** L2: resume the switch-back probe loop after a (re)start while on fallback. */
+internal fun SingBoxService.resumeRemoteDnsSwitchBackIfNeeded() {
+    RemoteDnsHealthMonitor.resumeSwitchBackIfNeeded(
+        settings = remoteDnsSettings(),
+        scope = serviceScope,
+        canSwitchNow = { remoteDnsCanSwitchNow() },
+        onSwitchRequested = { target -> executeRemoteDnsSwitch(target) }
+    )
 }

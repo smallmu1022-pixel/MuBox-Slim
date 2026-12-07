@@ -50,6 +50,12 @@ data class AppSettings(
     @SerializedName("localDns") val localDns: String = DEFAULT_LOCAL_DNS,
 
     @SerializedName("remoteDns") val remoteDns: String = DEFAULT_REMOTE_DNS,
+    // L2: remote DNS auto-fallback. Gson reads a missing Boolean as false and a
+    // missing Int as 0, so pre-L2 records are migrated in SettingsStore
+    // (version < 15) to the intended defaults below; see migrateRemoteDnsFallback.
+    @SerializedName("remoteDnsFallbackEnabled") val remoteDnsFallbackEnabled: Boolean = true,
+    @SerializedName("remoteDnsFallbackUrl") val remoteDnsFallbackUrl: String = DEFAULT_REMOTE_DNS_FALLBACK,
+    @SerializedName("dnsQueryTimeoutSec") val dnsQueryTimeoutSec: Int = 5,
     @SerializedName("fakeDnsEnabled") val fakeDnsEnabled: Boolean = false,
     @SerializedName("fakeIpRange") val fakeIpRange: String = DEFAULT_FAKE_IP_RANGE,
     @SerializedName("fakeIpExcludeDomains") val fakeIpExcludeDomains: String = "",
@@ -114,6 +120,9 @@ data class AppSettings(
     companion object {
         const val DEFAULT_LOCAL_DNS = "https://223.5.5.5/dns-query"
         const val DEFAULT_REMOTE_DNS = "https://1.1.1.1/dns-query"
+        // L2 fallback upstream: also reached via the proxy detour, never direct
+        // local DNS (which would risk pollution).
+        const val DEFAULT_REMOTE_DNS_FALLBACK = "https://8.8.8.8/dns-query"
         const val DEFAULT_LATENCY_TEST_URL = "https://www.gstatic.com/generate_204"
         const val DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15,fc00::/18"
         const val LEGACY_LOCAL_DNS = "local"

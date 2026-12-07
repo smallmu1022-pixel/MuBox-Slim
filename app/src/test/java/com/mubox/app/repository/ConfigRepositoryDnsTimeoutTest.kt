@@ -1,5 +1,6 @@
 package com.mubox.app.repository
 
+import com.mubox.app.model.AppSettings
 import com.mubox.app.model.DnsConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,6 +42,15 @@ class ConfigRepositoryDnsTimeoutTest {
         // default, not clamp to the 3s minimum.
         assertEquals("5s", ConfigRepository.dnsTimeoutString(0))
         assertEquals("5s", ConfigRepository.dnsTimeoutString(-2))
+    }
+
+    @Test
+    fun dnsQueryTimeoutSecSettingFeedsDnsTimeoutString() {
+        // L2: the dnsQueryTimeoutSec setting now feeds dnsTimeoutString in
+        // buildRunDns (L1 hardcoded the literal 5 there).
+        val settings = AppSettings().copy(dnsQueryTimeoutSec = 7)
+
+        assertEquals("7s", ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec))
     }
 
     @Test
