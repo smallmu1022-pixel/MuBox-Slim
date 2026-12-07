@@ -511,4 +511,36 @@ class DashboardViewModelStateResolutionTest {
             )
         )
     }
+
+    @Test
+    fun samplingGateRequiresScreenOnAndForeground() {
+        assertTrue(DashboardViewModel.isSamplingAllowed(screenOn = true, appInForeground = true))
+        assertFalse(DashboardViewModel.isSamplingAllowed(screenOn = false, appInForeground = true))
+        assertFalse(DashboardViewModel.isSamplingAllowed(screenOn = true, appInForeground = false))
+        assertFalse(DashboardViewModel.isSamplingAllowed(screenOn = false, appInForeground = false))
+    }
+
+    @Test
+    fun samplingPauseStopsLoopAndMarksSpeedStaleInsteadOfShowingOldSpeed() {
+        val source = File("src/main/java/com/mubox/app/viewmodel/DashboardViewModel.kt")
+            .readText(Charsets.UTF_8)
+        // 门回调：不允许时停采样、速度清零、标 stale
+        val gate = source.substringAfter("private fun applyTrafficSamplingGate(")
+            .substringBefore("private fun registerScreenStateReceiver(")
+        assertTrue(gate.contains("trafficMonitor.stop()"))
+        assertTrue(gate.contains("_isSpeedStale.value = true"))
+        assertTrue(gate.contains("uploadSpeed = 0L"))
+        assertTrue(gate.contains("downloadSpeed = 0L"))
+        // 启动也查门：灭屏/后台时不启动，亮屏/回前台后由门回调重新启动
+        val starter = source.substringAfter("private fun startTrafficMonitor()")
+            .substringBefore("private fun stopTrafficMonitor()")
+        assertTrue(starter.contains("isSamplingAllowed(_screenOn.value"))
+        assertTrue(starter.contains("AppLifecycleObserver.isAppInForeground.value"))
+        // 恢复后第一条新样本到达才清 stale，不是恢复瞬间就把 0 当成实时值
+        assertTrue(source.contains("_isSpeedStale.value = false"))
+        // 首页：暂停时速度显示 "-/s"，不把旧速度当成实时值
+        val screen = File("src/main/java/com/mubox/app/ui/screens/DashboardScreen.kt")
+            .readText(Charsets.UTF_8)
+        assertTrue(screen.contains("isConnected && !isSpeedStale"))
+    }
 }

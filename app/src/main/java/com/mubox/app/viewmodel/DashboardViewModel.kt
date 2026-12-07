@@ -4,12 +4,15 @@ package com.mubox.app.viewmodel
 
 import com.mubox.app.R
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import java.util.Locale
@@ -25,6 +28,7 @@ import com.mubox.app.manager.VpnServiceManager
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.ipc.SingBoxRemote
 import com.mubox.app.ipc.VpnStateStore
+import com.mubox.app.lifecycle.AppLifecycleObserver
 import com.mubox.app.service.SingBoxService
 import com.mubox.app.service.ServiceState
 import com.mubox.app.service.ProxyOnlyService
@@ -113,6 +117,15 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             desiredMode: VpnStateStore.CoreMode,
             activeMode: VpnStateStore.CoreMode
         ): Boolean = activeMode != VpnStateStore.CoreMode.NONE && activeMode != desiredMode
+
+        /**
+         * 首页速度采样门（item 6/6）：屏幕亮着且 App 在前台才采样；任一
+         * 不满足就停采样（不是放慢——停掉 1 秒轮询）。未知按允许处理，
+         * 不静默丢数据：屏幕初始值取 PowerManager.isInteractive、取不到
+         * 按亮屏处理；前台初始值取 AppLifecycleObserver（初始 true）。
+         */
+        internal fun isSamplingAllowed(screenOn: Boolean, appInForeground: Boolean): Boolean =
+            screenOn && appInForeground
     }
 
     internal val configRepository = ConfigRepository.getInstance(application)
@@ -138,7 +151,23 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private var exitIpFetchJob: Job? = null
     private var lastExitIpFetchKey: Pair<Long, String?>? = null
     @Volatile internal var statsUiActive = false
+
+    // 速度采样是否已暂停（灭屏/切后台）：暂停时首页速度显示 "-/s"，不把
+    // 暂停前的旧速度当成实时值；恢复采样后第一条新样本到达时清掉。
+    internal val _isSpeedStale = MutableStateFlow(false)
+    val isSpeedStale: StateFlow<Boolean> = _isSpeedStale.asStateFlow()
+
+    // 屏幕亮灭：灭屏时 Activity 会停掉，但 WhileSubscribed 有 5 秒宽限，
+    // 采样还会多跑 5 秒；这里直接监听亮灭，灭屏立刻停采样、亮屏立刻恢复。
+    // 初始值取 PowerManager，取不到按亮屏处理（未知按允许，不丢数据）。
+    private val _screenOn = MutableStateFlow(
+        (getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isInteractive ?: true
+    )
+    private var screenStateReceiver: BroadcastReceiver? = null
+
     internal val trafficMonitor = DashboardTrafficMonitor(viewModelScope) { snapshot ->
+        _isSpeedStale.value = false
         _statsBase.update { current ->
             current.copy(
                 uploadSpeed = snapshot.uploadSpeed,
@@ -425,6 +454,18 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 refreshExitIp()
             }
         }
+
+        // 采样门：屏幕亮灭 + App 前后台变化时立刻停/恢复 1 秒速度采样，
+        // 不等 WhileSubscribed 的 5 秒宽限；恢复后第一条新样本到达前，
+        // 首页速度显示 "-/s"，不把暂停前的旧速度当成实时值。
+        registerScreenStateReceiver()
+        viewModelScope.launch {
+            combine(_screenOn, AppLifecycleObserver.isAppInForeground) { screenOn, foreground ->
+                isSamplingAllowed(screenOn, foreground)
+            }.distinctUntilChanged().collect { allowed ->
+                applyTrafficSamplingGate(allowed)
+            }
+        }
     }
     /**
      * 2025-fix-v12: 启动状态监听器
@@ -634,6 +675,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             stopTrafficMonitor()
             trafficMonitor.resetSession()
             stopPingTest()
+            _isSpeedStale.value = false
             _statsBase.value = ConnectionStats(0, 0, 0, 0, 0)
         }
     }
@@ -1111,6 +1153,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         testAllNodesLatencyRuntime(methodOverride)
 
     private fun startTrafficMonitor() {
+        // 采样门：灭屏/后台时不启动，亮屏/回前台后由门回调重新启动。
+        if (!isSamplingAllowed(_screenOn.value, AppLifecycleObserver.isAppInForeground.value)) return
         if (statsUiActive && _connectionState.value == ConnectionState.Connected) {
             trafficMonitor.start()
         }
@@ -1118,6 +1162,52 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun stopTrafficMonitor() {
         trafficMonitor.stop()
+    }
+
+    /**
+     * 采样门执行：允许时（亮屏且前台）按现有条件续采样；不允许时立刻停采样，
+     * 并把首页速度清零、标记 stale——恢复前首页显示 "-/s" 而不是旧速度。
+     * 速度值只清零、不清总量：总量锚点保留在 DashboardTrafficMonitor 的
+     * 会话锚点里，恢复采样后继续累加不断层。
+     */
+    private fun applyTrafficSamplingGate(allowed: Boolean) {
+        if (allowed) {
+            startTrafficMonitor()
+            return
+        }
+        trafficMonitor.stop()
+        _isSpeedStale.value = true
+        _statsBase.update { it.copy(uploadSpeed = 0L, downloadSpeed = 0L) }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON -> _screenOn.value = true
+                    Intent.ACTION_SCREEN_OFF -> _screenOn.value = false
+                }
+            }
+        }
+        screenStateReceiver = receiver
+        runCatching {
+            getApplication<Application>().registerReceiver(
+                receiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
+            )
+        }.onFailure { Log.w(TAG, "Failed to register screen state receiver", it) }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val receiver = screenStateReceiver ?: return
+        screenStateReceiver = null
+        runCatching {
+            getApplication<Application>().unregisterReceiver(receiver)
+        }.onFailure { Log.w(TAG, "Failed to unregister screen state receiver", it) }
     }
 
     /**
@@ -1150,6 +1240,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()
 
     override fun onCleared() {
+        unregisterScreenStateReceiver()
         startMonitorJob?.cancel()
         startMonitorJob = null
         stopTrafficMonitor()

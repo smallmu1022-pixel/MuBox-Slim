@@ -1,6 +1,8 @@
 package com.mubox.app.service
 
 import com.mubox.app.ipc.VpnStateStore
+import com.mubox.app.service.proxy.shouldApplyRuntimeNodeStatus
+import org.junit.Assert.assertEquals
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -367,5 +369,45 @@ class ProxyOnlyServiceStateTest {
         assertTrue(creation >= 0)
         assertTrue(ownership > creation)
         assertTrue(connect > ownership)
+    }
+
+    @Test
+    fun `proxy notification slows down when background or screen off`() {
+        assertEquals(900L, ProxyOnlyService.proxyNotificationDebounceMs(screenOn = true, appInForeground = true))
+        assertEquals(10_000L, ProxyOnlyService.proxyNotificationDebounceMs(screenOn = false, appInForeground = true))
+        assertEquals(30_000L, ProxyOnlyService.proxyNotificationDebounceMs(screenOn = true, appInForeground = false))
+        assertEquals(30_000L, ProxyOnlyService.proxyNotificationDebounceMs(screenOn = false, appInForeground = false))
+    }
+
+    @Test
+    fun `proxy notification skips repeated refresh when idle`() {
+        val serviceSource = File("src/main/java/com/mubox/app/service/ProxyOnlyService.kt")
+            .readText(Charsets.UTF_8)
+        val body = serviceSource.substringAfter("internal fun requestNotificationUpdate(")
+            .substringBefore("internal fun clearRuntimeStateOnDestroy()")
+        // 无流量 + 上次发的也是无流量 + 开关没变：直接跳过，不排防抖任务
+        assertTrue(body.contains("!hasTraffic && !lastPostedProxyHadTraffic"))
+        assertTrue(body.contains("showNotificationSpeed == lastPostedProxyShowSpeed"))
+        // 后台/灭屏走更长的防抖，而不是固定 900ms
+        assertTrue(body.contains("proxyNotificationDebounceMs(isScreenOn(), isAppInForeground())"))
+    }
+
+    @Test
+    fun `idle runtime groups do not refresh node status when unchanged`() {
+        // 首次回调（lastApplied 为空）一定刷；tag/label 任一变了也刷
+        assertTrue(shouldApplyRuntimeNodeStatus(null, null, "node-a", "UK"))
+        assertTrue(shouldApplyRuntimeNodeStatus("node-a", "UK", "node-b", "UK"))
+        assertTrue(shouldApplyRuntimeNodeStatus("node-a", "UK", "node-a", "HK"))
+        // tag 和显示名都没变：跳过 label/远程状态/通知的三连刷新
+        assertFalse(shouldApplyRuntimeNodeStatus("node-a", "UK", "node-a", "UK"))
+        assertFalse(shouldApplyRuntimeNodeStatus("node-a", null, "node-a", null))
+
+        val healthSource = File("src/main/java/com/mubox/app/service/proxy/ProxyHealthRuntime.kt")
+            .readText(Charsets.UTF_8)
+        val groupsBody = healthSource.substringAfter("internal fun ProxyOnlyService.handleRuntimeGroups(")
+            .substringBefore("internal fun ProxyOnlyService.handleRuntimeConnectionEvents(")
+        assertTrue(groupsBody.contains("shouldApplyRuntimeNodeStatus(lastAppliedRuntimeNodeTag"))
+        assertTrue(groupsBody.contains("lastAppliedRuntimeNodeTag = concreteTag"))
+        assertTrue(groupsBody.contains("lastAppliedRuntimeNodeLabel = label"))
     }
 }

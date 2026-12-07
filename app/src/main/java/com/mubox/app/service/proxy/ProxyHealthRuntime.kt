@@ -436,6 +436,19 @@ internal fun ProxyOnlyService.recordSameNodeRecoveryStage(
     )
 }
 
+/**
+ * 代理模式节点状态去重（item 6/6）：只有 tag 或显示名变了，才需要把状态刷到
+ * VpnStateStore / 远程状态 / 通知。label 可空（映射里没有名字时就是 tag 本身；
+ * resolveRuntimeNodeLabel 只在 tag 为空时返回 null，而这里 concreteTag 非空）。
+ * 未知按“需要刷”处理（lastApplied 为空一定返回 true），不静默丢状态。
+ */
+internal fun shouldApplyRuntimeNodeStatus(
+    lastAppliedTag: String?,
+    lastAppliedLabel: String?,
+    concreteTag: String,
+    label: String?
+): Boolean = lastAppliedTag != concreteTag || lastAppliedLabel != label
+
 internal fun ProxyOnlyService.handleRuntimeGroups(groups: OutboundGroupIterator?) {
     if (!isRunning || isStopping) return
     groups ?: return
@@ -450,9 +463,17 @@ internal fun ProxyOnlyService.handleRuntimeGroups(groups: OutboundGroupIterator?
     }
     val concreteTag = CommandManager.resolveConcreteGroupSelection("PROXY", groupSelectedOutbounds) ?: return
     if (SelectorManager.isSelectionPending()) return
-    VpnStateStore.setActiveLabel(
-        resolveRuntimeNodeLabel(concreteTag, NodeProtectionStore.runtimeMappings())
-    )
+    val label = resolveRuntimeNodeLabel(concreteTag, NodeProtectionStore.runtimeMappings())
+    // 空闲去重（item 6/6）：节点（tag + 显示名）没变时，跳过 label / 远程状态 /
+    // 通知的三连刷新。内核 groups 回调本身仍会来（每次回调都先更新了内存里的
+    // 选择表），只是下游不再反复刷同一份状态。节点切换、改名都会让 tag/label
+    // 变化，该刷的还是会刷；首次回调 lastApplied 为空，一定会刷。
+    if (!shouldApplyRuntimeNodeStatus(lastAppliedRuntimeNodeTag, lastAppliedRuntimeNodeLabel, concreteTag, label)) {
+        return
+    }
+    lastAppliedRuntimeNodeTag = concreteTag
+    lastAppliedRuntimeNodeLabel = label
+    VpnStateStore.setActiveLabel(label)
     notifyRemoteState(state = ServiceState.RUNNING)
     requestNotificationUpdate(force = false)
 }
