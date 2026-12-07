@@ -25,6 +25,7 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Collections
 import java.util.UUID
 
 /** 非 WireGuard 走 OutboundFixer；WireGuard 保留逻辑 outbound 供路由 tag / endpoint 转换。 */
@@ -124,7 +125,7 @@ private suspend fun SingBoxCore.testOutboundsLatencyBatchInternal(
         ?: return
 
     // Auto and TCP Ping use direct TCP connects where supported; Hysteria2 and
-    // VLESS/Trojan over QUIC instead need a core URL Test through the node.
+    // VLESS/Trojan over QUIC instead need a URL Test through the node.
     var serviceTargets = prepared.targets
     if (settings.latencyTestMethod.normalized() != LatencyTestMethod.URL_TEST) {
         val (urlTestTargets, tcpTargets) = prepared.targets.partition {
@@ -135,6 +136,18 @@ private suspend fun SingBoxCore.testOutboundsLatencyBatchInternal(
         }
         if (urlTestTargets.isEmpty()) return
         serviceTargets = urlTestTargets
+    }
+
+    // P2: Hysteria2 / QUIC-transport targets first try a QUIC handshake
+    // timing (direct UDP, same caliber as TCP Ping, no temporary service).
+    // Only the targets the handshake cannot measure fall through to the
+    // P0 HTTP probe through the temporary service below.
+    val quicTargets = serviceTargets.filter { LatencyRoutePolicy.requiresUrlTestForTcpPing(it) }
+    if (quicTargets.isNotEmpty()) {
+        val quicFailedTags = runQuicHandshakeBatch(quicTargets, timeoutMs, settings, onResult)
+        val quicTargetTags = quicTargets.map { it.tag }.toSet()
+        serviceTargets = serviceTargets.filter { it.tag !in quicTargetTags || it.tag in quicFailedTags }
+        if (serviceTargets.isEmpty()) return
     }
 
     // One extra port hosts the temporary service's Clash API (core urltest entry point).
@@ -430,6 +443,37 @@ private suspend fun SingBoxCore.runTcpingBatch(
         }
         jobs.awaitAll()
     }
+}
+
+/**
+ * P2: QUIC handshake timing batch (direct UDP, no temporary service).
+ * Returns the tags the handshake could not measure; those fall back to
+ * the P0 HTTP probe through the temporary service.
+ */
+private suspend fun SingBoxCore.runQuicHandshakeBatch(
+    targets: List<Outbound>,
+    timeoutMs: Int,
+    settings: AppSettings,
+    onResult: (tag: String, latency: Long) -> Unit
+): Set<String> {
+    val failedTags = Collections.synchronizedSet(mutableSetOf<String>())
+    val semaphore = Semaphore(settings.latencyTestConcurrency)
+    coroutineScope {
+        val jobs = targets.map { target ->
+            async {
+                semaphore.withPermit {
+                    val latency = QuicHandshakeProbe.quicHandshakePing(context, target, timeoutMs)
+                    if (latency > 0) {
+                        onResult(target.tag, latency)
+                    } else {
+                        failedTags.add(target.tag)
+                    }
+                }
+            }
+        }
+        jobs.awaitAll()
+    }
+    return failedTags
 }
 
 private fun SingBoxCore.allocateMultipleLocalPorts(count: Int): List<Int> {

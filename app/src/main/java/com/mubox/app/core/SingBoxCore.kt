@@ -395,12 +395,29 @@ class SingBoxCore private constructor(context: Context) {
         val url = AppSettings.requireLatencyTestUrl(finalSettings.latencyTestUrl)
         val timeoutMs = finalSettings.latencyTestTimeout
 
-        // TCP Ping is a physical TCP connect. UDP-only and QUIC routes use the
-        // core URL Test path so they measure the proxy's actual routed request.
+        // TCP Ping is a physical TCP connect. UDP-only and QUIC routes
+        // first try a QUIC handshake timing (P2, same caliber as TCP
+        // Ping); when the handshake cannot measure the node they fall
+        // back to the URL Test path through the temporary service.
         val actualMethod = LatencyRoutePolicy.resolve(finalSettings.latencyTestMethod, outbound)
         if (actualMethod == LatencyTestMethod.TCP_PING) {
             val prepared = prepareLatencyProbeTarget(outbound) ?: return@withContext -1L
             return@withContext LatencyProbe.tcpPing(context, prepared.server, prepared.serverPort, timeoutMs)
+        }
+
+        // P2: Hysteria2 / QUIC-transport nodes first try a QUIC handshake
+        // timing (direct UDP, same caliber as TCP Ping). On failure fall
+        // through to the P0 HTTP probe through the temporary service; the
+        // HTTP probe stays the fallback, not a timeout.
+        // (prepareLatencyProbeTarget runs again inside
+        // testWithLocalHttpProxy when the handshake fails; the extra pass
+        // is a pure config transform.)
+        if (LatencyRoutePolicy.requiresUrlTestForTcpPing(outbound)) {
+            val prepared = prepareLatencyProbeTarget(outbound)
+            if (prepared != null) {
+                val quicLatency = QuicHandshakeProbe.quicHandshakePing(context, prepared, timeoutMs)
+                if (quicLatency > 0) return@withContext quicLatency
+            }
         }
 
         return@withContext try {
