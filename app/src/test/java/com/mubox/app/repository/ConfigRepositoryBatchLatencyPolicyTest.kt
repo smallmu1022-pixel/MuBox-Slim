@@ -223,7 +223,9 @@ class ConfigRepositoryBatchLatencyPolicyTest {
         val source = listOf(
             Outbound(type = "vless", tag = "tested", detour = "profile-b::front")
         )
-        val protectedNodeIds = setOf(ConfigRepository.stableNodeId("profile-b", "New-HTTP"))
+        val protectedNodeIds = setOf(
+            ConfigRepository.nodeFingerprintId(Outbound(type = "http", tag = "New-HTTP"))
+        )
 
         val resolved = ConfigRepository.resolveLatencyRuntimeDetours(
             sourceProfileId = "profile-a",
@@ -232,7 +234,14 @@ class ConfigRepositoryBatchLatencyPolicyTest {
                 MeteredNodeConfigGuard.isProtectedNodeReference(
                     sourceProfileId = profileId,
                     reference = reference,
-                    protectedNodeIds = protectedNodeIds
+                    protectedNodeIds = protectedNodeIds,
+                    resolveNodeId = { targetProfileId, targetTag ->
+                        if (targetProfileId == "profile-b" && targetTag == "New-HTTP") {
+                            protectedNodeIds.single()
+                        } else {
+                            null
+                        }
+                    }
                 )
             }
         ) { profileId ->
@@ -260,7 +269,9 @@ class ConfigRepositoryBatchLatencyPolicyTest {
             Outbound(type = "socks", tag = "safe"),
             Outbound(type = "http", tag = "New-HTTP")
         )
-        val protectedNodeIds = setOf(ConfigRepository.stableNodeId("profile-a", "New-HTTP"))
+        val protectedNodeIds = setOf(
+            ConfigRepository.nodeFingerprintId(Outbound(type = "http", tag = "New-HTTP"))
+        )
 
         val resolved = ConfigRepository.resolveLatencyRuntimeDetours(
             sourceProfileId = "profile-a",
@@ -269,7 +280,14 @@ class ConfigRepositoryBatchLatencyPolicyTest {
                 MeteredNodeConfigGuard.isProtectedNodeReference(
                     sourceProfileId = profileId,
                     reference = reference,
-                    protectedNodeIds = protectedNodeIds
+                    protectedNodeIds = protectedNodeIds,
+                    resolveNodeId = { targetProfileId, targetTag ->
+                        if (targetProfileId == "profile-a" && targetTag == "New-HTTP") {
+                            protectedNodeIds.single()
+                        } else {
+                            null
+                        }
+                    }
                 )
             },
             loadProfileOutbounds = { null }

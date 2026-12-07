@@ -51,6 +51,7 @@ data class DnsConfig(
     @JsonAdapter(UInt32JsonAdapter::class)
     @SerializedName("cache_capacity") val cacheCapacity: Long? = null,
     @SerializedName("client_subnet") val clientSubnet: String? = null,
+    @SerializedName("timeout") val timeout: String? = null,
     @SerializedName("fakeip") val fakeip: DnsFakeIpConfig? = null
 )
 

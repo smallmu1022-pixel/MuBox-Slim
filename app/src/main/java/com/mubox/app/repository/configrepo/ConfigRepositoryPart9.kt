@@ -517,7 +517,9 @@ internal suspend fun ConfigRepository.persistUpdatedNodeConfig(
             config.proxies.orEmpty().any { it.tag == node.name }
     ) { "Outbound not found: ${node.name}" }
     val (newConfig, finalTag) = replaceOutboundInConfig(config, node.name, newOutbound)
-    val updatedNodeId = ConfigRepository.stableNodeId(profileId, finalTag)
+    // replaceOutboundInConfig 只改 tag 与 tag 引用，不改端点字段，所以新 outbound 的
+    // 指纹就是重建后节点的 ID；纯改名时 updatedNodeId == node.id，下面的迁移分支不触发。
+    val updatedNodeId = ConfigRepository.nodeFingerprintId(newOutbound)
     val oldQualifiedReference = "$profileId::${node.name}"
     val newQualifiedReference = "$profileId::$finalTag"
     val oldBareNameIsUnique = allNodesSnapshot.count { it.name == node.name } == 1
@@ -791,9 +793,10 @@ internal suspend fun ConfigRepository.refreshNodesAfterNodeMutation(
 ): List<NodeUi> {
     val oldNodes = profileNodes[profileId] ?: _nodes.value
     val latencyById = oldNodes.associate { it.id to it.latencyMs }
-    val updatedNodeId = ConfigRepository.stableNodeId(profileId, newTag)
     val originalLatency = oldNodes.find { it.id == oldNodeId }?.latencyMs
     val newNodes = extractNodesFromConfig(newConfig, profileId)
+    // 从重建后的节点按新 tag 取 ID：纯改名时 ID 不变，端点变化时取到新指纹。
+    val updatedNodeId = newNodes.firstOrNull { it.name == newTag }?.id
     val mergedNodes = mergeMutatedNodeLatencies(
         newNodes = newNodes,
         latencyById = latencyById,
@@ -810,7 +813,7 @@ internal suspend fun ConfigRepository.refreshNodesAfterNodeMutation(
 internal fun ConfigRepository.mergeMutatedNodeLatencies(
     newNodes: List<NodeUi>,
     latencyById: Map<String, Long?>,
-    updatedNodeId: String,
+    updatedNodeId: String?,
     originalLatency: Long?
 ): List<NodeUi> {
     return newNodes.map { nodeItem ->
@@ -904,7 +907,7 @@ internal fun ConfigRepository.findAvailablePort(startPort: Int): Int {
 
 internal fun ConfigRepository.cleanup() {
     scope.cancel()
-    ConfigRepository.nodeIdCache.clear()
+    // 节点 ID 无缓存（item 2/6：指纹为纯函数），无需清理。
     configCache.clear()
     configCacheAccessTimes.clear()
     profileNodes.clear()

@@ -89,6 +89,11 @@ internal fun ProxyOnlyService.startRuntimeCommandClient() {
     connectionStormGuard.clear()
     activeRuntimeConnectionIds.clear()
     healthSignalAggregator.clearDnsFailures()
+    // L2: if a previous run left the store on the fallback upstream (service
+    // restart in the same process), resume probing the primary for switch-back;
+    // the loop died with the old scope, and a healthy backup emits no signal
+    // that would restart it.
+    resumeRemoteDnsSwitchBackIfNeeded()
     val options = createRuntimeCommandOptions()
     val client = Libbox.newCommandClient(object : CommandClientHandler {
         override fun connected() = Unit
@@ -170,11 +175,85 @@ internal fun ProxyOnlyService.handleKernelLogForSameNodeRecovery(message: String
             layer = SameNodeFailureLayer.PROXY,
             trigger = "active_probe_failed:${signal.outboundTag.orEmpty()}"
         )
-        HealthSignalKind.REMOTE_DNS_TIMEOUT -> submitSameNodeRecovery(
-            layer = SameNodeFailureLayer.DNS,
-            trigger = "dns_remote_timeout"
-        )
+        HealthSignalKind.REMOTE_DNS_TIMEOUT -> {
+            // L2: remote-DNS fallback owns this signal when it can act (or a
+            // switch is already decided/in flight). Proxy mode has no node-
+            // switch path, so the gate only suppresses the same-node recovery
+            // restart; the fallback switch regenerates the config instead.
+            // Proxy mode has no startup/network grace or recent-traffic
+            // plumbing at base, so the monitor's cooldown/budget gates and
+            // the running checks in remoteDnsCanSwitchNow are the protection
+            // here; the signal itself evidences live failing queries.
+            val settings = remoteDnsSettings()
+            if (
+                RemoteDnsHealthMonitor.shouldPreferDnsFallback(
+                    signal,
+                    settings,
+                    SystemClock.elapsedRealtime()
+                )
+            ) {
+                RemoteDnsHealthMonitor.onRemoteDnsTimeout(
+                    signal = signal,
+                    settings = settings,
+                    scope = serviceScope,
+                    canSwitchNow = { remoteDnsCanSwitchNow() },
+                    onSwitchRequested = { target -> executeRemoteDnsSwitch(target) }
+                )
+                return
+            }
+            submitSameNodeRecovery(
+                layer = SameNodeFailureLayer.DNS,
+                trigger = "dns_remote_timeout"
+            )
+        }
     }
+}
+
+/** Synchronous settings snapshot for the DNS-fallback gate. */
+internal fun ProxyOnlyService.remoteDnsSettings(): AppSettings {
+    return SettingsRepository.getInstance(applicationContext).settings.value
+}
+
+/** L2 switch guard: only restart the core while the proxy is actually running. */
+internal fun ProxyOnlyService.remoteDnsCanSwitchNow(): Boolean {
+    return isRunning && !isStarting && !isStopping
+}
+
+/**
+ * L2 switch execution (proxy): clear the aggregator's pre-switch failures,
+ * regenerate the running config (which reads the flipped store), then queue a
+ * core restart. Returns false when the switch could not be executed, so the
+ * monitor rolls the store back. When the proxy is not running, the store flip
+ * is the persistence — the next start picks it up — so return true without
+ * restarting.
+ */
+internal suspend fun ProxyOnlyService.executeRemoteDnsSwitch(target: DnsUpstream): Boolean {
+    if (!isRunning || isStarting || isStopping) {
+        Log.i(TAG, "Remote DNS switch to $target: proxy not running, upstream persisted for next start")
+        return true
+    }
+    healthSignalAggregator.clearDnsFailures()
+    val generationResult = ConfigRepository.getInstance(applicationContext).generateConfigFile()
+        ?: run {
+            Log.e(TAG, "Remote DNS switch to $target failed: config regeneration returned null")
+            return false
+        }
+    val restarted = queueCoreRestart(generationResult.path, setNonResourceRecoveryIntent(false))
+    Log.i(
+        TAG,
+        "Remote DNS switch to $target: regenerated ${generationResult.path}, core restart queued=$restarted"
+    )
+    return restarted
+}
+
+/** L2: resume the switch-back probe loop after a (re)start while on fallback. */
+internal fun ProxyOnlyService.resumeRemoteDnsSwitchBackIfNeeded() {
+    RemoteDnsHealthMonitor.resumeSwitchBackIfNeeded(
+        settings = remoteDnsSettings(),
+        scope = serviceScope,
+        canSwitchNow = { remoteDnsCanSwitchNow() },
+        onSwitchRequested = { target -> executeRemoteDnsSwitch(target) }
+    )
 }
 
 @Suppress("CognitiveComplexMethod", "ComplexCondition")
@@ -436,6 +515,19 @@ internal fun ProxyOnlyService.recordSameNodeRecoveryStage(
     )
 }
 
+/**
+ * 代理模式节点状态去重（item 6/6）：只有 tag 或显示名变了，才需要把状态刷到
+ * VpnStateStore / 远程状态 / 通知。label 可空（映射里没有名字时就是 tag 本身；
+ * resolveRuntimeNodeLabel 只在 tag 为空时返回 null，而这里 concreteTag 非空）。
+ * 未知按“需要刷”处理（lastApplied 为空一定返回 true），不静默丢状态。
+ */
+internal fun shouldApplyRuntimeNodeStatus(
+    lastAppliedTag: String?,
+    lastAppliedLabel: String?,
+    concreteTag: String,
+    label: String?
+): Boolean = lastAppliedTag != concreteTag || lastAppliedLabel != label
+
 internal fun ProxyOnlyService.handleRuntimeGroups(groups: OutboundGroupIterator?) {
     if (!isRunning || isStopping) return
     groups ?: return
@@ -450,9 +542,17 @@ internal fun ProxyOnlyService.handleRuntimeGroups(groups: OutboundGroupIterator?
     }
     val concreteTag = CommandManager.resolveConcreteGroupSelection("PROXY", groupSelectedOutbounds) ?: return
     if (SelectorManager.isSelectionPending()) return
-    VpnStateStore.setActiveLabel(
-        resolveRuntimeNodeLabel(concreteTag, NodeProtectionStore.runtimeMappings())
-    )
+    val label = resolveRuntimeNodeLabel(concreteTag, NodeProtectionStore.runtimeMappings())
+    // 空闲去重（item 6/6）：节点（tag + 显示名）没变时，跳过 label / 远程状态 /
+    // 通知的三连刷新。内核 groups 回调本身仍会来（每次回调都先更新了内存里的
+    // 选择表），只是下游不再反复刷同一份状态。节点切换、改名都会让 tag/label
+    // 变化，该刷的还是会刷；首次回调 lastApplied 为空，一定会刷。
+    if (!shouldApplyRuntimeNodeStatus(lastAppliedRuntimeNodeTag, lastAppliedRuntimeNodeLabel, concreteTag, label)) {
+        return
+    }
+    lastAppliedRuntimeNodeTag = concreteTag
+    lastAppliedRuntimeNodeLabel = label
+    VpnStateStore.setActiveLabel(label)
     notifyRemoteState(state = ServiceState.RUNNING)
     requestNotificationUpdate(force = false)
 }

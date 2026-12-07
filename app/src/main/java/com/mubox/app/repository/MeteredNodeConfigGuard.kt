@@ -84,13 +84,20 @@ internal object MeteredNodeConfigGuard {
         }
     }
 
+    /**
+     * resolveNodeId 把 "profileId::tag" / 裸 tag 解析成节点 ID（端点指纹，item 2/6）。
+     * 指纹只能从 outbound 算出，调用方用目标配置解析；解析不到（节点已删、配置读不到）
+     * 时按“非受保护”处理——与旧方案一致：旧方案对不存在的节点算出的 UUID 本来也
+     * 不在受保护集合里。
+     */
     fun findSourceConfigViolations(
         config: SingBoxConfig,
         sourceProfileId: String,
         protectedNodeIds: Set<String>,
         includeGroupReferences: Boolean,
         includeDeclaredNodes: Boolean = includeGroupReferences,
-        allowedProtectedNodeId: String? = null
+        allowedProtectedNodeId: String? = null,
+        resolveNodeId: ((profileId: String, tag: String) -> String?)? = null
     ): List<String> {
         if (protectedNodeIds.isEmpty()) return emptyList()
 
@@ -104,7 +111,8 @@ internal object MeteredNodeConfigGuard {
                     sourceProfileId = sourceProfileId,
                     reference = reference,
                     protectedNodeIds = protectedNodeIds,
-                    allowedProtectedNodeId = allowedProtectedNodeId
+                    allowedProtectedNodeId = allowedProtectedNodeId,
+                    resolveNodeId = resolveNodeId
                 )
             }
         }
@@ -114,7 +122,8 @@ internal object MeteredNodeConfigGuard {
         sourceProfileId: String,
         reference: String?,
         protectedNodeIds: Set<String>,
-        allowedProtectedNodeId: String? = null
+        allowedProtectedNodeId: String? = null,
+        resolveNodeId: ((profileId: String, tag: String) -> String?)? = null
     ): Boolean {
         val normalized = reference?.trim().orEmpty()
         val targetNodeId = when {
@@ -124,8 +133,11 @@ internal object MeteredNodeConfigGuard {
                 val parts = normalized.split("::", limit = 2)
                 val targetProfileId = if (parts.size == 2) parts[0].trim() else sourceProfileId
                 val targetTag = if (parts.size == 2) parts[1].trim() else normalized
-                ConfigRepository.stableNodeId(targetProfileId, targetTag)
-                    .takeIf { targetProfileId.isNotBlank() && targetTag.isNotBlank() }
+                if (targetProfileId.isBlank() || targetTag.isBlank()) {
+                    null
+                } else {
+                    resolveNodeId?.invoke(targetProfileId, targetTag)
+                }
             }
         }
         return targetNodeId != null &&

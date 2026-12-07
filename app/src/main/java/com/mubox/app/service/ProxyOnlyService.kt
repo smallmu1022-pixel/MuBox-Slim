@@ -13,6 +13,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -76,6 +77,19 @@ class ProxyOnlyService : Service() {
 
         internal const val PORT_WAIT_TIMEOUT_MS = 5000L
         internal const val PORT_CHECK_INTERVAL_MS = 100L
+
+        // 代理模式通知速度刷新防抖（item 6/6；实际 notify 节奏，内核状态本身仍每 1 秒推一次）：
+        // 前台亮屏有流量 900ms（不变）；灭屏 10 秒；App 在后台 30 秒。
+        // 无流量时不靠防抖——requestNotificationUpdate 直接跳过重复刷新，
+        // 等流量恢复再发；流量恢复时上次发出已是旧时间，防抖直接放行，不拖延。
+        internal const val PROXY_FOREGROUND_NOTIFICATION_DEBOUNCE_MS = 900L
+        internal const val PROXY_SCREEN_OFF_NOTIFICATION_DEBOUNCE_MS = 10_000L
+        internal const val PROXY_BACKGROUND_NOTIFICATION_DEBOUNCE_MS = 30_000L
+
+        internal fun proxyNotificationDebounceMs(screenOn: Boolean, appInForeground: Boolean): Long =
+            if (!appInForeground) PROXY_BACKGROUND_NOTIFICATION_DEBOUNCE_MS
+            else if (screenOn) PROXY_FOREGROUND_NOTIFICATION_DEBOUNCE_MS
+            else PROXY_SCREEN_OFF_NOTIFICATION_DEBOUNCE_MS
 
         const val ACTION_START = "com.mubox.app.START"
         const val ACTION_STOP = "com.mubox.app.STOP"
@@ -157,7 +171,7 @@ class ProxyOnlyService : Service() {
     internal val sameNodeRecoveryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile internal var sameNodeRecoveryJob: Job? = null
 
-    internal val notificationUpdateDebounceMs: Long = 900L
+    internal val notificationUpdateDebounceMs: Long = PROXY_FOREGROUND_NOTIFICATION_DEBOUNCE_MS
     internal val lastNotificationUpdateAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile internal var notificationUpdateJob: Job? = null
     @Volatile internal var suppressNotificationUpdates = false
@@ -169,6 +183,17 @@ class ProxyOnlyService : Service() {
     // 内容没变时跳过重发，避免系统重画通知打断通知栏长按/展开动画；
     // 机制与 VpnNotificationManager 的 lastPostedContentKey 相同。
     @Volatile internal var lastPostedProxyNotificationKey: String? = null
+
+    // 上次实际发出去的代理模式通知是否带流量、正文是否显示速度：
+    // 无流量时只在“从有流量变到 0”的那一次发，之后一直 0 且开关没变
+    // 就跳过刷新（正文反正不会变），等流量恢复再发。
+    @Volatile internal var lastPostedProxyHadTraffic: Boolean = false
+    @Volatile internal var lastPostedProxyShowSpeed: Boolean = true
+
+    // 上次经内核 groups 回调确认的节点（tag + 显示名）：没变时跳过
+    // VpnStateStore / 远程状态 / 通知的三连刷新，空闲不再反复刷节点状态。
+    @Volatile internal var lastAppliedRuntimeNodeTag: String? = null
+    @Volatile internal var lastAppliedRuntimeNodeLabel: String? = null
 
     internal val lastPrepareRestartAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     internal val prepareRestartDebounceMs: Long = 1500L
@@ -614,7 +639,7 @@ class ProxyOnlyService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             hasForegroundStarted.set(true)
-            lastPostedProxyNotificationKey = proxyOnlyNotificationContentKey(notification)
+            markProxyNotificationPosted(proxyOnlyNotificationContentKey(notification))
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to call startForeground", e)
@@ -628,6 +653,24 @@ class ProxyOnlyService : Service() {
         val title = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         return "$title\u0000$text"
+    }
+
+    // :bg 进程没有 ScreenStateManager：屏幕直接问 PowerManager（取不到按亮屏，
+    // 未知按允许，不丢数据）；App 前后台由主进程经 AIDL notifyAppLifecycle 同步
+    // 到 SingBoxIpcHub，见 AppLifecycleObserver。
+    private fun isScreenOn(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return powerManager?.isInteractive ?: true
+    }
+
+    private fun isAppInForeground(): Boolean = SingBoxIpcHub.isAppForeground()
+
+    // 只有真正发出去了才更新“上次发出”的记录（内容相同被去重 early-return
+    // 时不更新）；无流量跳过规则和后台防抖都以它为准。
+    private fun markProxyNotificationPosted(contentKey: String) {
+        lastPostedProxyNotificationKey = contentKey
+        lastPostedProxyHadTraffic = currentUploadSpeed > 0L || currentDownloadSpeed > 0L
+        lastPostedProxyShowSpeed = showNotificationSpeed
     }
 
     internal fun updateNotification() {
@@ -652,16 +695,16 @@ class ProxyOnlyService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
                 hasForegroundStarted.set(true)
-                lastPostedProxyNotificationKey = contentKey
+                markProxyNotificationPosted(contentKey)
             }.onFailure { e ->
                 Log.w(TAG, "Failed to call startForeground, fallback to notify()", e)
                 manager.notify(NOTIFICATION_ID, notification)
-                lastPostedProxyNotificationKey = contentKey
+                markProxyNotificationPosted(contentKey)
             }
         } else {
             runCatching {
                 manager.notify(NOTIFICATION_ID, notification)
-                lastPostedProxyNotificationKey = contentKey
+                markProxyNotificationPosted(contentKey)
             }.onFailure { e ->
                 Log.w(TAG, "Failed to update notification via notify()", e)
             }
@@ -671,6 +714,17 @@ class ProxyOnlyService : Service() {
     internal fun requestNotificationUpdate(force: Boolean = false) {
         if (suppressNotificationUpdates) return
         if (isStopping) return
+        // 无流量时跳过重复刷新：速度一直是 0、上次发的也是 0、正文开关没变，
+        // 正文和上次完全一样（updateNotification 的内容 key 去重本来也会跳过），
+        // 这里连防抖任务都不排，等流量恢复再发。从有流量变到 0 的那一次不跳过，
+        // 让通知先把速度落到 0 B/s；force（节点切换、开关切换等）也不跳过；
+        // 还没进过前台时不跳过，保证首次通知一定发出去。
+        val hasTraffic = currentUploadSpeed > 0L || currentDownloadSpeed > 0L
+        if (!force && hasForegroundStarted.get() && !hasTraffic && !lastPostedProxyHadTraffic &&
+            showNotificationSpeed == lastPostedProxyShowSpeed
+        ) {
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val last = lastNotificationUpdateAtMs.get()
 
@@ -682,7 +736,7 @@ class ProxyOnlyService : Service() {
             return
         }
 
-        val delayMs = (notificationUpdateDebounceMs - (now - last)).coerceAtLeast(0L)
+        val delayMs = (proxyNotificationDebounceMs(isScreenOn(), isAppInForeground()) - (now - last)).coerceAtLeast(0L)
         if (delayMs <= 0L) {
             lastNotificationUpdateAtMs.set(now)
             notificationUpdateJob?.cancel()
@@ -772,6 +826,10 @@ class ProxyOnlyService : Service() {
         notificationUpdateJob = null
         hasForegroundStarted.set(false)
         lastPostedProxyNotificationKey = null
+        lastPostedProxyHadTraffic = false
+        lastPostedProxyShowSpeed = true
+        lastAppliedRuntimeNodeTag = null
+        lastAppliedRuntimeNodeLabel = null
         suppressNotificationUpdates = true
         runCatching { serviceSupervisorJob.cancel() }
         runCatching { cleanupSupervisorJob.cancel() }

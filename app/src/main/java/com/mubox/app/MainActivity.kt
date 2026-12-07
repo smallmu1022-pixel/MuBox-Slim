@@ -216,7 +216,7 @@ fun SingBoxApp() {
                         val name = uri.getQueryParameter("name")
                             ?: importedSubscriptionDefaultName
                         val intervalStr = uri.getQueryParameter("interval")
-                        val interval = intervalStr?.toIntOrNull() ?: 0
+                        val interval = intervalStr?.toIntOrNull() ?: 1440
 
                         if (!url.isNullOrBlank()) {
                             DeepLinkHandler.setPendingSubscriptionImport(name, url, interval)

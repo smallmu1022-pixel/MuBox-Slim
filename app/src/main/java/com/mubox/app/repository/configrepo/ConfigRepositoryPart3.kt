@@ -369,7 +369,7 @@ internal fun ConfigRepository.createNodeUi(
         group = "Default"
     }
 
-    val id = ConfigRepository.stableNodeId(profileId, outbound.tag)
+    val id = ConfigRepository.nodeFingerprintId(outbound)
     val meteredProtected = isNodeMeteredProtected(id)
 
     return NodeUi(

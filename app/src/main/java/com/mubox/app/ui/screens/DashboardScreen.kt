@@ -93,6 +93,9 @@ fun DashboardScreen(
     val exitIpState by viewModel.exitIpState.collectAsStateWithLifecycle()
     val dataPlaneReadiness by viewModel.dataPlaneReadiness.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    // 速度采样暂停时（灭屏/切后台）显示 "-/s"，不把暂停前的旧速度当成实时值；
+    // 恢复采样后第一条新样本到达前也显示 "-/s"，约 1 秒。
+    val isSpeedStale by viewModel.isSpeedStale.collectAsStateWithLifecycle()
     val todayProxyTotal by viewModel.todayProxyTotal.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
@@ -418,8 +421,8 @@ fun DashboardScreen(
                     refusedText = stringResource(R.string.common_refused)
                 )
                 InfoCard(
-                    uploadSpeed = if (isConnected) "${formatBytes(stats.uploadSpeed)}/s" else "-/s",
-                    downloadSpeed = if (isConnected) "${formatBytes(stats.downloadSpeed)}/s" else "-/s",
+                    uploadSpeed = if (isConnected && !isSpeedStale) "${formatBytes(stats.uploadSpeed)}/s" else "-/s",
+                    downloadSpeed = if (isConnected && !isSpeedStale) "${formatBytes(stats.downloadSpeed)}/s" else "-/s",
                     ping = pingText,
                     isPingLoading = isPingLoading,
                     onPingClick = if (isConnected) {

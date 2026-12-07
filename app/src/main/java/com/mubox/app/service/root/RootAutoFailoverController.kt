@@ -461,6 +461,11 @@ internal object RootFailoverPlanner {
                 urlTestResults = delaysBySelectTag,
                 treatCurrentAsFailed = true
             )
+            // 以 outcome 为准决定是否切换，不能只看 alternativeTag 是否为空：
+            // PREFER_RECONNECT_CURRENT 也会带 alternativeTag（供日志），但不得切。
+            if (evaluation.outcome != NodeAutoFailoverPolicy.ProbeOutcome.CURRENT_FAILED_WITH_ALTERNATIVE) {
+                return@mapNotNull null
+            }
             val selectTag = evaluation.alternativeTag ?: return@mapNotNull null
             val candidate = available.firstOrNull { it.selectTag == selectTag } ?: return@mapNotNull null
             RootFailoverSwitchPlan(

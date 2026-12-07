@@ -15,7 +15,7 @@ class ProfileDnsPreResolveUiTest {
         val viewModelSource = File("src/main/java/com/mubox/app/viewmodel/ProfilesViewModel.kt")
             .readText(Charsets.UTF_8)
 
-        assertTrue(dialogSource.contains("initialDnsPreResolve: Boolean = false"))
+        assertTrue(dialogSource.contains("initialDnsPreResolve: Boolean = true"))
         assertTrue(dialogSource.contains("R.string.profiles_dns_preresolve"))
         assertTrue(dialogSource.contains("DnsResolver.DOH_CLOUDFLARE"))
         assertTrue(dialogSource.contains("DnsResolver.DOH_GOOGLE"))

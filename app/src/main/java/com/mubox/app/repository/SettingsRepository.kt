@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class PerAppPolicyUpdateResult(
     val changed: Boolean,
@@ -46,47 +48,7 @@ class SettingsRepository(context: Context) {
 
     private val settingsStore = SettingsStore.getInstance(context)
 
-    fun getDefaultRuleSets(): List<RuleSet> {
-        val geositeBase = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set"
-        val geoipBase = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set"
-        return listOf(
-            RuleSet(
-                tag = "geosite-cn",
-                type = RuleSetType.REMOTE,
-                url = "$geositeBase/geosite-cn.srs",
-                enabled = false,
-                outboundMode = RuleSetOutboundMode.DIRECT
-            ),
-            RuleSet(
-                tag = "geoip-cn",
-                type = RuleSetType.REMOTE,
-                url = "$geoipBase/geoip-cn.srs",
-                enabled = false,
-                outboundMode = RuleSetOutboundMode.DIRECT
-            ),
-            RuleSet(
-                tag = "geosite-geolocation-!cn",
-                type = RuleSetType.REMOTE,
-                url = "$geositeBase/geosite-geolocation-!cn.srs",
-                enabled = false,
-                outboundMode = RuleSetOutboundMode.PROXY
-            ),
-            RuleSet(
-                tag = "geosite-category-ads-all",
-                type = RuleSetType.REMOTE,
-                url = "$geositeBase/geosite-category-ads-all.srs",
-                enabled = false,
-                outboundMode = RuleSetOutboundMode.BLOCK
-            ),
-            RuleSet(
-                tag = "geosite-private",
-                type = RuleSetType.REMOTE,
-                url = "$geositeBase/geosite-private.srs",
-                enabled = false,
-                outboundMode = RuleSetOutboundMode.DIRECT
-            )
-        )
-    }
+    fun getDefaultRuleSets(): List<RuleSet> = buildDefaultRuleSets()
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
 
@@ -300,6 +262,21 @@ class SettingsRepository(context: Context) {
         updateSettingsAndNotifyRestart { it.copy(remoteDns = value) }
     }
 
+    suspend fun setRemoteDnsFallbackEnabled(value: Boolean) {
+        updateSettingsAndNotifyRestart { it.copy(remoteDnsFallbackEnabled = value) }
+    }
+
+    suspend fun setRemoteDnsFallbackUrl(value: String) {
+        // Do NOT use ConfigRepository.normalizeRemoteDns here: it defaults to
+        // 1.1.1.1 (the primary), not the fallback, and does no validation.
+        val normalized = value.trim().ifBlank { AppSettings.DEFAULT_REMOTE_DNS_FALLBACK }
+        updateSettingsAndNotifyRestart { it.copy(remoteDnsFallbackUrl = normalized) }
+    }
+
+    suspend fun setDnsQueryTimeoutSec(value: Int) {
+        updateSettingsAndNotifyRestart { it.copy(dnsQueryTimeoutSec = value.coerceIn(3, 10)) }
+    }
+
     suspend fun setFakeDnsEnabled(value: Boolean) {
         updateSettingsAndNotifyRestart { it.copy(fakeDnsEnabled = value) }
     }
@@ -447,6 +424,25 @@ class SettingsRepository(context: Context) {
         return persisted
     }
 
+    /**
+     * 节点 ID 迁移（item 2/6）：把设置里按旧 ID key 的引用一次性改写成新指纹 ID。
+     * 返回 false 表示持久化失败，调用方下次启动重试。
+     */
+    suspend fun migrateNodeIds(idMapping: Map<String, String>): Boolean {
+        if (idMapping.isEmpty()) return true
+        var changed = false
+        val persisted = settingsStore.updateSettingsAndWait { current ->
+            val updated = com.mubox.app.repository.migrateNodeIdsInSettings(
+                settings = current,
+                idMapping = idMapping
+            )
+            changed = updated != current
+            updated
+        }
+        if (persisted && changed) notifyRestartRequired()
+        return persisted
+    }
+
     suspend fun removeInvalidRoutingReferences(
         validProfileIds: Set<String>,
         validNodeIds: Set<String>,
@@ -499,6 +495,112 @@ class SettingsRepository(context: Context) {
         return settings.value.ruleSets
     }
 
+    suspend fun setDefaultRuleSetsBootstrappedTags(tags: Set<String>) {
+        settingsStore.updateSettingsAndWait { it.copy(defaultRuleSetsBootstrappedTags = tags) }
+    }
+
+    suspend fun markDefaultRuleSetBootstrapped(tag: String) {
+        settingsStore.updateSettingsAndWait { current ->
+            val tags: Set<String>? = current.defaultRuleSetsBootstrappedTags
+            val updated = (tags ?: emptySet()) + tag
+            if (updated == tags) current else current.copy(defaultRuleSetsBootstrappedTags = updated)
+        }
+    }
+
+    /**
+     * First-install bootstrap: download the five default rule sets and enable
+     * each one as its file lands, so a new install has working smart-split
+     * rules without opening the rule set screen. Runs on Dispatchers.IO from
+     * the main-process startup hook; failure only logs (offline stays
+     * disabled and retries next startup). Existing users are never touched:
+     * their stored rows are claimed by the v16 migration, and the backstop
+     * below claims any unmarked non-seed list (e.g. from a pre-v16 backup
+     * import). A tag the user manually disables after it was enabled is
+     * already in the marker set, so it is never re-processed.
+     */
+    suspend fun bootstrapDefaultRuleSets() = withContext(Dispatchers.IO) {
+        val defaults = getDefaultRuleSets()
+        val defaultTags = defaults.map { it.tag }.toSet()
+        val bootstrapped = currentBootstrappedTags()
+        if (bootstrapped.containsAll(defaultTags)) return@withContext
+
+        val ruleSetRepo = RuleSetRepository.getInstance(context)
+        val current = getRuleSets()
+        // Old-user backstop: the v16 migration already claims stored rows, but
+        // a settings backup imported from a pre-v16 app carries no marker, so
+        // claim here instead of touching the user's rule sets. Gated on an
+        // empty marker: a fresh install with a partially bootstrapped set
+        // must NOT be claimed, or the remaining tags would never be retried.
+        if (bootstrapped.isEmpty() && current.isNotEmpty() && !isPureSeedState(current) { ruleSet ->
+                runCatching { ruleSetRepo.prefetchRuleSet(ruleSet, allowNetwork = false) }.getOrDefault(false)
+            }) {
+            Log.i("SettingsRepository", "Claiming existing rule sets as bootstrapped (pre-v16 install)")
+            setDefaultRuleSetsBootstrappedTags(defaultTags)
+            return@withContext
+        }
+
+        // Pure-seed state (or an empty list): seed the defaults first. Seeding
+        // keeps the entries disabled until each file is verified, because
+        // setRuleSets forces enabled=false without a verified local file.
+        if (current.isEmpty()) {
+            setRuleSets(defaults, notify = false)
+        }
+
+        for (ruleSet in defaults) {
+            if (ruleSet.tag in currentBootstrappedTags()) continue
+            val ready = runCatching {
+                ruleSetRepo.prefetchRuleSet(ruleSet, forceUpdate = false, allowNetwork = true)
+            }.getOrDefault(false)
+            if (!ready) {
+                Log.i("SettingsRepository", "Default rule set bootstrap deferred (offline or failed): ${ruleSet.tag}")
+                continue
+            }
+            // Re-read: the list may have changed while downloading. Match by
+            // tag, not id — getDefaultRuleSets() mints a fresh random id per
+            // call, so ids only match entries seeded from this same list.
+            val latest = getRuleSets().toMutableList()
+            val latestIndex = latest.indexOfFirst { it.tag == ruleSet.tag }
+            if (latestIndex == -1) {
+                // Deleted (or replaced by a settings import) while downloading:
+                // treat as user-owned and stop retrying instead of re-adding it.
+                Log.i("SettingsRepository", "Default rule set bootstrap: ${ruleSet.tag} no longer present, skipping")
+                markDefaultRuleSetBootstrapped(ruleSet.tag)
+                continue
+            }
+            val latestEntry = latest[latestIndex]
+            if (latestEntry.enabled) {
+                // Already enabled (e.g. by the RuleSetsScreen fallback in parallel).
+                markDefaultRuleSetBootstrapped(ruleSet.tag)
+                continue
+            }
+            if (!isSameRuleSetSource(latestEntry, ruleSet)) {
+                // The user edited this entry while bootstrap was downloading:
+                // do not override their edit; treat the tag as user-owned.
+                Log.i("SettingsRepository", "Default rule set bootstrap: ${ruleSet.tag} was modified, skipping")
+                markDefaultRuleSetBootstrapped(ruleSet.tag)
+                continue
+            }
+            latest[latestIndex] = latestEntry.copy(enabled = true)
+            setRuleSets(latest, notify = false)
+            // setRuleSets re-validates with allowNetwork=false: if the file
+            // check fails it forces the entry back to disabled (e.g. a legacy
+            // cache file without a .source record). Only mark the tag when the
+            // entry is actually enabled, so the next startup retries it.
+            val enabledAfter = getRuleSets().firstOrNull { it.tag == ruleSet.tag }?.enabled == true
+            if (enabledAfter) {
+                markDefaultRuleSetBootstrapped(ruleSet.tag)
+            } else {
+                Log.w("SettingsRepository", "Default rule set bootstrap: ${ruleSet.tag} not enabled after write, will retry")
+            }
+        }
+    }
+
+    private fun currentBootstrappedTags(): Set<String> {
+        // Gson leaves a missing Set field null (it bypasses Kotlin defaults).
+        val tags: Set<String>? = settings.value.defaultRuleSetsBootstrappedTags
+        return tags ?: emptySet()
+    }
+
     suspend fun setAppGroups(value: List<AppGroup>): Boolean =
         updateSettingsAndNotifyRestart { it.copy(appGroups = value) }
 
@@ -512,6 +614,12 @@ class SettingsRepository(context: Context) {
     suspend fun setRuleSetAutoUpdateInterval(value: Int) {
         val normalized = com.mubox.app.service.RuleSetAutoUpdateWorker.Companion.normalizeIntervalMinutes(value)
         settingsStore.updateSettingsAndWait { it.copy(ruleSetAutoUpdateInterval = normalized) }
+    }
+
+    // item 4/6：合并后台任务记录规则集上次成功更新时间，供到期判断用。
+    // 旧版备份没有该字段时 Gson 读到 0，按“未知 -> 到期”处理，不跳过更新。
+    suspend fun setLastBackgroundRuleSetUpdateMs(value: Long) {
+        settingsStore.updateSettingsAndWait { it.copy(lastBackgroundRuleSetUpdateMs = value.coerceAtLeast(0L)) }
     }
 
     suspend fun setSubscriptionUpdateTimeout(value: Int) {
@@ -730,6 +838,88 @@ class SettingsRepository(context: Context) {
             }
         }
 
+        /**
+         * Pure seed-state check (unit-testable): a non-empty list is untouched
+         * seed data when no entry is enabled and no entry has a verified
+         * local file. Anything else means the user (or an earlier app
+         * version) has used rule sets, so the bootstrap must not touch the
+         * list. An empty list is not seed state — it means nothing was seeded
+         * yet, and the bootstrap seeds it.
+         */
+        internal inline fun isPureSeedState(
+            ruleSets: List<RuleSet>,
+            hasVerifiedLocalFile: (RuleSet) -> Boolean
+        ): Boolean {
+            if (ruleSets.isEmpty()) return false
+            return ruleSets.none { it.enabled } && ruleSets.none(hasVerifiedLocalFile)
+        }
+
+        /**
+         * Same rule-set source ignoring id and enabled: RuleSet.id is a fresh
+         * random UUID per getDefaultRuleSets() call, so two seeds of the same
+         * default never compare equal as whole objects.
+         */
+        internal fun isSameRuleSetSource(a: RuleSet, b: RuleSet): Boolean {
+            return a.tag == b.tag &&
+                a.type == b.type &&
+                a.format == b.format &&
+                a.url == b.url &&
+                a.path == b.path &&
+                a.outboundMode == b.outboundMode &&
+                a.outboundValue == b.outboundValue &&
+                a.inbounds == b.inbounds &&
+                a.autoUpdateInterval == b.autoUpdateInterval
+        }
+
+        /**
+         * The five default rule sets, all enabled: a new install wants them
+         * on (the startup bootstrap downloads each file and then enables it;
+         * setRuleSets keeps them disabled until the file is verified). Pure
+         * so unit tests can assert the defaults without an Android Context;
+         * getDefaultRuleSets() delegates to this.
+         */
+        internal fun buildDefaultRuleSets(): List<RuleSet> {
+            val geositeBase = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set"
+            val geoipBase = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set"
+            return listOf(
+                RuleSet(
+                    tag = "geosite-cn",
+                    type = RuleSetType.REMOTE,
+                    url = "$geositeBase/geosite-cn.srs",
+                    enabled = true,
+                    outboundMode = RuleSetOutboundMode.DIRECT
+                ),
+                RuleSet(
+                    tag = "geoip-cn",
+                    type = RuleSetType.REMOTE,
+                    url = "$geoipBase/geoip-cn.srs",
+                    enabled = true,
+                    outboundMode = RuleSetOutboundMode.DIRECT
+                ),
+                RuleSet(
+                    tag = "geosite-geolocation-!cn",
+                    type = RuleSetType.REMOTE,
+                    url = "$geositeBase/geosite-geolocation-!cn.srs",
+                    enabled = true,
+                    outboundMode = RuleSetOutboundMode.PROXY
+                ),
+                RuleSet(
+                    tag = "geosite-category-ads-all",
+                    type = RuleSetType.REMOTE,
+                    url = "$geositeBase/geosite-category-ads-all.srs",
+                    enabled = true,
+                    outboundMode = RuleSetOutboundMode.BLOCK
+                ),
+                RuleSet(
+                    tag = "geosite-private",
+                    type = RuleSetType.REMOTE,
+                    url = "$geositeBase/geosite-private.srs",
+                    enabled = true,
+                    outboundMode = RuleSetOutboundMode.DIRECT
+                )
+            )
+        }
+
         internal fun buildImportedSettings(
             current: AppSettings,
             imported: AppSettings,
@@ -750,11 +940,23 @@ class SettingsRepository(context: Context) {
                 fakeIpRange = normalizeFakeIpRange(imported),
                 // Fake DNS is permanently disabled: an old backup must not re-enable it.
                 fakeDnsEnabled = false,
+                // L2: a backup predates the fallback fields, so Gson reads a
+                // missing URL as null and a missing timeout as 0; normalize
+                // those here. The Boolean is left as imported on purpose:
+                // without a stored version, missing and explicitly-false are
+                // indistinguishable, and forcing true would override a user's
+                // explicit opt-out. Normal upgrades recover the true default
+                // through the version-gated SettingsStore migration instead.
+                remoteDnsFallbackUrl = normalizeRemoteDnsFallbackUrl(imported),
+                dnsQueryTimeoutSec = normalizeDnsQueryTimeoutSec(imported),
                 proxyPort = sanitizeProxyPort(imported.proxyPort),
                 latencyTestUrl = AppSettings.validateLatencyTestUrl(imported.latencyTestUrl)
                     ?: current.latencyTestUrl,
                 latencyTestConcurrency = sanitizeLatencyTestConcurrency(imported.latencyTestConcurrency),
                 ruleSetAutoUpdateInterval = normalizedRuleSetAutoUpdateInterval,
+                // 后台规则集更新时间戳是本机运行态，不随备份导入：用当前值，
+                // 避免导入未来时间戳导致规则集更新长期被判定为未到期。
+                lastBackgroundRuleSetUpdateMs = current.lastBackgroundRuleSetUpdateMs,
                 perAppPolicyRevision = if (
                     imported.vpnAppMode != current.vpnAppMode ||
                     PerAppVpnPolicy.parsePackageNames(imported.vpnAllowlist) !=
@@ -788,6 +990,19 @@ class SettingsRepository(context: Context) {
             return fakeIpRange?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_FAKE_IP_RANGE
         }
 
+        private fun normalizeRemoteDnsFallbackUrl(settings: AppSettings): String {
+            val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
+            return fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK
+        }
+
+        private fun normalizeDnsQueryTimeoutSec(settings: AppSettings): Int {
+            val value = settings.dnsQueryTimeoutSec
+            // Same rule as ConfigRepository.dnsTimeoutString: a missing stored
+            // value reads as 0 and maps to the 5s default, not the 3s minimum.
+            return if (value <= 0) 5 else value.coerceIn(3, 10)
+        }
+
 
         internal fun sanitizeProxyPort(value: Int): Int {
             return value.coerceIn(MIN_PROXY_PORT, MAX_PROXY_PORT)
@@ -798,5 +1013,6 @@ class SettingsRepository(context: Context) {
         }
     }
 }
+
 
 

@@ -238,6 +238,56 @@ internal fun canCommitTrafficSnapshot(snapshotGeneration: Long, clearCutoffGener
     return snapshotGeneration >= clearCutoffGeneration
 }
 
+/**
+ * 节点 ID 迁移用的纯函数（item 2/6）：把按旧 ID key 的流量统计改写成新指纹 ID。
+ * 同一端点在多个配置里出现时流量相加合并（上传/下载相加，lastUpdated 取最新，
+ * nodeName 取先非空）；未命中映射的旧 key 原样保留。
+ */
+internal fun mergeNodeTrafficStats(first: NodeTrafficStats, second: NodeTrafficStats): NodeTrafficStats {
+    fun addSaturating(current: Long, delta: Long): Long {
+        val safeCurrent = current.coerceAtLeast(0L)
+        val safeDelta = delta.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - safeCurrent < safeDelta) Long.MAX_VALUE else safeCurrent + safeDelta
+    }
+    return NodeTrafficStats(
+        nodeId = first.nodeId,
+        upload = addSaturating(first.upload, second.upload),
+        download = addSaturating(first.download, second.download),
+        lastUpdated = maxOf(first.lastUpdated, second.lastUpdated),
+        nodeName = first.nodeName?.takeIf { it.isNotBlank() } ?: second.nodeName
+    )
+}
+
+internal fun remapNodeTrafficStats(
+    stats: Map<String, NodeTrafficStats>,
+    idMapping: Map<String, String>
+): Map<String, NodeTrafficStats> {
+    if (idMapping.isEmpty()) return stats
+    val remapped = mutableMapOf<String, NodeTrafficStats>()
+    stats.forEach { (nodeId, entry) ->
+        val newId = idMapping[nodeId] ?: nodeId
+        val renamed = if (newId == nodeId) entry else entry.copy(nodeId = newId)
+        val existing = remapped[newId]
+        remapped[newId] = if (existing == null) renamed else mergeNodeTrafficStats(existing, renamed)
+    }
+    return remapped
+}
+
+internal fun remapDailyTrafficRecords(
+    records: Map<String, DailyTrafficRecord>,
+    idMapping: Map<String, String>
+): Map<String, DailyTrafficRecord> {
+    if (idMapping.isEmpty()) return records
+    return records.mapValues { (_, record) ->
+        DailyTrafficRecord(record.dateKey).apply {
+            proxyUploadBytes = record.proxyUploadBytes
+            proxyDownloadBytes = record.proxyDownloadBytes
+            nodeStats.putAll(remapNodeTrafficStats(record.nodeStats, idMapping))
+            appStats.putAll(record.appStats.mapValues { (_, appStats) -> appStats.copy() })
+        }
+    }
+}
+
 private fun nextTrafficGenerationAfter(generation: Long): Long {
     return if (generation == Long.MAX_VALUE) Long.MAX_VALUE else generation + 1L
 }
@@ -921,6 +971,66 @@ class TrafficRepository private constructor(context: Context) {
 
     fun saveStats() {
         saveScheduler.flush()
+    }
+
+    /**
+     * 节点 ID 迁移（item 2/6）：把 monthly / all-time / 按日记录里旧 ID 的 key 一次性
+     * 改写成新指纹 ID，同一端点在多个配置里出现时流量相加合并，然后全量落盘，
+     * 旧 ID 不再写回。先 flush() 把待落盘增量排空，再改写，避免落盘时把旧 ID
+     * 又合并回文件；落盘失败返回 false，内存不动，调用方下次启动重试。
+     * 残留竞态：:bg 进程若在迁移前已加载旧快照，其旧 ID 增量可能在迁移后又
+     * 合并回文件（仅流量统计可见的孤儿条目，月结后消失）。
+     */
+    fun migrateNodeIds(idMapping: Map<String, String>): Boolean {
+        if (idMapping.isEmpty()) return true
+        saveScheduler.flush()
+        val snapshot = synchronized(statsLock) {
+            checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
+            checkMonthChangedLocked(getCurrentMonthKey())
+            TrafficPersistenceSnapshot(
+                generation = lastKnownClearTimestamp,
+                traffic = remapNodeTrafficStats(trafficMap, idMapping)
+                    .mapValues { (_, stats) -> stats.snapshot() },
+                daily = remapDailyTrafficRecords(dailyRecords, idMapping)
+                    .mapValues { (_, record) -> record.snapshot() },
+                monthKey = getCurrentMonthKey(),
+                allTimeTraffic = remapNodeTrafficStats(allTimeTrafficMap, idMapping)
+                    .mapValues { (_, stats) -> stats.snapshot() },
+                allTimeAppTraffic = allTimeAppTrafficMap.mapValues { (_, stats) -> stats.snapshot() },
+                allTimeProxyUpload = allTimeProxyUploadBytes,
+                allTimeProxyDownload = allTimeProxyDownloadBytes
+            )
+        }
+        if (!snapshotStore.save(snapshot, VpnStateStore.getTrafficClearTimestamp())) return false
+        synchronized(statsLock) {
+            checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
+            checkMonthChangedLocked(getCurrentMonthKey())
+            remapTrafficMapsLocked(idMapping)
+        }
+        return true
+    }
+
+    private fun remapTrafficMapsLocked(idMapping: Map<String, String>) {
+        val remappedMonthly = remapNodeTrafficStats(trafficMap, idMapping)
+        val remappedAllTime = remapNodeTrafficStats(allTimeTrafficMap, idMapping)
+        val remappedDaily = remapDailyTrafficRecords(dailyRecords, idMapping)
+        val remappedPendingMonthly = remapNodeTrafficStats(pendingTrafficDeltas, idMapping)
+        val remappedPendingAllTime = remapNodeTrafficStats(pendingAllTimeTrafficDeltas, idMapping)
+        val remappedPendingDaily = remapDailyTrafficRecords(pendingDailyDeltas, idMapping)
+        trafficMap.clear()
+        trafficMap.putAll(remappedMonthly)
+        allTimeTrafficMap.clear()
+        allTimeTrafficMap.putAll(remappedAllTime)
+        dailyRecords.clear()
+        dailyRecords.putAll(remappedDaily)
+        // 待落盘增量只含快照之后的新流量，改写后保留，由下次正常落盘写回；
+        // 快照之前的内容已在上面落盘的全量快照里，不会重复计。
+        pendingTrafficDeltas.clear()
+        pendingTrafficDeltas.putAll(remappedPendingMonthly)
+        pendingAllTimeTrafficDeltas.clear()
+        pendingAllTimeTrafficDeltas.putAll(remappedPendingAllTime)
+        pendingDailyDeltas.clear()
+        pendingDailyDeltas.putAll(remappedPendingDaily)
     }
 
     @Suppress("LongMethod")

@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class LogRepositoryTest {
 
@@ -145,5 +146,24 @@ class LogRepositoryTest {
         }
 
         assertTrue(repository.getLogsAsText().contains("resource_fd process=bg count=32700"))
+    }
+
+    @Test
+    fun logFileWriteBatchDelayIsShortInDiagnosticMode() {
+        assertEquals(100L, LogRepository.logFileWriteBatchDelayMs(true))
+    }
+
+    @Test
+    fun logFileWriteBatchDelayIsBatchedOutsideDiagnosticMode() {
+        assertEquals(5_000L, LogRepository.logFileWriteBatchDelayMs(false))
+        assertTrue(LogRepository.logFileWriteBatchDelayMs(false) > LogRepository.logFileWriteBatchDelayMs(true))
+    }
+
+    @Test
+    fun persistLoopUsesModeDependentBatchDelay() {
+        val source = File("src/main/java/com/mubox/app/repository/LogRepository.kt")
+            .readText(Charsets.UTF_8)
+        assertTrue(source.contains("delay(logFileWriteBatchDelayMs(enabled))"))
+        assertTrue(source.contains("NON_DIAGNOSTIC_FILE_WRITE_BATCH_DELAY_MS = 5_000L"))
     }
 }

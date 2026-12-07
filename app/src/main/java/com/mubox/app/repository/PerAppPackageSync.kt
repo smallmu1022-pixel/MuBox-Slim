@@ -124,6 +124,50 @@ internal fun migrateNodeRoutingReferences(
     )
 }
 
+/**
+ * 节点 ID 迁移用的纯函数（item 2/6）：把设置里按旧 ID key 的引用一次性改写成新指纹 ID。
+ * 只改 NODE 模式下的裸 ID 引用与 customNodeOrder；"profileId::tag" 限定引用与裸名引用
+ * 不受影响（tag / profileId 本身不变）；未命中映射的引用原样保留；customNodeOrder 去重。
+ */
+internal fun migrateNodeIdsInSettings(
+    settings: AppSettings,
+    idMapping: Map<String, String>
+): AppSettings {
+    if (idMapping.isEmpty()) return settings
+    val trimmed = idMapping.mapKeys { (key, _) -> key.trim() }
+        .filterKeys { it.isNotEmpty() }
+        .mapValues { (_, value) -> value.trim() }
+        .filterValues { it.isNotEmpty() }
+    if (trimmed.isEmpty()) return settings
+
+    fun migrate(value: String?): String? {
+        if (value.isNullOrBlank()) return value
+        return trimmed[value.trim()] ?: value
+    }
+
+    return settings.copy(
+        customNodeOrder = settings.customNodeOrder.map { value ->
+            trimmed[value.trim()] ?: value
+        }.distinct(),
+        appRules = settings.appRules.map { rule ->
+            if (rule.outboundMode != RuleSetOutboundMode.NODE) rule
+            else rule.copy(outboundValue = migrate(rule.outboundValue))
+        },
+        appGroups = settings.appGroups.map { group ->
+            if (group.outboundMode != RuleSetOutboundMode.NODE) group
+            else group.copy(outboundValue = migrate(group.outboundValue))
+        },
+        customRules = settings.customRules.map { rule ->
+            if (rule.outboundMode != RuleSetOutboundMode.NODE) rule
+            else rule.copy(outboundValue = migrate(rule.outboundValue))
+        },
+        ruleSets = settings.ruleSets.map { ruleSet ->
+            if (ruleSet.outboundMode != RuleSetOutboundMode.NODE) ruleSet
+            else ruleSet.copy(outboundValue = migrate(ruleSet.outboundValue))
+        }
+    )
+}
+
 @Suppress("CyclomaticComplexMethod", "CognitiveComplexMethod")
 internal fun removeDeletedRoutingReferences(
     settings: AppSettings,

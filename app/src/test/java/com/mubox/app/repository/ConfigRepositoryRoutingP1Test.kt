@@ -307,13 +307,19 @@ class ConfigRepositoryRoutingP1Test {
         )
 
         val tunDnsIndex = rules.indexOfFirst { it.inbound == listOf("tun-in") && it.port == listOf(53) }
+        // blockQuic now defaults to true (defaults item 2): the QUIC reject rule
+        // (UDP 443, no_drop) sits between the TUN 53 hijack and sniff by design
+        // (PR #19; mirrors quic-bestofbreed/sim_test.py "ON" assertions).
+        val quicIndex = rules.indexOfFirst { it.network == listOf("udp") && it.port == listOf(443) && it.action == "reject" }
         val sniffIndex = rules.indexOfFirst { it.inbound == listOf("tun-in", "mixed-in") && it.action == "sniff" }
         val protocolDnsIndex = rules.indexOfFirst { it.protocol == listOf("dns") && it.action == "hijack-dns" }
         val dotIndex = rules.indexOfFirst { it.port == listOf(853) && it.action == "reject" }
         val stunIndex = rules.indexOfFirst { it.protocol == listOf("stun") && it.action == "reject" }
 
         assertTrue(tunDnsIndex >= 0)
-        assertEquals(tunDnsIndex + 1, sniffIndex)
+        assertTrue(quicIndex >= 0)
+        assertEquals(tunDnsIndex + 1, quicIndex)
+        assertEquals(quicIndex + 1, sniffIndex)
         assertEquals(sniffIndex + 1, protocolDnsIndex)
         assertEquals(protocolDnsIndex + 1, dotIndex)
         assertEquals(dotIndex + 1, stunIndex)

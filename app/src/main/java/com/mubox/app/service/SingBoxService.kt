@@ -128,7 +128,12 @@ class SingBoxService : VpnService() {
     internal val platformCallbacks: PlatformInterfaceImpl.Callbacks = createPlatformCallbacks()
 
     internal val notificationManager: VpnNotificationManager by lazy {
-        VpnNotificationManager(this, serviceScope, isScreenOn = { screenStateManager.isScreenOn })
+        VpnNotificationManager(
+            this,
+            serviceScope,
+            isScreenOn = { screenStateManager.isScreenOn },
+            isAppInForeground = { screenStateManager.isAppInForeground }
+        )
     }
     internal val remoteStateUpdateDebounceMs: Long = 250L
     internal val lastRemoteStateUpdateAtMs = AtomicLong(0L)
@@ -375,6 +380,7 @@ class SingBoxService : VpnService() {
     internal val layeredNetworkHealthSampler = LayeredNetworkHealthSampler()
     internal val sameNodeRecoveryInFlight = AtomicBoolean(false)
     internal val autoFailoverCandidateCache = AutoFailoverCandidateCache()
+    internal val nodeFailureScorer = NodeAutoFailoverPolicy.NodeFailureScorer()
     internal val autoGroupRestoreInFlight = AtomicBoolean(false)
     @Volatile internal var autoFailoverOverrideActive = false
     @Volatile internal var activeAutoGroupTag: String? = null

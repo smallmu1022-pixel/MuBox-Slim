@@ -3,6 +3,7 @@
 package com.mubox.app.repository
 
 import android.util.Log
+import com.mubox.app.core.LocalResolverImpl
 import com.mubox.app.model.*
 import com.mubox.app.repository.config.InboundBuilder
 import java.io.File
@@ -132,7 +133,10 @@ internal fun ConfigRepository.buildRunDns(
     }
 
     val localDnsAddr = ConfigRepository.normalizeLocalDns(settings.localDns)
-    val remoteDnsAddr = ConfigRepository.normalizeRemoteDns(settings.remoteDns)
+    // L2: the effective address is the fallback URL while the primary is
+    // unhealthy (RemoteDnsHealthStore); everything downstream (remote server,
+    // dynamic servers, bootstrap rules) derives from it.
+    val remoteDnsAddr = ConfigRepository.resolveEffectiveRemoteDns(settings)
     val bootstrapStrategy = resolveDnsStrategy(settings.serverAddressStrategy, settings.ipVersionMode)
     val bootstrapTag = "dns-bootstrap"
     dnsServers.add(
@@ -151,6 +155,9 @@ internal fun ConfigRepository.buildRunDns(
             echQueryServerTag = echQueryServerTag
         )
     )
+    // L2: the DNS query timeout is now the dnsQueryTimeoutSec setting
+    // (dnsTimeoutString maps <= 0 to the 5s default, then clamps 3..10).
+    val dnsTimeout = ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec)
     val localResolver = ConfigRepository.buildDnsResolverForAddress(localDnsAddr)
     val localServer = ConfigRepository.buildDnsServer(
         address = localDnsAddr,
@@ -166,7 +173,8 @@ internal fun ConfigRepository.buildRunDns(
         tag = "remote",
         detour = remoteDetour,
         domainStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode),
-        domainResolver = remoteResolver
+        domainResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
     dnsServers.add(remoteServer)
     val remoteStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode)
@@ -175,7 +183,8 @@ internal fun ConfigRepository.buildRunDns(
         semantics = listOf(ConfigRepository.OutboundSemantic.RouteTag(proxyDetourTag)),
         remoteDnsAddr = remoteDnsAddr,
         remoteStrategy = remoteStrategy,
-        remoteResolver = remoteResolver
+        remoteResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
     val bootstrapDnsAddresses = listOf(localDnsAddr, remoteDnsAddr)
 
@@ -387,7 +396,8 @@ internal fun ConfigRepository.buildRunDns(
         semantics = domainSemantics + ruleSetSemantics + packageSemantics,
         remoteDnsAddr = remoteDnsAddr,
         remoteStrategy = remoteStrategy,
-        remoteResolver = remoteResolver
+        remoteResolver = remoteResolver,
+        connectTimeout = dnsTimeout
     )
 
     dnsRules.addAll(ConfigRepository.buildOutboundDomainResolverDnsRules(outboundsContext.outbounds))
@@ -473,12 +483,17 @@ internal fun ConfigRepository.buildRunDns(
     )
     dnsRules.addAll(ConfigRepository.buildTunFakeIpDnsRulesStatic(settings.fakeDnsEnabled, settings))
 
+    // item 5/6：本地解析器前置缓存与 sing-box 自身缓存用同一个开关；
+    // 配置生成时同步，关时 LocalResolverImpl 旁路缓存。
+    LocalResolverImpl.cacheEnabled = settings.dnsCacheEnabled
+
     val baseDnsConfig = DnsConfig(
         servers = dnsServers,
         rules = dnsRules,
         finalServer = finalServer,
         strategy = resolveDnsStrategy(settings.dnsStrategy, settings.ipVersionMode),
         disableCache = !settings.dnsCacheEnabled,
+        timeout = dnsTimeout,
         fakeip = fakeIpConfig
     )
 

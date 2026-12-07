@@ -50,6 +50,12 @@ data class AppSettings(
     @SerializedName("localDns") val localDns: String = DEFAULT_LOCAL_DNS,
 
     @SerializedName("remoteDns") val remoteDns: String = DEFAULT_REMOTE_DNS,
+    // L2: remote DNS auto-fallback. Gson reads a missing Boolean as false and a
+    // missing Int as 0, so pre-L2 records are migrated in SettingsStore
+    // (version < 15) to the intended defaults below; see migrateRemoteDnsFallback.
+    @SerializedName("remoteDnsFallbackEnabled") val remoteDnsFallbackEnabled: Boolean = true,
+    @SerializedName("remoteDnsFallbackUrl") val remoteDnsFallbackUrl: String = DEFAULT_REMOTE_DNS_FALLBACK,
+    @SerializedName("dnsQueryTimeoutSec") val dnsQueryTimeoutSec: Int = 5,
     @SerializedName("fakeDnsEnabled") val fakeDnsEnabled: Boolean = false,
     @SerializedName("fakeIpRange") val fakeIpRange: String = DEFAULT_FAKE_IP_RANGE,
     @SerializedName("fakeIpExcludeDomains") val fakeIpExcludeDomains: String = "",
@@ -65,8 +71,11 @@ data class AppSettings(
     @SerializedName("defaultRule") val defaultRule: DefaultRule = DefaultRule.PROXY,
     @SerializedName("bypassLan") val bypassLan: Boolean = true,
     @SerializedName("icmpEchoRoutingEnabled") val icmpEchoRoutingEnabled: Boolean = false,
-    // Throughput default: allow QUIC/HTTP3; users can enable blocking if their network/ISP has QUIC issues.
-    @SerializedName("blockQuic") val blockQuic: Boolean = false,
+    // Throughput default: block QUIC/HTTP3. Some networks/ISPs throttle or
+    // break QUIC, which stalls Play/YouTube downloads; with the port-based
+    // reject (UDP 443) + MTU 1400 fix, downloads stay fast even with QUIC
+    // blocked, so blocking is the safer default. Users can still turn it off.
+    @SerializedName("blockQuic") val blockQuic: Boolean = true,
     @SerializedName("debugLoggingEnabled") val debugLoggingEnabled: Boolean = false,
 
     @SerializedName("tcpKeepAliveEnabled") val tcpKeepAliveEnabled: Boolean = true,
@@ -81,15 +90,23 @@ data class AppSettings(
     @SerializedName("latencyTestTimeout") val latencyTestTimeout: Int = 5000,
     @SerializedName("latencyTestConcurrency") val latencyTestConcurrency: Int = 5,
 
-    @SerializedName("ghProxyMirror") val ghProxyMirror: GhProxyMirror = GhProxyMirror.SAGERNET_ORIGIN,
+    @SerializedName("ghProxyMirror") val ghProxyMirror: GhProxyMirror = GhProxyMirror.JSDELIVR_CDN,
 
     @SerializedName("customRules") val customRules: List<CustomRule> = emptyList(),
     @SerializedName("ruleSets") val ruleSets: List<RuleSet> = emptyList(),
+    // First-install bootstrap marker (v16): tags of the five default rule
+    // sets that the startup bootstrap has already processed. A per-tag set,
+    // not a single boolean, so a partially successful first run retries only
+    // the missing tags next startup, and a tag the user manually disabled
+    // after it was enabled is never re-processed. Missing in old records:
+    // Gson reads it as null, normalized to emptySet() by the v16 migration.
+    @SerializedName("defaultRuleSetsBootstrappedTags") val defaultRuleSetsBootstrappedTags: Set<String> = emptySet(),
     @SerializedName("appRules") val appRules: List<AppRule> = emptyList(),
     @SerializedName("appGroups") val appGroups: List<AppGroup> = emptyList(),
 
     @SerializedName("ruleSetAutoUpdateEnabled") val ruleSetAutoUpdateEnabled: Boolean = true,
     @SerializedName("ruleSetAutoUpdateInterval") val ruleSetAutoUpdateInterval: Int = 1440, // 分钟
+    @SerializedName("lastBackgroundRuleSetUpdateMs") val lastBackgroundRuleSetUpdateMs: Long = 0L, // 上次后台规则集更新（成功/部分成功）时间戳，毫秒；0 表示未知，按到期处理
 
     @SerializedName("subscriptionUpdateTimeout") val subscriptionUpdateTimeout: Int = 30,
 
@@ -113,6 +130,9 @@ data class AppSettings(
     companion object {
         const val DEFAULT_LOCAL_DNS = "https://223.5.5.5/dns-query"
         const val DEFAULT_REMOTE_DNS = "https://1.1.1.1/dns-query"
+        // L2 fallback upstream: also reached via the proxy detour, never direct
+        // local DNS (which would risk pollution).
+        const val DEFAULT_REMOTE_DNS_FALLBACK = "https://8.8.8.8/dns-query"
         const val DEFAULT_LATENCY_TEST_URL = "https://www.gstatic.com/generate_204"
         const val DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15,fc00::/18"
         const val LEGACY_LOCAL_DNS = "local"
@@ -319,3 +339,4 @@ enum class BackgroundPowerSavingDelay(val delayMs: Long, @StringRes val displayN
     companion object {
     }
 }
+

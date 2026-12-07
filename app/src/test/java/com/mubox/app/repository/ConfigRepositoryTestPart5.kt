@@ -119,33 +119,60 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdConsistency() {
-        val profileId = "profile-123"
-        val outboundTag = "node-abc"
+        val outbound = Outbound(
+            type = "vless",
+            tag = "node-abc",
+            server = "example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
 
-        val id1 = ConfigRepository.stableNodeId(profileId, outboundTag)
-        val id2 = ConfigRepository.stableNodeId(profileId, outboundTag)
+        val id1 = ConfigRepository.nodeFingerprintId(outbound)
+        val id2 = ConfigRepository.nodeFingerprintId(outbound)
 
         assertEquals(id1, id2)
-        assertTrue(id1.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
+        assertTrue(id1.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")))
     }
 
     @Test
     override fun testStableNodeIdDifferentInputs() {
-        val id1 = ConfigRepository.stableNodeId("profile-1", "node-a")
-        val id2 = ConfigRepository.stableNodeId("profile-1", "node-b")
-        val id3 = ConfigRepository.stableNodeId("profile-2", "node-a")
+        val base = Outbound(
+            type = "vless",
+            tag = "node-a",
+            server = "a.example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
+        val differentServer = base.copy(server = "b.example.com")
+        val differentUuid = base.copy(uuid = "99999999-8888-7777-6666-555555555555")
+        val differentPort = base.copy(serverPort = 8443)
+        // 仅改名不改身份；同一端点在不同配置里也是同一节点。
+        val renamed = base.copy(tag = "node-b")
+        val sameEndpointOtherProfile = base.copy(tag = "node-a-in-other-profile")
 
-        assertNotEquals(id1, id2)
-        assertNotEquals(id1, id3)
-        assertNotEquals(id2, id3)
+        val id1 = ConfigRepository.nodeFingerprintId(base)
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentServer))
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentUuid))
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentPort))
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(renamed))
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(sameEndpointOtherProfile))
     }
 
     @Test
     override fun testStableNodeIdSpecialCharacters() {
-        val id = ConfigRepository.stableNodeId("profile/with/slashes", "node#with#hash")
+        val outbound = Outbound(
+            type = "vless",
+            tag = "node#with#hash",
+            server = "exa mple.com",
+            serverPort = 443,
+            uuid = "uuid/with/slashes#hash"
+        )
+
+        val id = ConfigRepository.nodeFingerprintId(outbound)
 
         assertNotNull(id)
         assertTrue(id.isNotBlank())
+        assertEquals(id, ConfigRepository.nodeFingerprintId(outbound))
     }
 
     @Test
@@ -183,39 +210,59 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdEmptyInputs() {
-        val id1 = ConfigRepository.stableNodeId("", "node")
-        val id2 = ConfigRepository.stableNodeId("profile", "")
-        val id3 = ConfigRepository.stableNodeId("", "")
+        val empty = Outbound()
+        val withServer = Outbound(server = "example.com")
+        val withTagOnly = Outbound(tag = "node")
+
+        val id1 = ConfigRepository.nodeFingerprintId(empty)
+        val id2 = ConfigRepository.nodeFingerprintId(withServer)
+        val id3 = ConfigRepository.nodeFingerprintId(withTagOnly)
 
         assertNotNull(id1)
         assertNotNull(id2)
         assertNotNull(id3)
         assertNotEquals(id1, id2)
+        // 只有 tag 不同、端点都为空：同一个（空）端点。
+        assertEquals(id1, id3)
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(Outbound()))
     }
 
     @Test
     override fun testStableNodeIdUnicodeCharacters() {
-        val id = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val outbound = Outbound(
+            type = "vless",
+            tag = "香港节点-01",
+            server = "节点.example.com",
+            serverPort = 443
+        )
+
+        val id = ConfigRepository.nodeFingerprintId(outbound)
 
         assertNotNull(id)
-        assertTrue(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
+        assertTrue(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")))
 
-        val id2 = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val id2 = ConfigRepository.nodeFingerprintId(outbound)
         assertEquals(id, id2)
     }
 
     @Test
     override fun testStableNodeIdCacheEfficiency() {
-        val profileId = "cache-test-profile"
-        val outboundTag = "cache-test-node"
+        val outbound = Outbound(
+            type = "vless",
+            tag = "cache-test-node",
+            server = "example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
 
         val startTime = System.nanoTime()
         repeat(10000) {
-            ConfigRepository.stableNodeId(profileId, outboundTag)
+            ConfigRepository.nodeFingerprintId(outbound)
         }
         val duration = System.nanoTime() - startTime
 
-        assertTrue(duration < 100_000_000L)
+        // 无缓存设计（纯 SHA-256）；10k 次应在 500ms 内。
+        assertTrue(duration < 500_000_000L)
     }
 
     @Test
@@ -531,6 +578,161 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
         assertFalse(parseFailureResult)
         assertFalse(serverErrorResult)
+    }
+
+    // 订阅条件请求缓存（item 1/6）：ETag / 304 / 内容哈希纯函数分支。
+    @Test
+    override fun testSubscriptionCacheKeyIsStableForSameUrl() {
+        val url = "https://sub.example.com/link?token=abc123"
+        val first = ConfigRepository.subscriptionCacheKey(url)
+        val second = ConfigRepository.subscriptionCacheKey(url)
+
+        assertEquals(first, second)
+        // SHA-256 hex：64 位小写十六进制，且不含原 URL（token 不进键）。
+        assertEquals(64, first.length)
+        assertTrue(first.all { it in '0'..'9' || it in 'a'..'f' })
+        assertFalse(first.contains("abc123"))
+    }
+
+    @Test
+    override fun testSubscriptionCacheKeyDiffersForDifferentUrls() {
+        val first = ConfigRepository.subscriptionCacheKey("https://sub.example.com/link?token=aaa")
+        val second = ConfigRepository.subscriptionCacheKey("https://sub.example.com/link?token=bbb")
+
+        assertNotEquals(first, second)
+    }
+
+    @Test
+    override fun testSubscriptionContentHashMatchesKnownSha256Vector() {
+        // 标准 SHA-256 测试向量：sha256("abc")，校验哈希函数本身算得对。
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ConfigRepository.sha256("abc")
+        )
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersSendsStoredValidators() {
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(
+                eTag = "\"v1-abc\"",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                contentHash = "deadbeef"
+            )
+        )
+
+        assertEquals("\"v1-abc\"", headers["If-None-Match"])
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", headers["If-Modified-Since"])
+        assertEquals(2, headers.size)
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersSkipsBlankValidators() {
+        assertTrue(ConfigRepository.buildSubscriptionConditionalHeaders(null).isEmpty())
+        assertTrue(
+            ConfigRepository.buildSubscriptionConditionalHeaders(
+                SubscriptionCacheState(eTag = "   ", lastModified = null, contentHash = null)
+            ).isEmpty()
+        )
+        // 只有 ETag 有值时只发 If-None-Match，不补发空的 If-Modified-Since。
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(eTag = "\"v1\"", lastModified = "", contentHash = null)
+        )
+        assertEquals(mapOf("If-None-Match" to "\"v1\""), headers)
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersStripsCrLf() {
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(
+                eTag = "\"v1\"\r\nInjected: evil",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT\r\n",
+                contentHash = null
+            )
+        )
+
+        assertEquals("\"v1\"Injected: evil", headers["If-None-Match"])
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", headers["If-Modified-Since"])
+        assertTrue(headers.values.none { it.contains('\r') || it.contains('\n') })
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedMatchesStoredHash() {
+        val body = "vless://example-node-1\nvless://example-node-2\n"
+        val storedHash = ConfigRepository.sha256(body)
+
+        assertTrue(ConfigRepository.isSubscriptionContentUnchanged(storedHash, body))
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedRejectsDifferentBody() {
+        val storedHash = ConfigRepository.sha256("vless://example-node-1\n")
+
+        assertFalse(
+            ConfigRepository.isSubscriptionContentUnchanged(
+                storedHash,
+                "vless://example-node-1\nvless://example-node-2\n"
+            )
+        )
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedRejectsMissingHash() {
+        val body = "vless://example-node-1\n"
+
+        assertFalse(ConfigRepository.isSubscriptionContentUnchanged(null, body))
+        assertFalse(ConfigRepository.isSubscriptionContentUnchanged("   ", body))
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptKeepsPreviousValidatorsWhenResponseHasNone() {
+        val previous = SubscriptionCacheState(
+            eTag = "\"v1\"",
+            lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+            contentHash = "oldhash"
+        )
+
+        // 304 无 body、无新校验器：旧值原样保留，绝不被清空。
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = previous,
+            eTag = null,
+            lastModified = null,
+            contentHash = null
+        )
+
+        assertEquals(previous, resolved)
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptPrefersNewValidators() {
+        val previous = SubscriptionCacheState(
+            eTag = "\"v1\"",
+            lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+            contentHash = "oldhash"
+        )
+
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = previous,
+            eTag = "\"v2\"",
+            lastModified = null,
+            contentHash = "newhash"
+        )
+
+        assertEquals("\"v2\"", resolved?.eTag)
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", resolved?.lastModified)
+        assertEquals("newhash", resolved?.contentHash)
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptReturnsNullWhenNothingStored() {
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = null,
+            eTag = null,
+            lastModified = null,
+            contentHash = null
+        )
+
+        assertNull(resolved)
     }
 
     @Test

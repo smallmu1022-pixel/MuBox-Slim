@@ -45,7 +45,8 @@ class VpnNotificationManager(
         resetConnectionsAction = ACTION_RESET_CONNECTIONS,
         stopAction = ACTION_STOP
     ),
-    private val isScreenOn: () -> Boolean = { true }
+    private val isScreenOn: () -> Boolean = { true },
+    private val isAppInForeground: () -> Boolean = { true }
 ) {
     companion object {
         private const val TAG = "VpnNotificationManager"
@@ -54,9 +55,16 @@ class VpnNotificationManager(
         private const val LEGACY_CHANNEL_ID = "singbox_vpn_service"
         private const val UPDATE_DEBOUNCE_MS = 3000L
         internal const val SCREEN_OFF_UPDATE_DEBOUNCE_MS = 10_000L
+        internal const val BACKGROUND_UPDATE_DEBOUNCE_MS = 30_000L
 
-        internal fun updateDebounceMs(screenOn: Boolean): Long =
-            if (screenOn) UPDATE_DEBOUNCE_MS else SCREEN_OFF_UPDATE_DEBOUNCE_MS
+        // 通知速度刷新防抖（实际 notify 节奏；内核状态本身仍每 1 秒推一次）：
+        // 前台亮屏有流量 3 秒；灭屏 10 秒；App 在后台 30 秒。
+        // 无流量时不靠防抖——由 requestNotificationUpdate 直接跳过重复刷新，
+        // 等流量恢复或节点/状态变化再发。
+        internal fun updateDebounceMs(screenOn: Boolean, appInForeground: Boolean = true): Long =
+            if (!appInForeground) BACKGROUND_UPDATE_DEBOUNCE_MS
+            else if (screenOn) UPDATE_DEBOUNCE_MS
+            else SCREEN_OFF_UPDATE_DEBOUNCE_MS
     }
 
     private val notificationManager: NotificationManager by lazy {
@@ -82,6 +90,15 @@ class VpnNotificationManager(
     // 内容没变时跳过重发，避免系统重画通知打断通知栏长按/展开动画。
     @Volatile
     private var lastPostedContentKey: String? = null
+
+    // 上次实际发出去的通知是否带流量（速度 > 0），以及除速度外的显示内容 key
+    // （节点名 + 数据面状态 + 开关）。无流量时靠它判断：从有流量变到 0 只发一次，
+    // 之后速度一直是 0 且节点/状态没变，就不再刷新，等流量恢复或内容变化再发。
+    @Volatile
+    private var lastPostedHadTraffic: Boolean = false
+
+    @Volatile
+    private var lastPostedNonSpeedKey: String? = null
 
     data class NotificationState(
         val isRunning: Boolean = false,
@@ -151,20 +168,28 @@ class VpnNotificationManager(
             runCatching {
                 service.startForeground(notificationId, notification)
                 hasForegroundStarted.set(true)
-                lastPostedContentKey = contentKey
+                markNotificationPosted(state, contentKey)
             }.onFailure { e ->
                 Log.w(TAG, "Failed to call startForeground, fallback to notify()", e)
                 notificationManager.notify(notificationId, notification)
-                lastPostedContentKey = contentKey
+                markNotificationPosted(state, contentKey)
             }
         } else {
             runCatching {
                 notificationManager.notify(notificationId, notification)
-                lastPostedContentKey = contentKey
+                markNotificationPosted(state, contentKey)
             }.onFailure { e ->
                 Log.w(TAG, "Failed to update notification via notify()", e)
             }
         }
+    }
+
+    // 只有真正发出去了才更新“上次发出”的记录（内容相同被去重 early-return
+    // 时不更新）；无流量跳过规则和后台防抖都以它为准。
+    private fun markNotificationPosted(state: NotificationState, contentKey: String) {
+        lastPostedContentKey = contentKey
+        lastPostedHadTraffic = state.uploadSpeed > 0L || state.downloadSpeed > 0L
+        lastPostedNonSpeedKey = notificationNonSpeedKey(state)
     }
 
     fun requestNotificationUpdate(
@@ -174,6 +199,20 @@ class VpnNotificationManager(
     ) {
         if (suppressUpdates) return
         if (state.isStopping) return
+
+        // 无流量时跳过重复刷新：速度一直是 0、节点名/状态/开关都没变，
+        // 正文和上次发出去的完全一样（内容 key 去重本来也会跳过），这里
+        // 连防抖任务都不排，等流量恢复或内容变化再发。注意：从有流量变
+        // 到 0 的那一次不跳过（lastPostedHadTraffic 为 true），让通知
+        // 先把速度落到 0 B/s，不会一直挂着旧速度；force（节点切换、
+        // 状态变化等）也不跳过。
+        if (!force && state.dataPlaneStatus == DataPlaneStatus.READY &&
+            state.uploadSpeed == 0L && state.downloadSpeed == 0L &&
+            !lastPostedHadTraffic &&
+            notificationNonSpeedKey(state) == lastPostedNonSpeedKey
+        ) {
+            return
+        }
 
         synchronized(updateLock) {
             val now = SystemClock.elapsedRealtime()
@@ -188,7 +227,7 @@ class VpnNotificationManager(
                 return
             }
 
-            val debounceMs = updateDebounceMs(isScreenOn())
+            val debounceMs = updateDebounceMs(isScreenOn(), isAppInForeground())
             val delayMs = (debounceMs - (now - last)).coerceAtLeast(0L)
             if (delayMs <= 0L) {
                 lastUpdateAtMs.set(now)
@@ -356,6 +395,8 @@ class VpnNotificationManager(
         suppressUpdates = false
         lastTextLogged = null
         lastPostedContentKey = null
+        lastPostedHadTraffic = false
+        lastPostedNonSpeedKey = null
     }
 
     fun hasForegroundStarted(): Boolean = hasForegroundStarted.get()
@@ -393,3 +434,13 @@ internal fun notificationContentKey(
     contentText: String,
     dataPlaneStatus: DataPlaneStatus
 ): String = "$title\u0000$contentText\u0000${dataPlaneStatus.name}"
+
+/**
+ * 通知非速度内容 key：除速度外所有决定显示内容的东西（是否运行中/正在断开、
+ * 节点名、速度开关、数据面状态）。速度不参与：无流量跳过规则只关心
+ * “除了速度之外有没有变化”——速度变了由内容 key 去重管，节点切换/
+ * 状态变化由这个 key 放行。
+ */
+internal fun notificationNonSpeedKey(state: VpnNotificationManager.NotificationState): String =
+    "${state.isRunning}\u0000${state.isStopping}\u0000${state.activeNodeName.orEmpty()}" +
+        "\u0000${state.showSpeed}\u0000${state.dataPlaneStatus.name}"

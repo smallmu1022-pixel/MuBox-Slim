@@ -28,6 +28,7 @@ import com.mubox.app.model.DnsStrategy
 import com.mubox.app.ui.components.InputDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.SettingItem
+import com.mubox.app.ui.components.SettingSwitchItem
 import com.mubox.app.ui.components.SingleSelectDialog
 import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.viewmodel.SettingsViewModel
@@ -50,6 +51,8 @@ fun DnsSettingsScreen(
     var showDirectStrategyDialog by remember { mutableStateOf(false) }
     var showServerStrategyDialog by remember { mutableStateOf(false) }
     var showCacheDialog by remember { mutableStateOf(false) }
+    var showRemoteFallbackDnsDialog by remember { mutableStateOf(false) }
+    var showQueryTimeoutDialog by remember { mutableStateOf(false) }
 
     if (showLocalDnsDialog) {
         InputDialog(
@@ -146,6 +149,32 @@ fun DnsSettingsScreen(
         )
     }
 
+    if (showRemoteFallbackDnsDialog) {
+        InputDialog(
+            title = stringResource(R.string.dns_settings_remote_fallback),
+            initialValue = settings.remoteDnsFallbackUrl,
+            onConfirm = {
+                settingsViewModel.setRemoteDnsFallbackUrl(it)
+                showRemoteFallbackDnsDialog = false
+            },
+            onDismiss = { showRemoteFallbackDnsDialog = false }
+        )
+    }
+
+    if (showQueryTimeoutDialog) {
+        val options = listOf(3, 5, 10).map { stringResource(R.string.dns_settings_query_timeout_seconds, it) }
+        SingleSelectDialog(
+            title = stringResource(R.string.dns_settings_query_timeout),
+            options = options,
+            selectedIndex = listOf(3, 5, 10).indexOf(settings.dnsQueryTimeoutSec).coerceAtLeast(0),
+            onSelect = { index ->
+                settingsViewModel.setDnsQueryTimeoutSec(listOf(3, 5, 10)[index])
+                showQueryTimeoutDialog = false
+            },
+            onDismiss = { showQueryTimeoutDialog = false }
+        )
+    }
+
     FloatingPageLayout(
         title = stringResource(R.string.dns_settings_title),
         onBack = { navController.popBackStack() }
@@ -180,6 +209,29 @@ fun DnsSettingsScreen(
                     SettingItem(title = stringResource(R.string.dns_settings_direct_strategy), value = stringResource(settings.directDnsStrategy.displayNameRes), onClick = { showDirectStrategyDialog = true })
                     SettingItem(title = stringResource(R.string.dns_settings_server_strategy), value = stringResource(settings.serverAddressStrategy.displayNameRes), onClick = { showServerStrategyDialog = true })
                     SettingItem(title = stringResource(R.string.dns_settings_cache), value = if (settings.dnsCacheEnabled) stringResource(R.string.common_enabled) else stringResource(R.string.common_disabled), onClick = { showCacheDialog = true })
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                StandardCard {
+                    SettingSwitchItem(
+                        title = stringResource(R.string.dns_settings_remote_fallback_enabled),
+                        checked = settings.remoteDnsFallbackEnabled,
+                        onCheckedChange = { settingsViewModel.setRemoteDnsFallbackEnabled(it) }
+                    )
+                    SettingItem(
+                        title = stringResource(R.string.dns_settings_remote_fallback),
+                        value = settings.remoteDnsFallbackUrl,
+                        onClick = { showRemoteFallbackDnsDialog = true }
+                    )
+                    SettingItem(
+                        title = stringResource(R.string.dns_settings_query_timeout),
+                        value = stringResource(
+                            R.string.dns_settings_query_timeout_seconds,
+                            settings.dnsQueryTimeoutSec
+                        ),
+                        onClick = { showQueryTimeoutDialog = true }
+                    )
                 }
             }
         }

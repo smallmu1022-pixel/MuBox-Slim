@@ -352,7 +352,9 @@ class LogRepository private constructor() {
     init {
         scope.launch(Dispatchers.IO) {
             for (ignored in persistenceSignal) {
-                delay(FILE_WRITE_BATCH_DELAY_MS)
+                // 批量延迟跟调试开关走：诊断模式 100ms；调试关时 5 秒一批。
+                // delay 每轮都重新算，开关切换后下一批就按新延迟走。
+                delay(logFileWriteBatchDelayMs(enabled))
                 persistPendingLogs()
             }
         }
@@ -585,6 +587,11 @@ class LogRepository private constructor() {
         private const val RUNNING_CONFIG_FILE = "running_config.json"
         private const val EXPORTS_DIR = "exports"
         private const val FILE_WRITE_BATCH_DELAY_MS = 100L
+        // 调试关时的落盘批量延迟（item 6/6）：调试关时只有恢复链路诊断
+        // （addAlwaysLog）在写盘，攒 5 秒一批再写，而不是每条都写盘。
+        // 不选“调试关就完全不写盘”，因为恢复诊断调试关时也要落盘
+        // （远程排障只剩内核流量就看不到恢复链）。
+        private const val NON_DIAGNOSTIC_FILE_WRITE_BATCH_DELAY_MS = 5_000L
         private const val UNINITIALIZED_GENERATION = -1L
         private const val PRESERVED_DIAGNOSTIC_MARKER = "[Recovery]"
         private const val LIFECYCLE_DIAGNOSTIC_MARKER = "[Lifecycle]"
@@ -606,6 +613,15 @@ class LogRepository private constructor() {
                 instance ?: LogRepository().also { instance = it }
             }
         }
+
+        /**
+         * 日志落盘批量延迟（item 6/6）：诊断模式（调试开关开）100ms，
+         * 接近实时；调试关时 5 秒一批。内存里仍正常缓冲（_logs/buffer
+         * 不变），只推迟写盘；开关切换后下一批就按新延迟走。
+         */
+        internal fun logFileWriteBatchDelayMs(diagnosticEnabled: Boolean): Long =
+            if (diagnosticEnabled) FILE_WRITE_BATCH_DELAY_MS
+            else NON_DIAGNOSTIC_FILE_WRITE_BATCH_DELAY_MS
 
         internal fun isPreservedDiagnosticLine(line: String): Boolean {
             return line.contains(PRESERVED_DIAGNOSTIC_MARKER) ||

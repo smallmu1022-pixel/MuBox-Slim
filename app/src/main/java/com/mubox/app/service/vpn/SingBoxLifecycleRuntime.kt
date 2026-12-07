@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.os.Process
 import android.util.Log
 import com.mubox.app.core.BoxWrapperManager
+import com.mubox.app.core.LocalResolverImpl
 import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.repository.*
 import com.mubox.app.repository.LogRepository
@@ -108,6 +109,18 @@ internal fun SingBoxService.onCreateRuntime() {
                 if (SingBoxService.isRunning) {
                     requestNotificationUpdate(force = true)
                 }
+            }
+    }
+
+    // item 5/6：DNS 缓存开关同步给本地解析器（与 :bg 进程同进程，直接写 volatile 标志）。
+    // 关时 LocalResolverImpl 整体旁路前置缓存，退化为改动前行为。
+    serviceScope.launch {
+        SettingsRepository.getInstance(this@onCreateRuntime)
+            .settings
+            .map { it.dnsCacheEnabled }
+            .distinctUntilChanged()
+            .collect { enabled ->
+                LocalResolverImpl.cacheEnabled = enabled
             }
     }
 

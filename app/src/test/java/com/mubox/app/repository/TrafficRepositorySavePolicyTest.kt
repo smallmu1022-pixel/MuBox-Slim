@@ -322,6 +322,57 @@ class TrafficRepositorySavePolicyTest {
         }
     }
 
+    @Test
+    fun remapNodeTrafficStatsMergesCollisionsBySumming() {
+        val stats = mapOf(
+            "old-a" to NodeTrafficStats(
+                nodeId = "old-a", upload = 100L, download = 200L, lastUpdated = 10L, nodeName = "A"
+            ),
+            "old-b" to NodeTrafficStats(
+                nodeId = "old-b", upload = 50L, download = 70L, lastUpdated = 20L, nodeName = "B"
+            ),
+            "keep" to NodeTrafficStats(nodeId = "keep", upload = 5L, download = 6L, lastUpdated = 30L)
+        )
+
+        val remapped = remapNodeTrafficStats(
+            stats,
+            mapOf("old-a" to "new", "old-b" to "new")
+        )
+
+        assertEquals(setOf("new", "keep"), remapped.keys)
+        val merged = remapped.getValue("new")
+        assertEquals("new", merged.nodeId)
+        assertEquals(150L, merged.upload)
+        assertEquals(270L, merged.download)
+        assertEquals(20L, merged.lastUpdated)
+        assertEquals("A", merged.nodeName)
+        assertEquals(5L, remapped.getValue("keep").upload)
+    }
+
+    @Test
+    fun remapDailyTrafficRecordsRemapsNodeStatsOnly() {
+        val records = mapOf(
+            "2026-7-11" to DailyTrafficRecord("2026-7-11").apply {
+                proxyUploadBytes = 7L
+                proxyDownloadBytes = 8L
+                nodeStats["old-a"] = NodeTrafficStats(nodeId = "old-a", upload = 10L, download = 20L)
+                nodeStats["keep"] = NodeTrafficStats(nodeId = "keep", upload = 1L, download = 2L)
+                appStats["com.example"] = AppTrafficStats(
+                    packageName = "com.example", proxyUpload = 3L, proxyDownload = 4L
+                )
+            }
+        )
+
+        val remapped = remapDailyTrafficRecords(records, mapOf("old-a" to "new"))
+        val record = remapped.getValue("2026-7-11")
+
+        assertEquals(setOf("new", "keep"), record.nodeStats.keys)
+        assertEquals(10L, record.nodeStats.getValue("new").upload)
+        assertEquals(7L, record.proxyUploadBytes)
+        assertEquals(8L, record.proxyDownloadBytes)
+        assertEquals(3L, record.appStats.getValue("com.example").proxyUpload)
+    }
+
     private companion object {
         const val NODE_ID = "node-a"
         const val DATE_KEY = "2026-7-11"

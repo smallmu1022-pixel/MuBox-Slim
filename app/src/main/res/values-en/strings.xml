@@ -252,6 +252,10 @@
     <string name="dns_settings_direct_strategy">Direct DNS Strategy</string>
     <string name="dns_settings_server_strategy">Server Address Strategy</string>
     <string name="dns_settings_cache">DNS Cache</string>
+    <string name="dns_settings_remote_fallback_enabled">Enable fallback DNS</string>
+    <string name="dns_settings_remote_fallback">Fallback DNS address</string>
+    <string name="dns_settings_query_timeout">Query timeout</string>
+    <string name="dns_settings_query_timeout_seconds">%d s</string>
 
     <!-- Profiles -->
     <string name="profiles_title">Profile Management</string>

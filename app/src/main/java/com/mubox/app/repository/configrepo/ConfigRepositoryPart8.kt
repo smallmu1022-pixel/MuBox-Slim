@@ -131,7 +131,8 @@ internal fun ConfigRepository.buildRunOutbounds(
             config = baseConfig,
             sourceProfileId = activeProfileId,
             protectedNodeIds = protectedNodeIds,
-            includeGroupReferences = false
+            includeGroupReferences = false,
+            resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
         )
     )
     dnsOverrideConfig?.let { overrideConfig ->
@@ -140,7 +141,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 config = SingBoxConfig(dns = overrideConfig),
                 sourceProfileId = activeProfileId,
                 protectedNodeIds = protectedNodeIds,
-                includeGroupReferences = false
+                includeGroupReferences = false,
+                resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
             ).map { violation -> "DNS 覆盖：$violation" }
         )
     }
@@ -174,7 +176,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 protectedNodeIds = protectedNodeIds,
                 includeGroupReferences = true,
                 includeDeclaredNodes = false,
-                allowedProtectedNodeId = allowedProtectedNodeId
+                allowedProtectedNodeId = allowedProtectedNodeId,
+                resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
             )
         )
     }
@@ -339,7 +342,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                 config = SingBoxConfig(outbounds = listOf(sourceOutbound)),
                 sourceProfileId = sourceProfileId,
                 protectedNodeIds = protectedNodeIds,
-                includeGroupReferences = false
+                includeGroupReferences = false,
+                resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
             ).map { violation -> "跨配置节点「${node.name}」：$violation" }
         )
         crossProfileRoots[nodeId] = sourceProfileId to sourceOutbound.tag
@@ -354,7 +358,8 @@ internal fun ConfigRepository.buildRunOutbounds(
                     sourceProfileId = sourceProfileId,
                     reference = reference,
                     protectedNodeIds = protectedNodeIds,
-                    allowedProtectedNodeId = allowedProtectedNodeId
+                    allowedProtectedNodeId = allowedProtectedNodeId,
+                    resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
                 )
             }
         ) { sourceProfileId ->

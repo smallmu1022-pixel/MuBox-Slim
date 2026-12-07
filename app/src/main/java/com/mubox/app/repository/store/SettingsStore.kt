@@ -37,6 +37,8 @@ class SettingsStore private constructor(context: Context) {
         private const val LOCAL_DNS_IP_DOH_MIGRATION_VERSION = 10
         private const val TRAFFIC_CAPTURE_MODE_MIGRATION_VERSION = 13
         private const val FAKE_DNS_DISABLE_MIGRATION_VERSION = 14
+        private const val REMOTE_DNS_FALLBACK_MIGRATION_VERSION = 15
+        private const val DEFAULT_RULE_SETS_BOOTSTRAP_MIGRATION_VERSION = 16
         private const val LEGACY_DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15"
 
         @Volatile
@@ -60,6 +62,8 @@ class SettingsStore private constructor(context: Context) {
             result = migrateNetworkAutoSwitch(version, result)
             result = migrateAppThemeStyle(version, result)
             result = migrateLocalDnsIpDoh(version, result)
+            result = migrateRemoteDnsFallback(version, result)
+            result = migrateDefaultRuleSetsBootstrap(version, result)
             result = recoverLatencyTestUrl(result)
             result = migrateTrafficCaptureMode(version, result)
             val perAppPolicyRevision: Long? = runCatching { result.perAppPolicyRevision }.getOrNull()
@@ -140,6 +144,70 @@ class SettingsStore private constructor(context: Context) {
                 return settings.copy(localDns = AppSettings.DEFAULT_LOCAL_DNS)
             }
             return settings
+        }
+
+        /**
+         * L2: pre-L2 records predate the three remote-DNS fields, and plain Gson
+         * does not apply Kotlin defaults to missing keys — a missing Boolean
+         * reads as false, a missing Int as 0, a missing String as null. The
+         * version gate is what lets a missing Boolean mean "true" here: records
+         * below v15 never had the field, so the intended default applies; records
+         * at/after v15 were written with the fields present, so an explicit
+         * false / custom URL / custom timeout is respected as-is. Missing and
+         * explicitly-false are indistinguishable without the version, which is
+         * why this must stay version-gated and must NOT be an unconditional
+         * normalization (that would re-enable a user's explicit opt-out on
+         * every load). Backup import has no version to consult, so it leaves
+         * the Boolean as imported; see SettingsRepository.buildImportedSettings.
+         */
+        private fun migrateRemoteDnsFallback(version: Int, settings: AppSettings): AppSettings {
+            if (version >= REMOTE_DNS_FALLBACK_MIGRATION_VERSION) return settings
+            val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
+            val normalizedTimeout = if (settings.dnsQueryTimeoutSec <= 0) {
+                5
+            } else {
+                settings.dnsQueryTimeoutSec.coerceIn(3, 10)
+            }
+            Log.i(TAG, "Migrating remote DNS fallback settings to L2 defaults")
+            return settings.copy(
+                remoteDnsFallbackEnabled = true,
+                remoteDnsFallbackUrl = fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK,
+                dnsQueryTimeoutSec = normalizedTimeout
+            )
+        }
+
+        /**
+         * v16: default rule set bootstrap marker. Two parts:
+         * (1) Gson reads a missing Set field as null (it bypasses Kotlin
+         * defaults), so normalize a null marker to emptySet() on every load
+         * — otherwise the first bootstrap read would see null.
+         * (2) Version-gated claim for existing rows only: records below v16
+         * predate the marker, so their rule sets are the user's own (or the
+         * old all-disabled seeds the user may already have enabled by hand).
+         * Claim all five tags so the startup bootstrap never touches them.
+         * New installs have no stored row, so they keep the empty set and
+         * the bootstrap runs for them. The tag list must match
+         * SettingsRepository.getDefaultRuleSets().
+         */
+        private fun migrateDefaultRuleSetsBootstrap(version: Int, settings: AppSettings): AppSettings {
+            val tags: Set<String>? = settings.defaultRuleSetsBootstrappedTags
+            var result = settings
+            if (tags == null) {
+                Log.i(TAG, "Recovering missing defaultRuleSetsBootstrappedTags to empty")
+                result = settings.copy(defaultRuleSetsBootstrappedTags = emptySet())
+            }
+            if (version >= DEFAULT_RULE_SETS_BOOTSTRAP_MIGRATION_VERSION) return result
+            Log.i(TAG, "Claiming default rule sets as bootstrapped for pre-v16 settings")
+            return result.copy(
+                defaultRuleSetsBootstrappedTags = setOf(
+                    "geosite-cn",
+                    "geoip-cn",
+                    "geosite-geolocation-!cn",
+                    "geosite-category-ads-all",
+                    "geosite-private"
+                )
+            )
         }
 
         private fun migrateTrafficCaptureMode(version: Int, settings: AppSettings): AppSettings {

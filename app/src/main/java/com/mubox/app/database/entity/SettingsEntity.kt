@@ -15,7 +15,11 @@ data class SettingsEntity(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     companion object {
-        const val CURRENT_VERSION = 14
+        // L2: remote DNS fallback settings (remoteDnsFallbackEnabled /
+        // remoteDnsFallbackUrl / dnsQueryTimeoutSec).
+        // v16: default rule set bootstrap marker
+        // (defaultRuleSetsBootstrappedTags).
+        const val CURRENT_VERSION = 16
     }
 }
 

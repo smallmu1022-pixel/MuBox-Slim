@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mubox.app.model.*
+import com.mubox.app.service.RemoteDnsHealthStore
 import java.net.URI
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -476,6 +477,7 @@ internal fun ConfigRepository.Companion.applyDnsOverride(
         reverseMapping = overrideConfig.reverseMapping ?: baseConfig.reverseMapping,
         cacheCapacity = overrideConfig.cacheCapacity ?: baseConfig.cacheCapacity,
         clientSubnet = overrideConfig.clientSubnet ?: baseConfig.clientSubnet,
+        timeout = overrideConfig.timeout ?: baseConfig.timeout,
         fakeip = overrideConfig.fakeip ?: baseConfig.fakeip
     )
 }
@@ -735,6 +737,38 @@ internal fun ConfigRepository.Companion.normalizeRemoteDns(value: String?): Stri
     return trimmed.ifBlank { AppSettings.DEFAULT_REMOTE_DNS }
 }
 
+// L2: effective remote DNS address for config generation. When the primary is
+// unhealthy and fallback is enabled, the backup URL is used; otherwise the
+// primary. Pure (the health state is passed in) so it stays unit-testable
+// without the in-memory store. The fallback is never the local direct DNS:
+// a dead upstream must not silently route queries to a pollutable resolver.
+internal fun ConfigRepository.Companion.resolveEffectiveRemoteDnsAddress(
+    primary: String,
+    fallbackUrl: String,
+    fallbackEnabled: Boolean,
+    primaryUnhealthy: Boolean
+): String {
+    val normalizedFallback = fallbackUrl.trim()
+    return if (
+        fallbackEnabled && primaryUnhealthy &&
+        normalizedFallback.isNotBlank() &&
+        !normalizedFallback.equals(primary.trim(), ignoreCase = true)
+    ) {
+        normalizeRemoteDns(normalizedFallback)
+    } else {
+        normalizeRemoteDns(primary)
+    }
+}
+
+internal fun ConfigRepository.Companion.resolveEffectiveRemoteDns(settings: AppSettings): String {
+    return resolveEffectiveRemoteDnsAddress(
+        primary = settings.remoteDns,
+        fallbackUrl = settings.remoteDnsFallbackUrl,
+        fallbackEnabled = settings.remoteDnsFallbackEnabled,
+        primaryUnhealthy = RemoteDnsHealthStore.isPrimaryUnhealthy
+    )
+}
+
 internal fun ConfigRepository.Companion.buildDnsResolverForAddress(address: String): DomainResolveConfig? {
     val trimmed = address.trim()
     if (trimmed.equals("local", ignoreCase = true)) {
@@ -792,12 +826,19 @@ internal fun ConfigRepository.Companion.shouldUseParsedDnsHost(scheme: String?):
     return scheme == null || scheme in setOf("https", "h3", "tls", "quic", "tcp", "udp", "dhcp")
 }
 
+// L1: hardcoded 5s DNS timeout (configurable dnsQueryTimeoutSec arrives in L2).
+// Gson reads a missing stored timeout as 0, so map <= 0 to the 5s default
+// BEFORE clamping (bare coerceIn would map 0 to 3s, not 5s).
+internal fun ConfigRepository.Companion.dnsTimeoutString(seconds: Int): String =
+    "${(if (seconds <= 0) 5 else seconds).coerceIn(3, 10)}s"
+
 internal fun ConfigRepository.Companion.buildDnsServer(
     address: String,
     tag: String,
     detour: String? = null,
     domainStrategy: String? = null,
-    domainResolver: DomainResolveConfig? = null): DnsServer {
+    domainResolver: DomainResolveConfig? = null,
+    connectTimeout: String? = null): DnsServer {
     val trimmed = address.trim()
     buildSpecialDnsServerOrNull(trimmed, tag, detour, domainStrategy, domainResolver)?.let {
         return it
@@ -835,7 +876,8 @@ internal fun ConfigRepository.Companion.buildDnsServer(
             server = host,
             serverPort = port,
             domainResolver = runtimeDomainResolver(host),
-            detour = detour
+            detour = detour,
+            connectTimeout = connectTimeout
         )
     }
 
@@ -860,7 +902,8 @@ internal fun ConfigRepository.Companion.buildDnsServer(
         serverPort = port,
         pathRaw = path,
         domainResolver = runtimeDomainResolver(host),
-        detour = detour
+        detour = detour,
+        connectTimeout = connectTimeout
     )
 }
 

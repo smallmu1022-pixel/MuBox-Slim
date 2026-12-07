@@ -245,6 +245,10 @@
     <string name="dns_settings_direct_strategy">直连域名策略</string>
     <string name="dns_settings_server_strategy">服务器地址策略</string>
     <string name="dns_settings_cache">DNS 缓存</string>
+    <string name="dns_settings_remote_fallback_enabled">启用备用 DNS</string>
+    <string name="dns_settings_remote_fallback">备用 DNS 地址</string>
+    <string name="dns_settings_query_timeout">查询超时</string>
+    <string name="dns_settings_query_timeout_seconds">%d 秒</string>
 
     <!-- Profiles -->
     <string name="profiles_title">配置管理</string>

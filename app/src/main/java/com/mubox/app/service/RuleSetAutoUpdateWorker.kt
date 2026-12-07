@@ -9,8 +9,12 @@ import com.mubox.app.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
+/**
+ * 兼容层（item 4/6）：规则集自动更新已并入 [BackgroundUpdateWorker] 的单一周期任务，
+ * 本类的 schedule / cancel / rescheduleAll 全部转调合并任务，不再单独入队。
+ * doWork 保留：升级前已入队的旧周期任务可能在首次重算前触发一次，仍按原逻辑执行一次。
+ */
 class RuleSetAutoUpdateWorker(
     context: Context,
     workerParams: WorkerParameters
@@ -18,71 +22,24 @@ class RuleSetAutoUpdateWorker(
 
     companion object {
         private const val TAG = "RuleSetAutoUpdate"
-        private const val WORK_NAME = "ruleset_global_auto_update"
-        private const val MIN_INTERVAL_MINUTES = 15
 
         fun normalizeIntervalMinutes(intervalMinutes: Int): Int {
-            return when {
-                intervalMinutes <= 0 -> 0
-                intervalMinutes < MIN_INTERVAL_MINUTES -> MIN_INTERVAL_MINUTES
-                else -> intervalMinutes
-            }
+            return BackgroundUpdatePolicy.normalizeIntervalMinutes(intervalMinutes)
         }
 
         /**
          * @param context Context
          */
         fun schedule(context: Context, intervalMinutes: Int) {
-            val workManager = WorkManager.getInstance(context)
-            val normalizedInterval = normalizeIntervalMinutes(intervalMinutes)
-
-            if (normalizedInterval <= 0) {
-
-                workManager.cancelUniqueWork(WORK_NAME)
-                return
-            }
-
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-
-            val workRequest = PeriodicWorkRequestBuilder<RuleSetAutoUpdateWorker>(
-                normalizedInterval.toLong(),
-                TimeUnit.MINUTES
-            )
-                .setConstraints(constraints)
-                .setBackoffCriteria(
-                    BackoffPolicy.EXPONENTIAL,
-                    10,
-                    TimeUnit.MINUTES
-                )
-                .build()
-
-            workManager.enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.REPLACE,
-                workRequest
-            )
+            BackgroundUpdateWorker.requestReschedule(context)
         }
 
         fun cancel(context: Context) {
-            val workManager = WorkManager.getInstance(context)
-            workManager.cancelUniqueWork(WORK_NAME)
+            BackgroundUpdateWorker.requestReschedule(context)
         }
 
-        suspend fun rescheduleAll(context: Context) = withContext(Dispatchers.IO) {
-            try {
-                val settingsRepository = SettingsRepository.getInstance(context)
-                val settings = settingsRepository.settings.first()
-
-                if (settings.ruleSetAutoUpdateEnabled && settings.ruleSetAutoUpdateInterval > 0) {
-                    schedule(context, settings.ruleSetAutoUpdateInterval)
-                } else {
-                    cancel(context)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to reschedule auto-update task", e)
-            }
+        suspend fun rescheduleAll(context: Context) {
+            BackgroundUpdateWorker.rescheduleAll(context)
         }
     }
 

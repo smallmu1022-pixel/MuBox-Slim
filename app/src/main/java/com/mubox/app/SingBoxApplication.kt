@@ -12,8 +12,7 @@ import com.mubox.app.lifecycle.AppLifecycleObserver
 import com.mubox.app.receiver.PackageRemovedReceiver
 import com.mubox.app.repository.LogRepository
 import com.mubox.app.repository.SettingsRepository
-import com.mubox.app.service.RuleSetAutoUpdateWorker
-import com.mubox.app.service.SubscriptionAutoUpdateWorker
+import com.mubox.app.service.BackgroundUpdateWorker
 import com.mubox.app.service.VpnKeepaliveWorker
 import com.mubox.app.service.manager.NetworkAutoSwitchManager
 import com.mubox.app.utils.AppUpdater
@@ -93,8 +92,20 @@ class SingBoxApplication : Application(), Configuration.Provider {
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
 
-                SubscriptionAutoUpdateWorker.rescheduleAll(this@SingBoxApplication)
-                RuleSetAutoUpdateWorker.rescheduleAll(this@SingBoxApplication)
+                // item 4/6：订阅 + 规则集自动更新合并为单一周期任务；
+                // 首次重算会取消旧版遗留的两个独立周期任务。
+                BackgroundUpdateWorker.rescheduleAll(this@SingBoxApplication)
+
+                // 新装首次启动：下载五条默认规则集并逐条启用（bootstrap）。
+                // 只在主进程跑（:bg 进程不碰设置）；非阻塞，失败只记日志，
+                // 离线时本次保持禁用，下次启动重试。
+                applicationScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        SettingsRepository.getInstance(this@SingBoxApplication).bootstrapDefaultRuleSets()
+                    }.onFailure {
+                        android.util.Log.w("SingBoxApp", "Default rule set bootstrap failed", it)
+                    }
+                }
 
                 // 历史版本可能已注册周期恢复任务；升级后必须主动取消，禁止进入 App 后自动点火。
                 VpnKeepaliveWorker.cancel(this@SingBoxApplication)
@@ -137,3 +148,4 @@ class SingBoxApplication : Application(), Configuration.Provider {
         }
     }
 }
+

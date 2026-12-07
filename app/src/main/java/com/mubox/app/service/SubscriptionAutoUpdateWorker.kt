@@ -3,14 +3,17 @@ package com.mubox.app.service
 import android.content.Context
 import android.util.Log
 import androidx.work.*
-import com.mubox.app.model.ProfileType
 import com.mubox.app.model.SubscriptionUpdateResult
 import com.mubox.app.repository.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
+/**
+ * 兼容层（item 4/6）：订阅自动更新已并入 [BackgroundUpdateWorker] 的单一周期任务，
+ * 本类的 schedule / cancel / rescheduleAll 全部转调合并任务，不再单独入队。
+ * doWork 保留：升级前已入队的旧周期任务可能在首次重算前触发一次，仍按原逻辑执行一次。
+ */
 class SubscriptionAutoUpdateWorker(
     context: Context,
     workerParams: WorkerParameters
@@ -18,86 +21,30 @@ class SubscriptionAutoUpdateWorker(
 
     companion object {
         private const val TAG = "SubscriptionAutoUpdate"
-        private const val WORK_NAME_PREFIX = "subscription_auto_update_"
-        private const val MIN_INTERVAL_MINUTES = 15
 
         fun normalizeIntervalMinutes(intervalMinutes: Int): Int {
-            return when {
-                intervalMinutes <= 0 -> 0
-                intervalMinutes < MIN_INTERVAL_MINUTES -> MIN_INTERVAL_MINUTES
-                else -> intervalMinutes
-            }
+            return BackgroundUpdatePolicy.normalizeIntervalMinutes(intervalMinutes)
         }
 
         /**
          * @param context Context
+         * @param profileId 兼容旧调用点保留；合并任务按全部配置重算窗口，不再按单个配置入队
          */
         fun schedule(context: Context, profileId: String, intervalMinutes: Int) {
-            val workManager = WorkManager.getInstance(context)
-            val workName = "$WORK_NAME_PREFIX$profileId"
-            val normalizedInterval = normalizeIntervalMinutes(intervalMinutes)
-
-            if (normalizedInterval <= 0) {
-
-                workManager.cancelUniqueWork(workName)
-                return
-            }
-
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-
-            val inputData = Data.Builder()
-                .putString("profile_id", profileId)
-                .build()
-
-            val workRequest = PeriodicWorkRequestBuilder<SubscriptionAutoUpdateWorker>(
-                normalizedInterval.toLong(),
-                TimeUnit.MINUTES
-            )
-                .addTag(TAG)
-                .setConstraints(constraints)
-                .setInputData(inputData)
-                .setBackoffCriteria(
-                    BackoffPolicy.EXPONENTIAL,
-                    10,
-                    TimeUnit.MINUTES
-                )
-                .build()
-
-            workManager.enqueueUniquePeriodicWork(
-                workName,
-                ExistingPeriodicWorkPolicy.REPLACE,
-                workRequest
-            )
+            BackgroundUpdateWorker.requestReschedule(context)
         }
 
         fun cancel(context: Context, profileId: String) {
-            val workManager = WorkManager.getInstance(context)
-            val workName = "$WORK_NAME_PREFIX$profileId"
-            workManager.cancelUniqueWork(workName)
+            BackgroundUpdateWorker.requestReschedule(context)
         }
 
         fun cancelAll(context: Context) {
-            val workManager = WorkManager.getInstance(context)
-            workManager.cancelAllWorkByTag(TAG)
+            BackgroundUpdateWorker.cancelLegacyWorks(context)
+            BackgroundUpdateWorker.requestReschedule(context)
         }
 
-        suspend fun rescheduleAll(context: Context) = withContext(Dispatchers.IO) {
-            try {
-                val configRepository = ConfigRepository.getInstance(context)
-                val profiles = configRepository.profiles.first()
-
-                profiles.forEach { profile ->
-                    if (profile.type == ProfileType.Subscription &&
-                        profile.enabled &&
-                        profile.autoUpdateInterval > 0) {
-                        schedule(context, profile.id, profile.autoUpdateInterval)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to reschedule auto-update tasks", e)
-            }
+        suspend fun rescheduleAll(context: Context) {
+            BackgroundUpdateWorker.rescheduleAll(context)
         }
     }
 
