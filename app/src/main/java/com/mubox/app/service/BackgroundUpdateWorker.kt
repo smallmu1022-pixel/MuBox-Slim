@@ -241,7 +241,7 @@ class BackgroundUpdateWorker(
                     .setConstraints(constraints)
                     .setBackoffCriteria(
                         BackoffPolicy.LINEAR,
-                        backoffMinutes,
+                        backoffMinutes.toLong(),
                         TimeUnit.MINUTES
                     )
                     .build()

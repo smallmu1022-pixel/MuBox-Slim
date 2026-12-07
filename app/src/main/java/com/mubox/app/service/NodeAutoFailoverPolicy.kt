@@ -2,7 +2,7 @@ package com.mubox.app.service
 
 import com.mubox.app.service.manager.UrlTestTagMatcher
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.absoluteValue
+import kotlin.math.abs
 
 object NodeAutoFailoverPolicy {
 
@@ -112,7 +112,7 @@ object NodeAutoFailoverPolicy {
         /** 记一次成功：连续失败清零；有延迟时更新基线与抖动（与上次健康延迟的绝对差）。 */
         fun withSuccess(nowMs: Long, latencyMs: Int?): NodeFailureScore {
             val jitterMs = if (latencyMs != null && lastLatencyMs != null) {
-                absoluteValue(latencyMs - lastLatencyMs)
+                abs(latencyMs - lastLatencyMs)
             } else {
                 null
             }
