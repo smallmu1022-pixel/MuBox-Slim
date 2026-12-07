@@ -171,7 +171,7 @@ class SettingsStore private constructor(context: Context) {
             Log.i(TAG, "Migrating remote DNS fallback settings to L2 defaults")
             return settings.copy(
                 remoteDnsFallbackEnabled = true,
-                remoteDnsFallbackUrl = fallbackUrl?.trim().takeIf { it.isNotBlank() }
+                remoteDnsFallbackUrl = fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
                     ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK,
                 dnsQueryTimeoutSec = normalizedTimeout
             )

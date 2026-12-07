@@ -895,7 +895,15 @@ internal suspend fun SingBoxService.executeRemoteDnsSwitch(target: DnsUpstream):
             Log.e(SingBoxService.TAG, "Remote DNS switch to $target failed: config regeneration returned null")
             return false
         }
-    val restarted = performFullRestart(generationResult.path)
+    // The 1-arg overload returns Unit; the 2-arg overload returns whether the
+    // restart was started or queued. Same lease as the 1-arg overload builds
+    // internally, so behavior is identical except the Boolean is surfaced —
+    // executeRemoteDnsSwitch must return false here so the monitor rolls the
+    // store back when the restart could not be executed.
+    val restarted = performFullRestart(
+        configPath = generationResult.path,
+        recoveryIntentLease = setNonResourceRecoveryIntent(false)
+    )
     Log.i(
         SingBoxService.TAG,
         "Remote DNS switch to $target: regenerated ${generationResult.path}, full restart=$restarted"

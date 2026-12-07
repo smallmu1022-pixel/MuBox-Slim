@@ -992,7 +992,7 @@ class SettingsRepository(context: Context) {
 
         private fun normalizeRemoteDnsFallbackUrl(settings: AppSettings): String {
             val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
-            return fallbackUrl?.trim().takeIf { it.isNotBlank() }
+            return fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
                 ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK
         }
 
