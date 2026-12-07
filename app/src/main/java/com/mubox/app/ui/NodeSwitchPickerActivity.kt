@@ -174,7 +174,7 @@ private fun NodeSwitchPickerDialog(
                 }
                 else -> {
                     LazyColumn(modifier = Modifier.heightIn(max = 480.dp)) {
-                        items(candidates, key = { it.id }) { node ->
+                        items(candidates, key = { it.id + "|" + it.name }) { node ->
                             NodeSwitchPickerRow(
                                 node = node,
                                 isCurrent = node.id == activeNodeId,
