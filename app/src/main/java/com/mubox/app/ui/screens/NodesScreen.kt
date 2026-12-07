@@ -762,7 +762,7 @@ fun NodesScreen(
                     }
                     itemsIndexed(
                         items = filteredNodes,
-                        key = { _, node -> node.id },
+                        key = { _, node -> node.id + "|" + node.name },
                         contentType = { _, _ -> "node" }
                     ) { index, node ->
                         val isSelected = !isAutoSelectionEnabled && activeNodeId == node.id
