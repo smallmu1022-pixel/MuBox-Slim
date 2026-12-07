@@ -908,9 +908,9 @@ internal suspend fun ConfigRepository.testRegularOutboundsLatency(
         }
         // VPN 连接时，主进程临时测速实例的出站会被自身 TUN 回环捕获（protect 跨进程不可用），
         // 整批超时；此时委托 :bg 进程执行同一测速（与故障转移测速同路径，protect 有效）。
-        // 服务不可用/未送达时回退本地执行——VPN 未连接时本就走本地，行为不变。
-        val handledInService = isMainProcess &&
-            SingBoxRemote.state.value == ServiceState.RUNNING &&
+        val vpnConnected = isMainProcess &&
+            SingBoxRemote.state.value == ServiceState.RUNNING
+        val handledInService = vpnConnected &&
             SingBoxRemote.testOutboundsLatencyInService(
                 outbounds = probeOutbounds,
                 allOutbounds = runtime.second,
@@ -919,13 +919,28 @@ internal suspend fun ConfigRepository.testRegularOutboundsLatency(
                 onResult = onProbeResult
             )
         if (!handledInService) {
-            singBoxCore.testOutboundsLatency(
-                outbounds = probeOutbounds,
-                allOutbounds = runtime.second,
-                dnsConfig = runtime.first,
-                methodOverride = requestedMethod,
-                onResult = onProbeResult
-            )
+            if (vpnConnected) {
+                // VPN 已连接但 :bg 委托未真正执行：本地临时实例的 URL Test 出站
+                // 会被自身 TUN 回环捕获，必超时；不要静默回退本地，直接记失败并
+                // 记日志，让用户重试，而不是看到一条误导性的“超时”。
+                Log.w(
+                    ConfigRepository.TAG,
+                    "Latency test in :bg service not executed while VPN connected; " +
+                        "skipping local fallback to avoid TUN capture, " +
+                        "marking ${groupedInfos.size} nodes as failed"
+                )
+                groupedInfos.forEach { info ->
+                    onProbeResult(ConfigRepository.buildLatencyProbeTag(info.nodeId), -1L)
+                }
+            } else {
+                singBoxCore.testOutboundsLatency(
+                    outbounds = probeOutbounds,
+                    allOutbounds = runtime.second,
+                    dnsConfig = runtime.first,
+                    methodOverride = requestedMethod,
+                    onResult = onProbeResult
+                )
+            }
         }
     }
 }

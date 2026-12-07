@@ -548,30 +548,30 @@ class SingBoxCore private constructor(context: Context) {
                 commandServer.startOrReloadService(configJson, overrideOptions)
                 trafficRecorder = TemporaryProbeTrafficRecorder(context, trafficKind).also { it.start() }
 
+                // URL Test 改走 App 侧 HTTP 探针：就绪检查改为探针实际使用的
+                // mixed 入站端口（Clash API 不再参与测速）。
                 val deadline = System.currentTimeMillis() + 5_000L
-                var clashReady = false
+                var probePortReady = false
                 while (System.currentTimeMillis() < deadline) {
                     try {
                         Socket().use { s ->
                             s.soTimeout = 50
-                            s.connect(InetSocketAddress("127.0.0.1", clashPort), 50)
+                            s.connect(InetSocketAddress("127.0.0.1", port), 50)
                         }
-                        clashReady = true
+                        probePortReady = true
                         break
                     } catch (_: Exception) {
                         delay(20)
                     }
                 }
 
-                if (!clashReady) {
-                    Log.e(TAG, "Single test: clash api port not ready")
+                if (!probePortReady) {
+                    Log.e(TAG, "Single test: probe port not ready")
                     -1L
                 } else {
-                    LatencyProbe.urlTestViaCore(
-                        clashPort = clashPort,
-                        clashSecret = clashSecret,
-                        outboundTag = preparedTarget.tag,
-                        targetUrl = targetUrl,
+                    LatencyProbe.httpTestViaProxy(
+                        proxyPort = port,
+                        url = targetUrl,
                         timeoutMs = timeoutMs
                     )
                 }

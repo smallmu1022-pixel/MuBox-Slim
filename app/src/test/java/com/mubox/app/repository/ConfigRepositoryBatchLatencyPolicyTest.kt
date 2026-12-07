@@ -108,6 +108,20 @@ class ConfigRepositoryBatchLatencyPolicyTest {
     }
 
     @Test
+    fun batchLatencySkipsLocalFallbackWhenVpnConnectedAndServiceDelegationFails() {
+        val body = File(
+            "src/main/java/com/mubox/app/repository/configrepo/ConfigRepositoryPart1.kt"
+        ).readText()
+            .substringAfter("internal suspend fun ConfigRepository.testRegularOutboundsLatency(")
+
+        // VPN 已连接但 :bg 委托未真正执行时，不得静默回退本地临时实例
+        // （其 URL Test 出站会被自身 TUN 回环捕获而必超时）。
+        assertTrue(body.contains("val vpnConnected = isMainProcess"))
+        assertTrue(body.contains("skipping local fallback to avoid TUN capture"))
+        assertTrue(body.contains("onProbeResult(ConfigRepository.buildLatencyProbeTag(info.nodeId), -1L)"))
+    }
+
+    @Test
     fun latencyProbeTagsAreUniqueForSameNamedOutbounds() {
         val first = ConfigRepository.buildLatencyProbeTag("node-a")
         val second = ConfigRepository.buildLatencyProbeTag("node-b")

@@ -23,11 +23,17 @@ import java.util.concurrent.TimeUnit
 /**
  * Latency probes backing the two test methods since v1.0.1.
  *
- * URL_TEST: delegated to the sing-box core itself through the temporary
- * service's Clash API delay endpoint, so the reported number is the core's
- * own urltest result (the same caliber other sing-box clients show).
- * Note: the core refuses http:// probe URLs and falls back to its built-in
- * https://www.gstatic.com/generate_204 default; https URLs are honored.
+ * URL_TEST: measured by the app itself with a plain-HTTP probe through
+ * the temporary service's mixed inbound ([httpTestViaProxy]), so the
+ * reported number is the app's own HTTP probe caliber (comparable across
+ * nodes in this app, not directly comparable to other clients' core
+ * urltest numbers). The old core Clash API `/delay` path
+ * ([urlTestViaCore]) is retained only for tests: the core refuses http://
+ * probe URLs and silently falls back to its built-in
+ * https://www.gstatic.com/generate_204, so it cannot skip the TLS
+ * handshake that costs an extra China-to-UK round trip. The HTTP probe
+ * rides the encrypted tunnel to the VPS, so the plaintext leg is only
+ * VPS-to-probe-server and carries no sensitive content.
  *
  * TCP_PING: a TCP connect to the node's server endpoint, dialed on the
  * physical (non-VPN) network so a running tunnel can never capture the
@@ -87,6 +93,52 @@ internal object LatencyProbe {
             -1L
         }
     }
+
+    /**
+     * App-side URL test: plain-HTTP GET through the temporary service's
+     * mixed inbound at [proxyPort] (inbound -> target outbound), timed
+     * directly. An https [url] on the default port is downgraded to http
+     * because the request travels inside the encrypted tunnel to the VPS;
+     * this skips the TLS handshake (~1 China-to-UK round trip) that the
+     * core delay endpoint cannot skip. An https URL with a non-default
+     * port is kept as-is (OkHttp CONNECTs through the proxy instead).
+     * A failing attempt is retried once on the same temporary service.
+     * Returns the round-trip milliseconds, or -1 on failure.
+     */
+    suspend fun httpTestViaProxy(proxyPort: Int, url: String, timeoutMs: Int): Long =
+        withContext(Dispatchers.IO) {
+            val httpUrl = runCatching {
+                val parsed = url.toHttpUrl()
+                if (parsed.scheme == "https" && parsed.port == 443) {
+                    parsed.newBuilder().scheme("http").build()
+                } else {
+                    parsed
+                }
+            }.getOrNull() ?: return@withContext -1L
+            val boundedTimeout = timeoutMs.coerceIn(1, MAX_CORE_TIMEOUT_MS)
+            val client = baseClient.newBuilder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)))
+                .connectTimeout(boundedTimeout.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(boundedTimeout.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout(boundedTimeout.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+            val request = Request.Builder().url(httpUrl).get().build()
+            for (attempt in 1..2) {
+                val started = System.nanoTime()
+                try {
+                    client.newCall(request).execute().use { response ->
+                        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                        if (response.isSuccessful && elapsedMs <= boundedTimeout) {
+                            return@withContext elapsedMs.coerceAtLeast(1L)
+                        }
+                        Log.w(TAG, "HTTP probe via proxy got HTTP ${response.code} (attempt $attempt)")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "HTTP probe via proxy failed (attempt $attempt): ${e.message}")
+                }
+            }
+            -1L
+        }
 
     suspend fun tcpPing(context: Context, server: String?, serverPort: Int?, timeoutMs: Int): Long =
         withContext(Dispatchers.IO) {

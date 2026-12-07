@@ -250,7 +250,7 @@ private suspend fun SingBoxCore.runLatencyBatchService(
             batchOutbounds.forEach { onResult(it.tag, -1L) }
             return
         }
-        runCoreUrlTests(portToTagMap.values, clashPort, clashSecret, targetUrl, timeoutMs, settings, onResult)
+        runCoreUrlTests(portToTagMap, targetUrl, timeoutMs, settings, onResult)
     } catch (e: Exception) {
         Log.e(SingBoxCore.TAG, "Batch test failed", e)
         batchOutbounds.forEach { onResult(it.tag, -1L) }
@@ -381,10 +381,14 @@ private fun SingBoxCore.isLocalPortReady(port: Int): Boolean {
     }
 }
 
+/**
+ * URL Test 批量路径：App 侧 HTTP 探针经各目标的 mixed 入站（portToTagMap）
+ * 直接计时，不再走核心 Clash API 的 /delay 口径（核心拒绝 http://，
+ * 会静默回退 HTTPS，多一次 TLS 握手）。失败在探针内重试一次。
+ * （函数名保留 runCoreUrlTests，避免无关重命名扩散。）
+ */
 private suspend fun SingBoxCore.runCoreUrlTests(
-    tags: Collection<String>,
-    clashPort: Int,
-    clashSecret: String,
+    portToTagMap: Map<Int, String>,
     targetUrl: String,
     timeoutMs: Int,
     settings: AppSettings,
@@ -392,14 +396,12 @@ private suspend fun SingBoxCore.runCoreUrlTests(
 ) {
     val semaphore = Semaphore(settings.latencyTestConcurrency)
     coroutineScope {
-        val jobs = tags.map { tag ->
+        val jobs = portToTagMap.entries.map { (port, tag) ->
             async {
                 semaphore.withPermit {
-                    val latency = LatencyProbe.urlTestViaCore(
-                        clashPort = clashPort,
-                        clashSecret = clashSecret,
-                        outboundTag = tag,
-                        targetUrl = targetUrl,
+                    val latency = LatencyProbe.httpTestViaProxy(
+                        proxyPort = port,
+                        url = targetUrl,
                         timeoutMs = timeoutMs
                     )
                     onResult(tag, latency)

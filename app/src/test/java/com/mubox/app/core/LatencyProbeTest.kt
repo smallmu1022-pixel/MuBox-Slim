@@ -10,6 +10,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -116,6 +118,169 @@ class LatencyProbeTest {
     private data class ProbeResult(
         val latencyMs: Long,
         val requestLines: List<String>?,
+        val serverFailure: Throwable?
+    )
+
+    // ---- httpTestViaProxy (App-side HTTP probe) ----
+
+    @Test
+    fun httpProbeReturnsPositiveLatencyFor204() {
+        val probe = serveHttpProxy(
+            url = "http://cp.cloudflare.com/generate_204",
+            timeoutMs = 5_000,
+            responses = listOf("HTTP/1.1 204 No Content" to "")
+        )
+
+        assertTrue(probe.latencyMs > 0)
+        assertNull(probe.serverFailure)
+        assertEquals(1, probe.requestLines.size)
+        assertTrue(probe.requestLines.first().startsWith("GET http://cp.cloudflare.com/generate_204 HTTP/1.1"))
+    }
+
+    @Test
+    fun httpProbeDowngradesHttpsUrlToPlainHttp() {
+        val probe = serveHttpProxy(
+            url = "https://cp.cloudflare.com/generate_204",
+            timeoutMs = 5_000,
+            responses = listOf("HTTP/1.1 204 No Content" to "")
+        )
+
+        assertTrue(probe.latencyMs > 0)
+        assertNull(probe.serverFailure)
+        assertEquals(1, probe.requestLines.size)
+        // No CONNECT tunnel: the probe must issue a plain-HTTP absolute-form GET.
+        assertTrue(probe.requestLines.first().startsWith("GET http://cp.cloudflare.com/generate_204 HTTP/1.1"))
+    }
+
+    @Test
+    fun httpProbeRetriesOnceAfterFailure() {
+        val probe = serveHttpProxy(
+            url = "http://cp.cloudflare.com/generate_204",
+            timeoutMs = 5_000,
+            responses = listOf(
+                "HTTP/1.1 500 Internal Server Error" to "error",
+                "HTTP/1.1 204 No Content" to ""
+            )
+        )
+
+        assertTrue(probe.latencyMs > 0)
+        assertNull(probe.serverFailure)
+        assertEquals(2, probe.requestLines.size)
+    }
+
+    @Test
+    fun httpProbeReturnsFailureWhenProxyAlwaysErrors() {
+        val probe = serveHttpProxy(
+            url = "http://cp.cloudflare.com/generate_204",
+            timeoutMs = 5_000,
+            responses = listOf("HTTP/1.1 500 Internal Server Error" to "error")
+        )
+
+        assertEquals(-1L, probe.latencyMs)
+        assertNull(probe.serverFailure)
+        assertEquals(2, probe.requestLines.size)
+    }
+
+    @Test
+    fun httpProbeReturnsFailureForInvalidUrl() {
+        val latencyMs = runBlocking {
+            LatencyProbe.httpTestViaProxy(proxyPort = 1, url = "not a url", timeoutMs = 5_000)
+        }
+        assertEquals(-1L, latencyMs)
+    }
+
+    @Test
+    fun httpProbeReturnsFailureOnTimeout() {
+        val probe = serveHttpProxy(
+            url = "http://cp.cloudflare.com/generate_204",
+            timeoutMs = 200,
+            responses = listOf("HTTP/1.1 204 No Content" to ""),
+            holdMs = 1_000
+        )
+
+        assertEquals(-1L, probe.latencyMs)
+        assertEquals(2, probe.requestLines.size)
+    }
+
+    /**
+     * Minimal fake HTTP proxy: records absolute-form request lines and
+     * answers each connection with the next canned response (the last one
+     * repeats). `holdMs` delays the response to simulate a slow proxy.
+     * Each connection is handled on its own daemon thread so a held
+     * connection never blocks the next attempt.
+     */
+    private fun serveHttpProxy(
+        url: String,
+        timeoutMs: Int,
+        responses: List<Pair<String, String>>,
+        holdMs: Long = 0L
+    ): HttpProxyProbeResult {
+        val server = ServerSocket(0)
+        val requestLines = Collections.synchronizedList(mutableListOf<String>())
+        val serverFailure = AtomicReference<Throwable?>(null)
+        val attemptIndex = AtomicInteger(0)
+        val serverThread = thread(name = "http-proxy-test-server", isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    val index = attemptIndex.getAndIncrement()
+                    thread(name = "http-proxy-test-conn-$index", isDaemon = true) {
+                        try {
+                            socket.use { s ->
+                                s.soTimeout = 5_000
+                                val reader = BufferedReader(
+                                    InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII)
+                                )
+                                val requestLine = reader.readLine() ?: return@thread
+                                requestLines += requestLine
+                                while (true) {
+                                    val header = reader.readLine() ?: break
+                                    if (header.isEmpty()) break
+                                }
+                                if (holdMs > 0) Thread.sleep(holdMs)
+                                val (status, body) = responses.getOrElse(index) { responses.last() }
+                                val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+                                val responseHeaders = (
+                                    "$status\r\n" +
+                                        "Content-Length: ${bodyBytes.size}\r\n" +
+                                        "Connection: close\r\n\r\n"
+                                    ).toByteArray(StandardCharsets.US_ASCII)
+                                s.getOutputStream().use { output ->
+                                    output.write(responseHeaders)
+                                    output.write(bodyBytes)
+                                    output.flush()
+                                }
+                            }
+                        } catch (failure: Throwable) {
+                            // Client timeouts close the socket mid-hold; expected
+                            // in the timeout test, not a server failure.
+                            if (holdMs == 0L) serverFailure.set(failure)
+                        }
+                    }
+                }
+            } catch (failure: Throwable) {
+                if (!server.isClosed) serverFailure.set(failure)
+            }
+        }
+
+        val latencyMs = try {
+            runBlocking {
+                LatencyProbe.httpTestViaProxy(
+                    proxyPort = server.localPort,
+                    url = url,
+                    timeoutMs = timeoutMs
+                )
+            }
+        } finally {
+            server.close()
+            serverThread.join(5_000)
+        }
+        return HttpProxyProbeResult(latencyMs, requestLines.toList(), serverFailure.get())
+    }
+
+    private data class HttpProxyProbeResult(
+        val latencyMs: Long,
+        val requestLines: List<String>,
         val serverFailure: Throwable?
     )
 }
