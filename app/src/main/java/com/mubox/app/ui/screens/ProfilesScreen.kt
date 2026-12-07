@@ -257,7 +257,8 @@ fun ProfilesScreen(
                 val started = viewModel.importSubscription(
                     name = data.name,
                     url = data.url,
-                    autoUpdateInterval = data.autoUpdateInterval
+                    autoUpdateInterval = data.autoUpdateInterval,
+                    dnsPreResolve = true
                 )
                 if (started) {
                     DeepLinkHandler.clearPendingSubscriptionImport()
@@ -412,7 +413,7 @@ fun ProfilesScreen(
                         null
                     }
                     val name = parsedName ?: qrcodeSubscriptionName
-                    viewModel.importSubscription(name, scannedContent, 0)
+                    viewModel.importSubscription(name, scannedContent, 1440, dnsPreResolve = true)
                 }
                 scannedContent.trim().startsWith("{") || scannedContent.trim().startsWith("proxies:") -> {
 

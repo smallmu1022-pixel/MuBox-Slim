@@ -71,8 +71,11 @@ data class AppSettings(
     @SerializedName("defaultRule") val defaultRule: DefaultRule = DefaultRule.PROXY,
     @SerializedName("bypassLan") val bypassLan: Boolean = true,
     @SerializedName("icmpEchoRoutingEnabled") val icmpEchoRoutingEnabled: Boolean = false,
-    // Throughput default: allow QUIC/HTTP3; users can enable blocking if their network/ISP has QUIC issues.
-    @SerializedName("blockQuic") val blockQuic: Boolean = false,
+    // Throughput default: block QUIC/HTTP3. Some networks/ISPs throttle or
+    // break QUIC, which stalls Play/YouTube downloads; with the port-based
+    // reject (UDP 443) + MTU 1400 fix, downloads stay fast even with QUIC
+    // blocked, so blocking is the safer default. Users can still turn it off.
+    @SerializedName("blockQuic") val blockQuic: Boolean = true,
     @SerializedName("debugLoggingEnabled") val debugLoggingEnabled: Boolean = false,
 
     @SerializedName("tcpKeepAliveEnabled") val tcpKeepAliveEnabled: Boolean = true,
@@ -87,7 +90,7 @@ data class AppSettings(
     @SerializedName("latencyTestTimeout") val latencyTestTimeout: Int = 5000,
     @SerializedName("latencyTestConcurrency") val latencyTestConcurrency: Int = 5,
 
-    @SerializedName("ghProxyMirror") val ghProxyMirror: GhProxyMirror = GhProxyMirror.SAGERNET_ORIGIN,
+    @SerializedName("ghProxyMirror") val ghProxyMirror: GhProxyMirror = GhProxyMirror.JSDELIVR_CDN,
 
     @SerializedName("customRules") val customRules: List<CustomRule> = emptyList(),
     @SerializedName("ruleSets") val ruleSets: List<RuleSet> = emptyList(),

@@ -23,14 +23,14 @@ data class ProfileEntity(
     val url: String?,
     val lastUpdated: Long,
     val enabled: Boolean,
-    val autoUpdateInterval: Int = 0,
+    val autoUpdateInterval: Int = 1440,
     val updateStatus: UpdateStatus = UpdateStatus.Idle,
     val expireDate: Long = 0,
     val totalTraffic: Long = 0,
     val usedTraffic: Long = 0,
     val sortOrder: Int = 0,
 
-    val dnsPreResolve: Boolean = false,
+    val dnsPreResolve: Boolean = true,
     val dnsServer: String? = null,
     val dnsOverride: String? = null
 ) {

@@ -874,8 +874,8 @@ internal fun ConfigRepository.fetchAndParseSubscription(
 internal suspend fun ConfigRepository.importFromSubscription(
     name: String,
     url: String,
-    autoUpdateInterval: Int = 0,
-    dnsPreResolve: Boolean = false,
+    autoUpdateInterval: Int = 1440,
+    dnsPreResolve: Boolean = true,
     dnsServer: String? = null,
     dnsOverride: String? = null,
     onProgress: (String) -> Unit = {}): Result<ProfileUi> = withContext(Dispatchers.IO) {

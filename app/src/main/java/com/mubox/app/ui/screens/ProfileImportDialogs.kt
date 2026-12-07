@@ -247,8 +247,8 @@ internal fun ImportOptionCard(
 internal fun SubscriptionInputDialog(
     initialName: String = "",
     initialUrl: String = "",
-    initialAutoUpdateInterval: Int = 0,
-    initialDnsPreResolve: Boolean = false,
+    initialAutoUpdateInterval: Int = 1440,
+    initialDnsPreResolve: Boolean = true,
     initialDnsServer: String? = null,
     initialDnsOverride: String? = null,
     title: String = stringResource(R.string.profiles_add_subscription),

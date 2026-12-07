@@ -16,13 +16,13 @@ data class ProfileUi(
     @SerializedName("url") val url: String?,
     @SerializedName("lastUpdated") val lastUpdated: Long,
     @SerializedName("enabled") val enabled: Boolean,
-    @SerializedName("autoUpdateInterval") val autoUpdateInterval: Int = 0, // 0 means disabled, minutes
+    @SerializedName("autoUpdateInterval") val autoUpdateInterval: Int = 1440, // minutes; 0 means disabled
     @SerializedName("updateStatus") val updateStatus: UpdateStatus = UpdateStatus.Idle,
     @SerializedName("expireDate") val expireDate: Long = 0,
     @SerializedName("totalTraffic") val totalTraffic: Long = 0,
     @SerializedName("usedTraffic") val usedTraffic: Long = 0,
 
-    @SerializedName("dnsPreResolve") val dnsPreResolve: Boolean = false,
+    @SerializedName("dnsPreResolve") val dnsPreResolve: Boolean = true,
     @SerializedName("dnsServer") val dnsServer: String? = null,
     @SerializedName("dnsOverride") val dnsOverride: String? = null,
     @Transient val updateStage: SubscriptionUpdateStage? = null

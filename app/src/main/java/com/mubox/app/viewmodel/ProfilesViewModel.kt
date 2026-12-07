@@ -168,8 +168,8 @@ class ProfilesViewModel(application: Application) : AndroidViewModel(application
     fun importSubscription(
         name: String,
         url: String,
-        autoUpdateInterval: Int = 0,
-        dnsPreResolve: Boolean = false,
+        autoUpdateInterval: Int = 1440,
+        dnsPreResolve: Boolean = true,
         dnsServer: String? = null,
         dnsOverride: String? = null
     ): Boolean {
