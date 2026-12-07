@@ -53,7 +53,7 @@ class ShutdownManager(
 
     companion object {
         private const val TAG = "ShutdownManager"
-        private const val FAST_PORT_RELEASE_WAIT_MS = 1500L
+        private const val FAST_PORT_RELEASE_WAIT_MS = 5000L
         private const val STOP_WATCHDOG_TIMEOUT_MS = 6_000L
 
         internal fun shouldRetainTun(kind: ShutdownKind): Boolean = kind != ShutdownKind.FINAL_STOP
@@ -216,6 +216,7 @@ class ShutdownManager(
                     commandManager.currentRuntimeGeneration()
                 }
                 Log.i(TAG, "stop phase=core")
+                var portReleaseResult: Result<Unit>? = null
                 stopTrafficProducerThenFlush(
                     stopProducer = {
                         val serviceCloseStart = SystemClock.elapsedRealtime()
@@ -246,7 +247,7 @@ class ShutdownManager(
                     },
                     stopTransport = {
                         Log.i(TAG, "stop phase=transport")
-                        commandManager.stopAndWaitPortRelease(
+                        portReleaseResult = commandManager.stopAndWaitPortRelease(
                             proxyPort = proxyPort,
                             waitTimeoutMs = FAST_PORT_RELEASE_WAIT_MS,
                             forceKillOnTimeout = stopService,
@@ -288,6 +289,15 @@ class ShutdownManager(
                     }
                     val restartConfigPath = completion.restartConfigPath
                     when {
+                        restartConfigPath != null && portReleaseResult?.isFailure == true -> {
+                            // 端口没释放就拉新核心必定绑失败；不要起一个注定失败的核心，
+                            // 把真实原因写进 lastError，让仓库层的确认立刻失败而不是空等 30 秒。
+                            // setLastError 会推进 generation，确认轮询看到 generation 前进
+                            // 且 lastError 非空会立即返回失败。
+                            val reason = "Port $proxyPort still in use, restart aborted"
+                            Log.e(TAG, reason)
+                            VpnStateStore.setLastError(reason)
+                        }
                         restartConfigPath != null -> {
                             Log.i(TAG, "Cleanup complete, restarting VPN")
                             callbacks.startVpn(restartConfigPath, completion.recoveryIntentLease)

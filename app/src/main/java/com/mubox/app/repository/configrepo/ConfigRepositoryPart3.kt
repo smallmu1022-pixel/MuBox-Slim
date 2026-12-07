@@ -309,6 +309,25 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
     }
 }
 
+
+/**
+ * 端点指纹只看端点、不看 tag：机场信息伪节点（剩余流量 / 套餐到期）与真节点端点
+ * 完全相同时会算出同一个 ID；节点列表 / 选择器用 node.id 做 LazyColumn key，
+ * 重复 key 会让 Compose 抛错闪退（v1.2.0 回归，v1.1.8 的 profileId|tag 不可能重复）。
+ * 同配置内出现重复指纹时，对重复项把 tag 追加进 ID，保证同一配置内 ID 唯一；
+ * 不重复的保持纯端点指纹，改名 / 刷新不丢状态的初衷不变。
+ * 纯函数，便于单元测试；extractNodesFromConfigSync 与迁移共用同一份提取入口，
+ * 改这里则运行态与迁移映射保持一致。
+ */
+internal fun deduplicateDuplicateFingerprintIds(nodes: List<NodeUi>): List<NodeUi> {
+    val counts = nodes.groupingBy { it.id }.eachCount()
+    if (counts.values.none { it > 1 }) return nodes
+    return nodes.map { node ->
+        if (counts[node.id] == 1) node
+        else node.copy(id = "${node.id}|${node.name}")
+    }
+}
+
 internal fun ConfigRepository.extractNodesFromConfigSync(
     config: SingBoxConfig,
     profileId: String
@@ -338,7 +357,7 @@ internal fun ConfigRepository.extractNodesFromConfigSync(
 
     return validOutbounds.mapNotNull { outbound ->
         createNodeUi(outbound, profileId, nodeToGroup, trafficRepo)
-    }
+    }.let(::deduplicateDuplicateFingerprintIds)
 }
 
 /** 订阅信息位 / 占位地址，不当作可测节点。 */

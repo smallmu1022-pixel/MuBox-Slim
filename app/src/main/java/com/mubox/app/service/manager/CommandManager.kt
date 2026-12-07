@@ -574,6 +574,9 @@ class CommandManager(
                     }
                     Log.w(TAG, "Port $proxyPort NOT released after ${elapsed}ms, " +
                         "skip force kill (forceKillOnTimeout=false)")
+                    throw IllegalStateException(
+                        "Port $proxyPort NOT released after ${elapsed}ms"
+                    )
                 }
             }
         } else {
