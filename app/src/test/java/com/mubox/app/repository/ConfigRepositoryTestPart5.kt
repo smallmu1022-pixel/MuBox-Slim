@@ -119,33 +119,60 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdConsistency() {
-        val profileId = "profile-123"
-        val outboundTag = "node-abc"
+        val outbound = Outbound(
+            type = "vless",
+            tag = "node-abc",
+            server = "example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
 
-        val id1 = ConfigRepository.stableNodeId(profileId, outboundTag)
-        val id2 = ConfigRepository.stableNodeId(profileId, outboundTag)
+        val id1 = ConfigRepository.nodeFingerprintId(outbound)
+        val id2 = ConfigRepository.nodeFingerprintId(outbound)
 
         assertEquals(id1, id2)
-        assertTrue(id1.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
+        assertTrue(id1.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")))
     }
 
     @Test
     override fun testStableNodeIdDifferentInputs() {
-        val id1 = ConfigRepository.stableNodeId("profile-1", "node-a")
-        val id2 = ConfigRepository.stableNodeId("profile-1", "node-b")
-        val id3 = ConfigRepository.stableNodeId("profile-2", "node-a")
+        val base = Outbound(
+            type = "vless",
+            tag = "node-a",
+            server = "a.example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
+        val differentServer = base.copy(server = "b.example.com")
+        val differentUuid = base.copy(uuid = "99999999-8888-7777-6666-555555555555")
+        val differentPort = base.copy(serverPort = 8443)
+        // 仅改名不改身份；同一端点在不同配置里也是同一节点。
+        val renamed = base.copy(tag = "node-b")
+        val sameEndpointOtherProfile = base.copy(tag = "node-a-in-other-profile")
 
-        assertNotEquals(id1, id2)
-        assertNotEquals(id1, id3)
-        assertNotEquals(id2, id3)
+        val id1 = ConfigRepository.nodeFingerprintId(base)
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentServer))
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentUuid))
+        assertNotEquals(id1, ConfigRepository.nodeFingerprintId(differentPort))
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(renamed))
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(sameEndpointOtherProfile))
     }
 
     @Test
     override fun testStableNodeIdSpecialCharacters() {
-        val id = ConfigRepository.stableNodeId("profile/with/slashes", "node#with#hash")
+        val outbound = Outbound(
+            type = "vless",
+            tag = "node#with#hash",
+            server = "exa mple.com",
+            serverPort = 443,
+            uuid = "uuid/with/slashes#hash"
+        )
+
+        val id = ConfigRepository.nodeFingerprintId(outbound)
 
         assertNotNull(id)
         assertTrue(id.isNotBlank())
+        assertEquals(id, ConfigRepository.nodeFingerprintId(outbound))
     }
 
     @Test
@@ -183,39 +210,59 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testStableNodeIdEmptyInputs() {
-        val id1 = ConfigRepository.stableNodeId("", "node")
-        val id2 = ConfigRepository.stableNodeId("profile", "")
-        val id3 = ConfigRepository.stableNodeId("", "")
+        val empty = Outbound()
+        val withServer = Outbound(server = "example.com")
+        val withTagOnly = Outbound(tag = "node")
+
+        val id1 = ConfigRepository.nodeFingerprintId(empty)
+        val id2 = ConfigRepository.nodeFingerprintId(withServer)
+        val id3 = ConfigRepository.nodeFingerprintId(withTagOnly)
 
         assertNotNull(id1)
         assertNotNull(id2)
         assertNotNull(id3)
         assertNotEquals(id1, id2)
+        // 只有 tag 不同、端点都为空：同一个（空）端点。
+        assertEquals(id1, id3)
+        assertEquals(id1, ConfigRepository.nodeFingerprintId(Outbound()))
     }
 
     @Test
     override fun testStableNodeIdUnicodeCharacters() {
-        val id = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val outbound = Outbound(
+            type = "vless",
+            tag = "香港节点-01",
+            server = "节点.example.com",
+            serverPort = 443
+        )
+
+        val id = ConfigRepository.nodeFingerprintId(outbound)
 
         assertNotNull(id)
-        assertTrue(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))
+        assertTrue(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")))
 
-        val id2 = ConfigRepository.stableNodeId("日本配置", "香港节点-01")
+        val id2 = ConfigRepository.nodeFingerprintId(outbound)
         assertEquals(id, id2)
     }
 
     @Test
     override fun testStableNodeIdCacheEfficiency() {
-        val profileId = "cache-test-profile"
-        val outboundTag = "cache-test-node"
+        val outbound = Outbound(
+            type = "vless",
+            tag = "cache-test-node",
+            server = "example.com",
+            serverPort = 443,
+            uuid = "11111111-2222-3333-4444-555555555555"
+        )
 
         val startTime = System.nanoTime()
         repeat(10000) {
-            ConfigRepository.stableNodeId(profileId, outboundTag)
+            ConfigRepository.nodeFingerprintId(outbound)
         }
         val duration = System.nanoTime() - startTime
 
-        assertTrue(duration < 100_000_000L)
+        // 无缓存设计（纯 SHA-256）；10k 次应在 500ms 内。
+        assertTrue(duration < 500_000_000L)
     }
 
     @Test

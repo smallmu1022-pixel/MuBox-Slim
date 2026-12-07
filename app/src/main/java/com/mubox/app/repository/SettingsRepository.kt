@@ -447,6 +447,25 @@ class SettingsRepository(context: Context) {
         return persisted
     }
 
+    /**
+     * 节点 ID 迁移（item 2/6）：把设置里按旧 ID key 的引用一次性改写成新指纹 ID。
+     * 返回 false 表示持久化失败，调用方下次启动重试。
+     */
+    suspend fun migrateNodeIds(idMapping: Map<String, String>): Boolean {
+        if (idMapping.isEmpty()) return true
+        var changed = false
+        val persisted = settingsStore.updateSettingsAndWait { current ->
+            val updated = com.mubox.app.repository.migrateNodeIdsInSettings(
+                settings = current,
+                idMapping = idMapping
+            )
+            changed = updated != current
+            updated
+        }
+        if (persisted && changed) notifyRestartRequired()
+        return persisted
+    }
+
     suspend fun removeInvalidRoutingReferences(
         validProfileIds: Set<String>,
         validNodeIds: Set<String>,

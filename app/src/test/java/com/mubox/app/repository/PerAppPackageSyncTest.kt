@@ -625,4 +625,109 @@ class PerAppPackageSyncTest {
         assertEquals(listOf("com.moved"), result.appGroups[1].apps.map { it.packageName })
         assertEquals("Latest in B", result.appGroups[1].apps.single().appName)
     }
+
+    @Test
+    fun migrateNodeIdsInSettings_remapsRawIdReferencesAndCustomOrder() {
+        val settings = AppSettings(
+            customNodeOrder = listOf("old-id-a", "keep-id", "old-id-b", "old-id-a"),
+            appRules = listOf(
+                AppRule(
+                    packageName = "com.id",
+                    appName = "ID",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "old-id-a"
+                )
+            ),
+            appGroups = listOf(
+                AppGroup(
+                    name = "Group",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "old-id-b"
+                )
+            ),
+            customRules = listOf(
+                CustomRule(
+                    name = "Rule",
+                    type = RuleType.DOMAIN,
+                    value = "example.com",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "old-id-a"
+                )
+            ),
+            ruleSets = listOf(
+                RuleSet(
+                    id = "ruleset-id",
+                    tag = "set",
+                    type = RuleSetType.REMOTE,
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "old-id-b"
+                )
+            )
+        )
+
+        val result = migrateNodeIdsInSettings(
+            settings = settings,
+            idMapping = mapOf("old-id-a" to "new-id-a", "old-id-b" to "new-id-b")
+        )
+
+        assertEquals(listOf("new-id-a", "keep-id", "new-id-b"), result.customNodeOrder)
+        assertEquals("new-id-a", result.appRules.single().outboundValue)
+        assertEquals("new-id-b", result.appGroups.single().outboundValue)
+        assertEquals("new-id-a", result.customRules.single().outboundValue)
+        assertEquals("new-id-b", result.ruleSets.single().outboundValue)
+    }
+
+    @Test
+    fun migrateNodeIdsInSettings_leavesQualifiedAndBareReferencesUntouched() {
+        val settings = AppSettings(
+            customNodeOrder = listOf("old-id"),
+            appRules = listOf(
+                AppRule(
+                    packageName = "com.qualified",
+                    appName = "Qualified",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "profile-a::Old"
+                ),
+                AppRule(
+                    packageName = "com.bare",
+                    appName = "Bare",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "Old"
+                ),
+                AppRule(
+                    packageName = "com.proxy",
+                    appName = "Proxy",
+                    outboundMode = RuleSetOutboundMode.PROXY,
+                    outboundValue = "old-id"
+                )
+            )
+        )
+
+        val result = migrateNodeIdsInSettings(
+            settings = settings,
+            idMapping = mapOf("old-id" to "new-id")
+        )
+
+        assertEquals(listOf("new-id"), result.customNodeOrder)
+        assertEquals("profile-a::Old", result.appRules[0].outboundValue)
+        assertEquals("Old", result.appRules[1].outboundValue)
+        assertEquals("old-id", result.appRules[2].outboundValue)
+    }
+
+    @Test
+    fun migrateNodeIdsInSettings_returnsSameSettingsForEmptyMapping() {
+        val settings = AppSettings(
+            customNodeOrder = listOf("old-id"),
+            appRules = listOf(
+                AppRule(
+                    packageName = "com.id",
+                    appName = "ID",
+                    outboundMode = RuleSetOutboundMode.NODE,
+                    outboundValue = "old-id"
+                )
+            )
+        )
+
+        assertEquals(settings, migrateNodeIdsInSettings(settings, emptyMap()))
+    }
 }

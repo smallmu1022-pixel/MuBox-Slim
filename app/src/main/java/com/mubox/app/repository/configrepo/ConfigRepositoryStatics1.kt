@@ -12,9 +12,10 @@ import com.mubox.app.model.*
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.Collections
+import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -446,16 +447,6 @@ internal val TYPE_SAVED_PROFILES_DATA = object : TypeToken<SavedProfilesData>() 
 
 internal val TYPE_OUTBOUND_LIST = object : TypeToken<List<Outbound>>() {}.type
 
-internal val MAX_NODE_ID_CACHE_SIZE = 2000
-
-internal val nodeIdCache: MutableMap<String, String> = Collections.synchronizedMap(
-    object : LinkedHashMap<String, String>(MAX_NODE_ID_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
-            return size > MAX_NODE_ID_CACHE_SIZE
-        }
-    }
-)
-
 internal val REGEX_HTML_SUBSCRIPTION_INPUT = Regex(
     """<input[^>]+id=["']sub_url["'][^>]*>""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -497,15 +488,159 @@ internal fun ConfigRepository.Companion.resolveManualProfileTarget(
         ?: nodes.minByOrNull(NodeUi::id)
 }
 
-internal fun ConfigRepository.Companion.stableNodeId(profileId: String, outboundTag: String): String {
-    val key = "$profileId|$outboundTag"
-    synchronized(nodeIdCache) {
-        nodeIdCache[key]?.let { return it }
-        val id = UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
-        nodeIdCache[key] = id
-        return id
-    }
+/**
+ * 节点端点指纹 ID（item 2/6，替代旧的 profileId|tag 方案）。
+ *
+ * 旧方案 stableNodeId(profileId, tag) 把显示名（tag）当成身份：改名、订阅刷新改 tag
+ * 都会丢掉延迟记录、记住的选择等按 ID 存的状态。新方案只用端点属性做身份，tag 纯展示。
+ *
+ * 规范字符串（字段顺序固定，改动即改变全部节点 ID；缺失值记为空串）：
+ *  0 固定前缀 "outbound"
+ *  1 type（小写）  2 server（去空白、小写）  3 server_port
+ *  4 uuid  5 password  6 security/cipher  7 method  8 flow  9 encryption
+ *  10 alter_id  11 packet_encoding  12 plugin  13 plugin_opts
+ *  14 user  15 username  16 version
+ *  17 tls.enabled  18 tls.server_name（SNI） 19 tls.insecure
+ *  20 tls.alpn（排序后逗号连接） 21 tls.min_version  22 tls.max_version
+ *  23 tls.cipher_suites（排序） 24 tls.curve_preferences（排序）
+ *  25 tls.utls.fingerprint  26 tls.reality.enabled  27 tls.reality.public_key
+ *  28 tls.reality.short_id  29 tls.ech.enabled  30 tls.ech.query_server_name
+ *  31 transport.type  32 transport.path  33 transport.method
+ *  34 transport.host（排序） 35 transport.service_name
+ *  36 transport.headers（按 key 排序，k=v 逗号连接） 37 transport.idle_timeout
+ *  38 transport.ping_timeout  39 transport.mode
+ *  40 obfs.type  41 obfs.password
+ *  42 network（排序） 43 server_ports（排序） 44 path  45 headers（按 key 排序）
+ *  46 hysteria2: up / down / up_mbps / down_mbps / auth / auth_str
+ *  47 congestion_control  48 quic
+ *  49 wireguard: local_address（排序） 50 private_key（排序）
+ *  51 peers（每项 server:port:public_key:pre_shared_key:allowed_ips（排序），
+ *     多项排序后分号连接）
+ * 不参与：tag（显示名）、detour（路由引用，用 tag 寻址，计入会重新引入 tag 依赖）、
+ * 本地绑定/超时/域名解析等与对端身份无关的字段。
+ * 构造：字段以 '\n' 连接后 SHA-256，取前 16 字节，按 RFC 4122 v4 置位后拼成 UUID
+ * 字符串，与旧 ID 同为 UUID 形态，各存储可沿用字符串 key。
+ */
+internal fun ConfigRepository.Companion.buildNodeFingerprintCanonicalString(outbound: Outbound): String {
+    val tls = outbound.tls
+    val reality = tls?.reality
+    val utls = tls?.utls
+    val ech = tls?.ech
+    val transport = outbound.transport
+    val obfs = outbound.obfs
+    return listOf(
+        "outbound",
+        outbound.type.trim().lowercase(),
+        outbound.server?.trim()?.lowercase().orEmpty(),
+        outbound.serverPort?.toString().orEmpty(),
+        outbound.uuid?.trim().orEmpty(),
+        outbound.password?.trim().orEmpty(),
+        outbound.security?.trim().orEmpty(),
+        outbound.method?.trim().orEmpty(),
+        outbound.flow?.trim().orEmpty(),
+        outbound.encryption?.trim().orEmpty(),
+        outbound.alterId?.toString().orEmpty(),
+        outbound.packetEncoding?.trim().orEmpty(),
+        outbound.plugin?.trim().orEmpty(),
+        outbound.pluginOpts?.trim().orEmpty(),
+        outbound.user?.trim().orEmpty(),
+        outbound.username?.trim().orEmpty(),
+        outbound.version?.toString().orEmpty(),
+        tls?.enabled?.toString().orEmpty(),
+        tls?.serverName?.trim().orEmpty(),
+        tls?.insecure?.toString().orEmpty(),
+        tls?.alpn.fingerprintList().orEmpty(),
+        tls?.minVersion?.trim().orEmpty(),
+        tls?.maxVersion?.trim().orEmpty(),
+        tls?.cipherSuites.fingerprintList().orEmpty(),
+        tls?.curvePreferences.fingerprintList().orEmpty(),
+        utls?.fingerprint?.trim().orEmpty(),
+        reality?.enabled?.toString().orEmpty(),
+        reality?.publicKey?.trim().orEmpty(),
+        reality?.shortId?.trim().orEmpty(),
+        ech?.enabled?.toString().orEmpty(),
+        ech?.queryServerName?.trim().orEmpty(),
+        transport?.type?.trim().orEmpty(),
+        transport?.path?.trim().orEmpty(),
+        transport?.method?.trim().orEmpty(),
+        transport?.host.fingerprintList().orEmpty(),
+        transport?.serviceName?.trim().orEmpty(),
+        transport?.headers.fingerprintMap().orEmpty(),
+        transport?.idleTimeout?.trim().orEmpty(),
+        transport?.pingTimeout?.trim().orEmpty(),
+        transport?.mode?.trim().orEmpty(),
+        obfs?.type?.trim().orEmpty(),
+        obfs?.password?.trim().orEmpty(),
+        outbound.network.fingerprintList(),
+        outbound.serverPorts.fingerprintList(),
+        outbound.path?.trim().orEmpty(),
+        outbound.headers.fingerprintMap(),
+        outbound.up?.toString().orEmpty(),
+        outbound.down?.toString().orEmpty(),
+        outbound.upMbps?.toString().orEmpty(),
+        outbound.downMbps?.toString().orEmpty(),
+        outbound.auth?.trim().orEmpty(),
+        outbound.authStr?.trim().orEmpty(),
+        outbound.congestionControl?.trim().orEmpty(),
+        outbound.quic?.toString().orEmpty(),
+        outbound.localAddress.fingerprintList(),
+        outbound.privateKey.fingerprintList(),
+        outbound.peers.fingerprintWireGuardPeers()
+    ).joinToString("\n")
 }
+
+internal fun ConfigRepository.Companion.nodeFingerprintId(outbound: Outbound): String {
+    return sha256ToUuid(buildNodeFingerprintCanonicalString(outbound))
+}
+
+/**
+ * WireGuard endpoint 的指纹 ID：与 outbound 共用“端点属性定身份”的规则，
+ * 字段为 type / address（排序）/ private_key（排序）/ listen_port / peers。
+ * tag 不参与。private_key 只进 SHA-256，不落盘、不进日志。
+ */
+internal fun ConfigRepository.Companion.nodeFingerprintId(endpoint: Endpoint): String {
+    val canonical = listOf(
+        "endpoint",
+        endpoint.type.trim().lowercase(),
+        endpoint.address.fingerprintList(),
+        endpoint.privateKey?.trim().orEmpty(),
+        endpoint.listenPort?.toString().orEmpty(),
+        endpoint.peers.fingerprintWireGuardPeers()
+    ).joinToString("\n")
+    return sha256ToUuid(canonical)
+}
+
+/** 旧 ID 构造（"profileId|tag" 的 nameUUID），仅供一次性迁移把旧 key 映射到新指纹；新代码禁止使用。 */
+internal fun ConfigRepository.Companion.legacyNodeId(profileId: String, outboundTag: String): String {
+    val key = "$profileId|$outboundTag"
+    return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
+}
+
+private fun sha256ToUuid(canonical: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+    val raw = digest.copyOfRange(0, 16)
+    raw[6] = (raw[6].toInt() and 0x0f or 0x40).toByte()
+    raw[8] = (raw[8].toInt() and 0x3f or 0x80).toByte()
+    val buffer = ByteBuffer.wrap(raw)
+    return UUID(buffer.long, buffer.long).toString()
+}
+
+private fun List<String>?.fingerprintList(): String =
+    this.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
+
+private fun Map<String, String>?.fingerprintMap(): String =
+    this.orEmpty().entries.sortedBy { it.key }.joinToString(",") { "${it.key.trim()}=${it.value.trim()}" }
+
+private fun List<WireGuardPeer>?.fingerprintWireGuardPeers(): String =
+    this.orEmpty().map { peer ->
+        listOf(
+            peer.server?.trim()?.lowercase().orEmpty(),
+            peer.serverPort?.toString().orEmpty(),
+            peer.publicKey?.trim().orEmpty(),
+            peer.preSharedKey?.trim().orEmpty(),
+            peer.allowedIps.fingerprintList()
+        ).joinToString(":")
+    }.sorted().joinToString(";")
 
 internal fun ConfigRepository.Companion.buildRouteGroupAutoTag(groupTag: String): String {
     return "$groupTag$ROUTE_GROUP_AUTO_TAG_SUFFIX"
@@ -777,8 +912,6 @@ internal val ConfigRepository.Companion.REGEX_IP_CIDR get() = com.mubox.app.repo
 internal val ConfigRepository.Companion.REGEX_DOMAIN_LINE get() = com.mubox.app.repository.REGEX_DOMAIN_LINE
 internal val ConfigRepository.Companion.TYPE_SAVED_PROFILES_DATA get() = com.mubox.app.repository.TYPE_SAVED_PROFILES_DATA
 internal val ConfigRepository.Companion.TYPE_OUTBOUND_LIST get() = com.mubox.app.repository.TYPE_OUTBOUND_LIST
-internal val ConfigRepository.Companion.MAX_NODE_ID_CACHE_SIZE get() = com.mubox.app.repository.MAX_NODE_ID_CACHE_SIZE
-internal val ConfigRepository.Companion.nodeIdCache get() = com.mubox.app.repository.nodeIdCache
 internal val ConfigRepository.Companion.REGEX_HTML_SUBSCRIPTION_INPUT get() = com.mubox.app.repository.REGEX_HTML_SUBSCRIPTION_INPUT
 internal val ConfigRepository.Companion.REGEX_HTML_INPUT_VALUE get() = com.mubox.app.repository.REGEX_HTML_INPUT_VALUE
 internal val ConfigRepository.Companion.USER_AGENTS get() = com.mubox.app.repository.USER_AGENTS

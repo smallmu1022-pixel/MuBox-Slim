@@ -49,9 +49,14 @@ internal suspend fun ConfigRepository.loadSavedProfiles() {
                 )
             }
 
+            // 节点 ID 一次性迁移（item 2/6）：旧 ID → 端点指纹；翻译恢复的选择，避免
+            // loadActiveProfileNodes 用旧 ID 找不到节点。
+            val idMapping = migrateNodeIdsToFingerprints(profiles)
+            val migratedNodeId = restoredNodeId?.let { idMapping[it] } ?: restoredNodeId
+
             val elapsed = System.currentTimeMillis() - startTime
             Log.i(ConfigRepository.TAG, "Loaded ${profiles.size} profiles from Room in ${elapsed}ms")
-            loadActiveProfileNodes(restoredProfileId, restoredNodeId)
+            loadActiveProfileNodes(restoredProfileId, migratedNodeId)
             cleanupLegacyProfileFiles()
             return
         }
@@ -94,12 +99,18 @@ internal suspend fun ConfigRepository.loadSavedProfiles() {
                 NodeLatencyEntity(nodeId = nodeId, latencyMs = latency, testedAt = 0L)
             }
             if (latencies.isNotEmpty()) {
-                scope.launch { nodeLatencyDao.insertAll(latencies) }
+                // 同步写入：后面的节点 ID 迁移要改写这些行，异步写可能在迁移后才落盘、
+                // 把旧 ID 又写回表里。
+                nodeLatencyDao.insertAll(latencies)
             }
+
+            // 节点 ID 一次性迁移（item 2/6）：旧 ID → 端点指纹；翻译恢复的选择。
+            val idMapping = migrateNodeIdsToFingerprints(profiles)
+            val migratedNodeId = restoredNodeId?.let { idMapping[it] } ?: restoredNodeId
 
             val elapsed = System.currentTimeMillis() - startTime
             Log.i(ConfigRepository.TAG, "Migrated ${profiles.size} profiles to Room in ${elapsed}ms")
-            loadActiveProfileNodes(restoredProfileId, restoredNodeId)
+            loadActiveProfileNodes(restoredProfileId, migratedNodeId)
             cleanupLegacyProfileFiles()
         }
     } catch (e: Exception) {

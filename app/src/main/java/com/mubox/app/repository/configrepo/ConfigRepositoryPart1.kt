@@ -789,7 +789,8 @@ internal fun ConfigRepository.buildMeteredSafeLatencyOutbounds(
                 sourceProfileId = referenceProfileId,
                 reference = reference,
                 protectedNodeIds = protectedNodeIds,
-                allowedProtectedNodeId = allowedProtectedNodeId
+                allowedProtectedNodeId = allowedProtectedNodeId,
+                resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
             )
         }
     ) { detourProfileId ->
@@ -820,7 +821,8 @@ internal fun ConfigRepository.buildLatencyRuntimeContext(
             config = SingBoxConfig(dns = overrideConfig),
             sourceProfileId = profileId,
             protectedNodeIds = protectedNodeIds,
-            includeGroupReferences = false
+            includeGroupReferences = false,
+            resolveNodeId = { profileId, tag -> resolveNodeFingerprintId(profileId, tag) }
         )
     }.orEmpty()
     if (dnsProtectionViolations.isNotEmpty()) {

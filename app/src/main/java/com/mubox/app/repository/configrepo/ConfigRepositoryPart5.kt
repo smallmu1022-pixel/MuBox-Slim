@@ -1057,7 +1057,7 @@ internal fun ConfigRepository.buildRuntimeNodeMappings(
         .filter { it.type.lowercase() in physicalTypes && it.tag in runtimePhysicalTags }
         .forEach { outbound ->
             if (result.containsKey(outbound.tag)) return@forEach
-            val nodeId = ConfigRepository.stableNodeId(activeProfileId, outbound.tag)
+            val nodeId = ConfigRepository.nodeFingerprintId(outbound)
             result[outbound.tag] = RuntimeNodeRef(
                 nodeId = nodeId,
                 nodeName = outbound.tag,
@@ -1069,7 +1069,7 @@ internal fun ConfigRepository.buildRuntimeNodeMappings(
         .filter { it.tag in runtimePhysicalTags }
         .forEach { endpoint ->
             if (result.containsKey(endpoint.tag)) return@forEach
-            val nodeId = ConfigRepository.stableNodeId(activeProfileId, endpoint.tag)
+            val nodeId = ConfigRepository.nodeFingerprintId(endpoint)
             result[endpoint.tag] = RuntimeNodeRef(
                 nodeId = nodeId,
                 nodeName = endpoint.tag,

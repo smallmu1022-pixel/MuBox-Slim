@@ -12,7 +12,7 @@ import com.mubox.app.model.RuleSetOutboundMode
  *
  * 逐字比对结论：两份实现的唯一差别在 NODE 分支对空 value 的处理——
  * Domain 版遇空 value 直接返回“未选择”，AppRouting 版会继续按空 id/空 name
- * 查节点。NodeUi 的 id 是 stableNodeId(profileId, tag) 的稳定哈希、name 是
+ * 查节点。NodeUi 的 id 是 nodeFingerprintId(outbound) 的端点指纹（item 2/6），改名不改 ID、name 是
  * 非空的 outbound.tag（见 ConfigRepository.createNodeUi，开头即过滤空 tag），
  * 空 id/空 name 永远查不到节点，两种写法在全部可达输入下行为完全一致，
  * 故只保留这一份（Domain 版的提前返回形式）。

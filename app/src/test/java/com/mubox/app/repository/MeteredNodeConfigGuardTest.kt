@@ -65,7 +65,10 @@ class MeteredNodeConfigGuardTest {
 
     @Test
     fun sourceConfigGuardBlocksQualifiedProtectedDetour() {
-        val protectedNodeId = ConfigRepository.stableNodeId("profile-c", "New-HTTP")
+        val protectedNodeId = ConfigRepository.nodeFingerprintId(Outbound(type = "http", tag = "New-HTTP"))
+        val resolveNodeId: (String, String) -> String? = { profileId, tag ->
+            if (profileId == "profile-c" && tag == "New-HTTP") protectedNodeId else null
+        }
         val config = SingBoxConfig(
             outbounds = listOf(
                 Outbound(
@@ -83,7 +86,8 @@ class MeteredNodeConfigGuardTest {
             config = config,
             sourceProfileId = "profile-a",
             protectedNodeIds = setOf(protectedNodeId),
-            includeGroupReferences = false
+            includeGroupReferences = false,
+            resolveNodeId = resolveNodeId
         )
 
         assertEquals(2, violations.size)
@@ -93,7 +97,10 @@ class MeteredNodeConfigGuardTest {
 
     @Test
     fun sourceConfigGuardBlocksProtectedSelectorUnlessNodeWasManuallySelected() {
-        val protectedNodeId = ConfigRepository.stableNodeId("profile-c", "New-HTTP")
+        val protectedNodeId = ConfigRepository.nodeFingerprintId(Outbound(type = "http", tag = "New-HTTP"))
+        val resolveNodeId: (String, String) -> String? = { profileId, tag ->
+            if (profileId == "profile-c" && tag == "New-HTTP") protectedNodeId else null
+        }
         val config = SingBoxConfig(
             outbounds = listOf(
                 Outbound(
@@ -109,7 +116,8 @@ class MeteredNodeConfigGuardTest {
             sourceProfileId = "profile-a",
             protectedNodeIds = setOf(protectedNodeId),
             includeGroupReferences = true,
-            includeDeclaredNodes = false
+            includeDeclaredNodes = false,
+            resolveNodeId = resolveNodeId
         )
         val allowed = MeteredNodeConfigGuard.findSourceConfigViolations(
             config = config,
@@ -117,7 +125,8 @@ class MeteredNodeConfigGuardTest {
             protectedNodeIds = setOf(protectedNodeId),
             includeGroupReferences = true,
             includeDeclaredNodes = false,
-            allowedProtectedNodeId = protectedNodeId
+            allowedProtectedNodeId = protectedNodeId,
+            resolveNodeId = resolveNodeId
         )
 
         assertEquals(1, blocked.size)
