@@ -180,24 +180,15 @@ fun NodeCard(
                             val ipv6OnlyText = stringResource(R.string.common_ipv6_only)
                             val dnsFailedText = stringResource(R.string.common_dns_failed)
                             val refusedText = stringResource(R.string.common_refused)
-                            val methodLabel = when {
-                                latency == null -> null
-                                latencyTestMethod?.normalized() == LatencyTestMethod.TCP_PING ->
-                                    stringResource(R.string.latency_method_tcp_ping)
-                                latencyTestMethod?.normalized() == LatencyTestMethod.URL_TEST ->
-                                    stringResource(R.string.latency_method_url_test)
-                                else -> stringResource(R.string.latency_method_unknown)
-                            }
                             val latencyText = remember(
                                 showLatency,
                                 latency,
                                 timeoutText,
                                 ipv6OnlyText,
                                 dnsFailedText,
-                                refusedText,
-                                methodLabel
+                                refusedText
                             ) {
-                                val value = when {
+                                when {
                                     !showLatency -> ""
                                     latency == null -> "---"
                                     latency == com.mubox.app.model.PingResultCode.IPV6_ONLY -> ipv6OnlyText
@@ -206,7 +197,6 @@ fun NodeCard(
                                     latency < 0 -> timeoutText
                                     else -> "${latency}ms"
                                 }
-                                if (value.isBlank() || methodLabel == null) value else "$value · $methodLabel"
                             }
                             val latencyWeight = if (latency == null) FontWeight.Normal else FontWeight.Bold
 
@@ -557,23 +547,14 @@ fun NodeGridCard(
                     }
                     val timeoutText = stringResource(R.string.common_timeout)
                     val ipv6OnlyText = stringResource(R.string.common_ipv6_only)
-                    val methodLabel = when {
-                        latency == null -> null
-                        latencyTestMethod?.normalized() == LatencyTestMethod.TCP_PING ->
-                            stringResource(R.string.latency_method_tcp_ping)
-                        latencyTestMethod?.normalized() == LatencyTestMethod.URL_TEST ->
-                            stringResource(R.string.latency_method_url_test)
-                        else -> stringResource(R.string.latency_method_unknown)
-                    }
-                    val latencyText = remember(showLatency, latency, timeoutText, ipv6OnlyText, methodLabel) {
-                        val value = when {
+                    val latencyText = remember(showLatency, latency, timeoutText, ipv6OnlyText) {
+                        when {
                             !showLatency -> ""
                             latency == null -> "---"
                             latency == com.mubox.app.model.PingResultCode.IPV6_ONLY -> ipv6OnlyText
                             latency < 0 -> timeoutText
                             else -> "${latency}ms"
                         }
-                        if (value.isBlank() || methodLabel == null) value else "$value · $methodLabel"
                     }
                     Text(
                         text = latencyText,
