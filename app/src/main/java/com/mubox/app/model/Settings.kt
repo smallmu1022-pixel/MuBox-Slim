@@ -90,6 +90,7 @@ data class AppSettings(
 
     @SerializedName("ruleSetAutoUpdateEnabled") val ruleSetAutoUpdateEnabled: Boolean = true,
     @SerializedName("ruleSetAutoUpdateInterval") val ruleSetAutoUpdateInterval: Int = 1440, // 分钟
+    @SerializedName("lastBackgroundRuleSetUpdateMs") val lastBackgroundRuleSetUpdateMs: Long = 0L, // 上次后台规则集更新（成功/部分成功）时间戳，毫秒；0 表示未知，按到期处理
 
     @SerializedName("subscriptionUpdateTimeout") val subscriptionUpdateTimeout: Int = 30,
 
@@ -319,3 +320,4 @@ enum class BackgroundPowerSavingDelay(val delayMs: Long, @StringRes val displayN
     companion object {
     }
 }
+

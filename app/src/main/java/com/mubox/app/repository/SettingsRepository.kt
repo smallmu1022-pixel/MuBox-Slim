@@ -533,6 +533,12 @@ class SettingsRepository(context: Context) {
         settingsStore.updateSettingsAndWait { it.copy(ruleSetAutoUpdateInterval = normalized) }
     }
 
+    // item 4/6：合并后台任务记录规则集上次成功更新时间，供到期判断用。
+    // 旧版备份没有该字段时 Gson 读到 0，按“未知 -> 到期”处理，不跳过更新。
+    suspend fun setLastBackgroundRuleSetUpdateMs(value: Long) {
+        settingsStore.updateSettingsAndWait { it.copy(lastBackgroundRuleSetUpdateMs = value.coerceAtLeast(0L)) }
+    }
+
     suspend fun setSubscriptionUpdateTimeout(value: Int) {
         settingsStore.updateSettingsAndWait { it.copy(subscriptionUpdateTimeout = value) }
     }
@@ -774,6 +780,9 @@ class SettingsRepository(context: Context) {
                     ?: current.latencyTestUrl,
                 latencyTestConcurrency = sanitizeLatencyTestConcurrency(imported.latencyTestConcurrency),
                 ruleSetAutoUpdateInterval = normalizedRuleSetAutoUpdateInterval,
+                // 后台规则集更新时间戳是本机运行态，不随备份导入：用当前值，
+                // 避免导入未来时间戳导致规则集更新长期被判定为未到期。
+                lastBackgroundRuleSetUpdateMs = current.lastBackgroundRuleSetUpdateMs,
                 perAppPolicyRevision = if (
                     imported.vpnAppMode != current.vpnAppMode ||
                     PerAppVpnPolicy.parsePackageNames(imported.vpnAllowlist) !=
@@ -817,5 +826,6 @@ class SettingsRepository(context: Context) {
         }
     }
 }
+
 
 

@@ -34,8 +34,9 @@ class SubscriptionAutoUpdateWorkerTest {
     }
 
     @Test
-    fun subscriptionScheduleRequiresConnectedNetwork() {
-        val source = File("src/main/java/com/mubox/app/service/SubscriptionAutoUpdateWorker.kt")
+    fun mergedScheduleRequiresConnectedNetwork() {
+        // item 4/6：调度已并入 BackgroundUpdateWorker，约束随之迁移。
+        val source = File("src/main/java/com/mubox/app/service/BackgroundUpdateWorker.kt")
             .readText(Charsets.UTF_8)
 
         assertTrue(source.contains("val constraints = Constraints.Builder()"))
@@ -43,3 +44,4 @@ class SubscriptionAutoUpdateWorkerTest {
         assertTrue(source.contains(".setConstraints(constraints)"))
     }
 }
+

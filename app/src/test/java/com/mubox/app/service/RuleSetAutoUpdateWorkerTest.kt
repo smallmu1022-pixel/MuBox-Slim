@@ -26,8 +26,9 @@ class RuleSetAutoUpdateWorkerTest {
     }
 
     @Test
-    fun ruleSetScheduleRequiresConnectedNetwork() {
-        val source = File("src/main/java/com/mubox/app/service/RuleSetAutoUpdateWorker.kt")
+    fun mergedScheduleRequiresConnectedNetwork() {
+        // item 4/6：调度已并入 BackgroundUpdateWorker，约束随之迁移。
+        val source = File("src/main/java/com/mubox/app/service/BackgroundUpdateWorker.kt")
             .readText(Charsets.UTF_8)
 
         assertTrue(source.contains("val constraints = Constraints.Builder()"))
@@ -35,3 +36,4 @@ class RuleSetAutoUpdateWorkerTest {
         assertTrue(source.contains(".setConstraints(constraints)"))
     }
 }
+
