@@ -846,7 +846,7 @@ class SettingsRepository(context: Context) {
          * list. An empty list is not seed state — it means nothing was seeded
          * yet, and the bootstrap seeds it.
          */
-        internal fun isPureSeedState(
+        internal inline fun isPureSeedState(
             ruleSets: List<RuleSet>,
             hasVerifiedLocalFile: (RuleSet) -> Boolean
         ): Boolean {
