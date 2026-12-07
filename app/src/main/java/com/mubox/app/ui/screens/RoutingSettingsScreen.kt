@@ -38,7 +38,6 @@ import com.mubox.app.model.DefaultRule
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.RoutingMode
 import com.mubox.app.model.GhProxyMirror
-import com.mubox.app.model.LatencyTestMethod
 import com.mubox.app.ui.components.InputDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.SettingItem
@@ -103,24 +102,8 @@ fun RoutingSettingsScreen(
     var showModeDialog by remember { mutableStateOf(false) }
     var showDefaultRuleDialog by remember { mutableStateOf(false) }
     var showMirrorDialog by remember { mutableStateOf(false) }
-    var showLatencyMethodDialog by remember { mutableStateOf(false) }
     var showLatencyUrlDialog by remember { mutableStateOf(false) }
     var showSubscriptionTimeoutDialog by remember { mutableStateOf(false) }
-
-    if (showLatencyMethodDialog) {
-        val selectableMethods = LatencyTestMethod.selectable
-        val options = selectableMethods.map { stringResource(it.displayNameRes) }
-        SingleSelectDialog(
-            title = stringResource(R.string.routing_settings_latency_test_method),
-            options = options,
-            selectedIndex = selectableMethods.indexOf(settings.latencyTestMethod.normalized()).coerceAtLeast(0),
-            onSelect = { index ->
-                settingsViewModel.setLatencyTestMethod(selectableMethods[index])
-                showLatencyMethodDialog = false
-            },
-            onDismiss = { showLatencyMethodDialog = false }
-        )
-    }
 
     if (showLatencyUrlDialog) {
         InputDialog(
@@ -220,7 +203,6 @@ fun RoutingSettingsScreen(
                 StandardCard {
                     SettingItem(title = stringResource(R.string.routing_settings_mode), value = stringResource(settings.routingMode.displayNameRes), onClick = { showModeDialog = true })
                     SettingItem(title = stringResource(R.string.routing_settings_default_rule), value = stringResource(settings.defaultRule.displayNameRes), onClick = { showDefaultRuleDialog = true })
-                    SettingItem(title = stringResource(R.string.routing_settings_latency_test_method), value = stringResource(settings.latencyTestMethod.normalized().displayNameRes), onClick = { showLatencyMethodDialog = true })
                     SettingItem(
                         title = stringResource(R.string.routing_settings_latency_test_url),
                         onClick = { showLatencyUrlDialog = true },
