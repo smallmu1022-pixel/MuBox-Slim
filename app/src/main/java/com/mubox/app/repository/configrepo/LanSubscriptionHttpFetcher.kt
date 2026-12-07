@@ -63,7 +63,9 @@ internal object LanSubscriptionHttpFetcher {
     fun fetch(
         url: String,
         userAgent: String,
-        timeoutBudget: SubscriptionAttemptTimeoutBudget
+        timeoutBudget: SubscriptionAttemptTimeoutBudget,
+        // 条件请求缓存（item 1/6）：有已存 ETag / Last-Modified 时随请求带上，见 buildRequest。
+        cacheState: SubscriptionCacheState? = null
     ): FetchOutcome {
         val deadlineMs = System.currentTimeMillis() + timeoutBudget.callTimeoutSeconds * 1000L
         var currentUrl = url
@@ -71,7 +73,7 @@ internal object LanSubscriptionHttpFetcher {
         while (true) {
             val target = resolveTarget(currentUrl)
                 ?: return FetchOutcome.HandBackToOkHttp(currentUrl)
-            val response = executeOnce(target, userAgent, timeoutBudget, deadlineMs)
+            val response = executeOnce(target, userAgent, timeoutBudget, deadlineMs, cacheState)
             val location = response.header("Location")
             if (response.code !in REDIRECT_STATUS_CODES || location.isNullOrBlank()) {
                 return FetchOutcome.Completed(response)
@@ -173,7 +175,8 @@ internal object LanSubscriptionHttpFetcher {
         target: LanTarget,
         userAgent: String,
         timeoutBudget: SubscriptionAttemptTimeoutBudget,
-        deadlineMs: Long
+        deadlineMs: Long,
+        cacheState: SubscriptionCacheState? = null
     ): Response {
         val socket = Socket()
         try {
@@ -183,7 +186,7 @@ internal object LanSubscriptionHttpFetcher {
             )
             socket.soTimeout = timeoutMs(deadlineMs, timeoutBudget.readTimeoutSeconds)
             socket.getOutputStream().apply {
-                write(buildRequest(target, userAgent).toByteArray(Charsets.US_ASCII))
+                write(buildRequest(target, userAgent, cacheState).toByteArray(Charsets.US_ASCII))
                 flush()
             }
             val input = BufferedInputStream(socket.getInputStream())
@@ -210,7 +213,11 @@ internal object LanSubscriptionHttpFetcher {
         }
     }
 
-    private fun buildRequest(target: LanTarget, userAgent: String): String {
+    private fun buildRequest(
+        target: LanTarget,
+        userAgent: String,
+        cacheState: SubscriptionCacheState? = null
+    ): String {
         val uri = target.uri
         val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         val requestTarget = if (uri.rawQuery != null) "$path?${uri.rawQuery}" else path
@@ -228,6 +235,10 @@ internal object LanSubscriptionHttpFetcher {
             append("Host: ").append(hostHeader).append("\r\n")
             append("User-Agent: ").append(userAgent).append("\r\n")
             append("Accept: ").append(SUBSCRIPTION_ACCEPT_HEADER).append("\r\n")
+            // 条件请求头与 OkHttp 路径共用同一份清洗逻辑（去 CR/LF、防请求行破坏）。
+            ConfigRepository.buildSubscriptionConditionalHeaders(cacheState).forEach { (name, value) ->
+                append(name).append(": ").append(value).append("\r\n")
+            }
             append("Accept-Encoding: gzip\r\n")
             append("Connection: close\r\n")
             uri.userInfo?.let { userInfo ->

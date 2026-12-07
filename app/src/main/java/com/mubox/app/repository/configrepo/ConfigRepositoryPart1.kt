@@ -88,6 +88,51 @@ internal fun ConfigRepository.rememberSuccessfulSubscriptionUserAgent(url: Strin
     subscriptionUaMemoryMmkv.encode(host, userAgent)
 }
 
+/**
+ * 订阅条件请求缓存（item 1/6）：读已存的 ETag / Last-Modified / 内容 SHA-256。
+ * 三者全空（首次拉取或老版本无此数据）返回 null，调用方走现有无条件拉取流程。
+ * 键为 URL 的 SHA-256，不把可能含 token 的原 URL 存入 MMKV 键或日志。
+ */
+internal fun ConfigRepository.getSubscriptionCacheState(url: String): SubscriptionCacheState? {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    val eTag = runCatching { subscriptionCacheMmkv.decodeString("$key|etag", null) }.getOrNull()
+    val lastModified = runCatching {
+        subscriptionCacheMmkv.decodeString("$key|last_modified", null)
+    }.getOrNull()
+    val contentHash = runCatching {
+        subscriptionCacheMmkv.decodeString("$key|content_hash", null)
+    }.getOrNull()
+    if (eTag.isNullOrBlank() && lastModified.isNullOrBlank() && contentHash.isNullOrBlank()) return null
+    return SubscriptionCacheState(eTag = eTag, lastModified = lastModified, contentHash = contentHash)
+}
+
+/**
+ * 保存订阅条件请求缓存。只在解析成功或 304 / 哈希未变时由 fetchAndParseSubscription 调用；
+ * 解析失败、网络失败时不调用，旧的 ETag / Last-Modified / 哈希原样保留。
+ */
+internal fun ConfigRepository.saveSubscriptionCacheState(url: String, state: SubscriptionCacheState) {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    runCatching {
+        if (state.eTag.isNullOrBlank()) {
+            subscriptionCacheMmkv.removeValueForKey("$key|etag")
+        } else {
+            subscriptionCacheMmkv.encode("$key|etag", state.eTag)
+        }
+        if (state.lastModified.isNullOrBlank()) {
+            subscriptionCacheMmkv.removeValueForKey("$key|last_modified")
+        } else {
+            subscriptionCacheMmkv.encode("$key|last_modified", state.lastModified)
+        }
+        if (state.contentHash.isNullOrBlank()) {
+            subscriptionCacheMmkv.removeValueForKey("$key|content_hash")
+        } else {
+            subscriptionCacheMmkv.encode("$key|content_hash", state.contentHash)
+        }
+    }.onFailure { e ->
+        Log.w(ConfigRepository.TAG, "Failed to persist subscription cache state for url hash=$key", e)
+    }
+}
+
 internal fun ConfigRepository.buildSubscriptionUaHealthKey(host: String, userAgent: String, suffix: String): String {
     return "$host|$userAgent|$suffix"
 }

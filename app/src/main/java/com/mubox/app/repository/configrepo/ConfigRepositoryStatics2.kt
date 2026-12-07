@@ -674,6 +674,63 @@ internal fun ConfigRepository.Companion.resolveSubscriptionAttemptTimeoutBudget(
     )
 }
 
+/**
+ * 订阅条件请求缓存（item 1/6）：键为订阅 URL 的 SHA-256，与 URL 一一对应；
+ * URL 本身可能含 token，只存哈希，不把原 URL 写入任何键或日志。
+ */
+internal fun ConfigRepository.Companion.subscriptionCacheKey(url: String): String = sha256(url)
+
+/**
+ * 由已存缓存状态生成条件请求头。值为空时不发；值中若含 CR/LF（服务端返回的异常值）
+ * 会先剥离——OkHttp 遇到非法头字符会抛异常，LAN 裸 Socket 直写则会破坏请求行。
+ */
+internal fun ConfigRepository.Companion.buildSubscriptionConditionalHeaders(
+    cacheState: SubscriptionCacheState?
+): Map<String, String> {
+    if (cacheState == null) return emptyMap()
+    fun sanitized(value: String?): String? {
+        val cleaned = value?.filter { it != '\r' && it != '\n' }?.trim()
+        return cleaned.takeIf { !it.isNullOrBlank() }
+    }
+    return buildMap {
+        sanitized(cacheState.eTag)?.let { put("If-None-Match", it) }
+        sanitized(cacheState.lastModified)?.let { put("If-Modified-Since", it) }
+    }
+}
+
+/** 内容哈希比对：无已存哈希时一律视为已变（走现有解析流程），绝不静默丢数据。 */
+internal fun ConfigRepository.Companion.isSubscriptionContentUnchanged(
+    storedContentHash: String?,
+    responseBody: String
+): Boolean {
+    if (storedContentHash.isNullOrBlank()) return false
+    return sha256(responseBody) == storedContentHash
+}
+
+/**
+ * 合并一次订阅尝试后的缓存状态：新校验器/哈希有值时优先用新的，否则保留旧的；
+ * 失败尝试不调用本函数（调用方只在成功或 304/哈希未变时合并），旧值永不被清空。
+ * 三者全空时返回 null，调用方跳过写入。
+ */
+internal fun ConfigRepository.Companion.resolveSubscriptionCacheStateAfterAttempt(
+    previous: SubscriptionCacheState?,
+    eTag: String?,
+    lastModified: String?,
+    contentHash: String?
+): SubscriptionCacheState? {
+    val resolvedETag = eTag?.takeIf { it.isNotBlank() } ?: previous?.eTag
+    val resolvedLastModified = lastModified?.takeIf { it.isNotBlank() } ?: previous?.lastModified
+    val resolvedHash = contentHash?.takeIf { it.isNotBlank() } ?: previous?.contentHash
+    if (resolvedETag.isNullOrBlank() && resolvedLastModified.isNullOrBlank() && resolvedHash.isNullOrBlank()) {
+        return null
+    }
+    return SubscriptionCacheState(
+        eTag = resolvedETag,
+        lastModified = resolvedLastModified,
+        contentHash = resolvedHash
+    )
+}
+
 internal fun ConfigRepository.Companion.resolveAppRuleOutboundMode(mode: RuleSetOutboundMode?): RuleSetOutboundMode {
     return mode ?: RuleSetOutboundMode.PROXY
     // 有意设计: 自定义规则通常是代理规则，直连为例外

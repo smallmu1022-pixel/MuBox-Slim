@@ -533,6 +533,161 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         assertFalse(serverErrorResult)
     }
 
+    // 订阅条件请求缓存（item 1/6）：ETag / 304 / 内容哈希纯函数分支。
+    @Test
+    override fun testSubscriptionCacheKeyIsStableForSameUrl() {
+        val url = "https://sub.example.com/link?token=abc123"
+        val first = ConfigRepository.subscriptionCacheKey(url)
+        val second = ConfigRepository.subscriptionCacheKey(url)
+
+        assertEquals(first, second)
+        // SHA-256 hex：64 位小写十六进制，且不含原 URL（token 不进键）。
+        assertEquals(64, first.length)
+        assertTrue(first.all { it in '0'..'9' || it in 'a'..'f' })
+        assertFalse(first.contains("abc123"))
+    }
+
+    @Test
+    override fun testSubscriptionCacheKeyDiffersForDifferentUrls() {
+        val first = ConfigRepository.subscriptionCacheKey("https://sub.example.com/link?token=aaa")
+        val second = ConfigRepository.subscriptionCacheKey("https://sub.example.com/link?token=bbb")
+
+        assertNotEquals(first, second)
+    }
+
+    @Test
+    override fun testSubscriptionContentHashMatchesKnownSha256Vector() {
+        // 标准 SHA-256 测试向量：sha256("abc")，校验哈希函数本身算得对。
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ConfigRepository.sha256("abc")
+        )
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersSendsStoredValidators() {
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(
+                eTag = "\"v1-abc\"",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                contentHash = "deadbeef"
+            )
+        )
+
+        assertEquals("\"v1-abc\"", headers["If-None-Match"])
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", headers["If-Modified-Since"])
+        assertEquals(2, headers.size)
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersSkipsBlankValidators() {
+        assertTrue(ConfigRepository.buildSubscriptionConditionalHeaders(null).isEmpty())
+        assertTrue(
+            ConfigRepository.buildSubscriptionConditionalHeaders(
+                SubscriptionCacheState(eTag = "   ", lastModified = null, contentHash = null)
+            ).isEmpty()
+        )
+        // 只有 ETag 有值时只发 If-None-Match，不补发空的 If-Modified-Since。
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(eTag = "\"v1\"", lastModified = "", contentHash = null)
+        )
+        assertEquals(mapOf("If-None-Match" to "\"v1\""), headers)
+    }
+
+    @Test
+    override fun testBuildSubscriptionConditionalHeadersStripsCrLf() {
+        val headers = ConfigRepository.buildSubscriptionConditionalHeaders(
+            SubscriptionCacheState(
+                eTag = "\"v1\"\r\nInjected: evil",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT\r\n",
+                contentHash = null
+            )
+        )
+
+        assertEquals("\"v1\"Injected: evil", headers["If-None-Match"])
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", headers["If-Modified-Since"])
+        assertTrue(headers.values.none { it.contains('\r') || it.contains('\n') })
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedMatchesStoredHash() {
+        val body = "vless://example-node-1\nvless://example-node-2\n"
+        val storedHash = ConfigRepository.sha256(body)
+
+        assertTrue(ConfigRepository.isSubscriptionContentUnchanged(storedHash, body))
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedRejectsDifferentBody() {
+        val storedHash = ConfigRepository.sha256("vless://example-node-1\n")
+
+        assertFalse(
+            ConfigRepository.isSubscriptionContentUnchanged(
+                storedHash,
+                "vless://example-node-1\nvless://example-node-2\n"
+            )
+        )
+    }
+
+    @Test
+    override fun testIsSubscriptionContentUnchangedRejectsMissingHash() {
+        val body = "vless://example-node-1\n"
+
+        assertFalse(ConfigRepository.isSubscriptionContentUnchanged(null, body))
+        assertFalse(ConfigRepository.isSubscriptionContentUnchanged("   ", body))
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptKeepsPreviousValidatorsWhenResponseHasNone() {
+        val previous = SubscriptionCacheState(
+            eTag = "\"v1\"",
+            lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+            contentHash = "oldhash"
+        )
+
+        // 304 无 body、无新校验器：旧值原样保留，绝不被清空。
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = previous,
+            eTag = null,
+            lastModified = null,
+            contentHash = null
+        )
+
+        assertEquals(previous, resolved)
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptPrefersNewValidators() {
+        val previous = SubscriptionCacheState(
+            eTag = "\"v1\"",
+            lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+            contentHash = "oldhash"
+        )
+
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = previous,
+            eTag = "\"v2\"",
+            lastModified = null,
+            contentHash = "newhash"
+        )
+
+        assertEquals("\"v2\"", resolved?.eTag)
+        assertEquals("Wed, 01 Jan 2025 00:00:00 GMT", resolved?.lastModified)
+        assertEquals("newhash", resolved?.contentHash)
+    }
+
+    @Test
+    override fun testResolveSubscriptionCacheStateAfterAttemptReturnsNullWhenNothingStored() {
+        val resolved = ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = null,
+            eTag = null,
+            lastModified = null,
+            contentHash = null
+        )
+
+        assertNull(resolved)
+    }
+
     @Test
     override fun testBuildBootstrapDnsRulesOnlyTargetsResolverDomains() {
         val rules = ConfigRepository.buildBootstrapDnsRules(

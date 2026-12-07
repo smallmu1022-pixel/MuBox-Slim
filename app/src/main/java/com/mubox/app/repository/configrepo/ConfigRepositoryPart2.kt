@@ -410,12 +410,20 @@ internal fun ConfigRepository.parseSubscriptionResponse(
     return ConfigRepositorySubscriptionAttemptResult(fetchResult = ConfigRepositoryFetchResult(config, userInfo))
 }
 
-internal fun ConfigRepository.buildSubscriptionRequest(url: String, userAgent: String): Request {
-    return Request.Builder()
+internal fun ConfigRepository.buildSubscriptionRequest(
+    url: String,
+    userAgent: String,
+    cacheState: SubscriptionCacheState? = null
+): Request {
+    val builder = Request.Builder()
         .url(url)
         .header("User-Agent", userAgent)
         .header("Accept", "application/yaml,text/yaml,text/plain,application/json,*/*")
-        .build()
+    // 条件请求（item 1/6）：有已存 ETag / Last-Modified 时才带上；无缓存时与旧行为一致。
+    ConfigRepository.buildSubscriptionConditionalHeaders(cacheState).forEach { (name, value) ->
+        builder.header(name, value)
+    }
+    return builder.build()
 }
 
 internal fun ConfigRepository.logSubscriptionAttempt(
@@ -514,13 +522,29 @@ internal fun ConfigRepository.executeSubscriptionAttempt(
     url: String,
     context: ConfigRepositorySubscriptionAttemptContext,
     onProgress: (String) -> Unit,
-    onStageChanged: (SubscriptionUpdateStage) -> Unit
+    onStageChanged: (SubscriptionUpdateStage) -> Unit,
+    cacheState: SubscriptionCacheState? = null
 ): ConfigRepositorySubscriptionAttemptResult {
     val startedAt = System.currentTimeMillis()
-    val request = buildSubscriptionRequest(url, context.userAgent)
+    val request = buildSubscriptionRequest(url, context.userAgent, cacheState)
 
     client.newCall(request).execute().use { response ->
         val costMs = System.currentTimeMillis() - startedAt
+        // 304 必须在 isSuccessful 判断之前拦截：OkHttp 的 isSuccessful 只认 2xx，
+        // 否则 304 会掉进 handleUnsuccessfulSubscriptionResponse 抛错。
+        if (response.code == 304) {
+            logSubscriptionAttempt(
+                level = Log.INFO,
+                message = "Subscription not modified (304)",
+                context = context,
+                costMs = costMs
+            )
+            return ConfigRepositorySubscriptionAttemptResult(
+                notModified = true,
+                responseETag = response.header("ETag"),
+                responseLastModified = response.header("Last-Modified")
+            )
+        }
         if (!response.isSuccessful) {
             return handleUnsuccessfulSubscriptionResponse(
                 responseCode = response.code,
@@ -540,6 +564,23 @@ internal fun ConfigRepository.executeSubscriptionAttempt(
             )
             throw IllegalStateException(
                 this@executeSubscriptionAttempt.context.getString(R.string.subscription_import_empty_response)
+            )
+        }
+
+        // 内容哈希未变（服务端不支持 304 时的兜底）：跳过解析与重建，不触碰现有配置与延迟记录。
+        val contentHash = ConfigRepository.sha256(responseBody)
+        if (ConfigRepository.isSubscriptionContentUnchanged(cacheState?.contentHash, responseBody)) {
+            logSubscriptionAttempt(
+                level = Log.INFO,
+                message = "Subscription content unchanged (hash match)",
+                context = context,
+                costMs = costMs
+            )
+            return ConfigRepositorySubscriptionAttemptResult(
+                notModified = true,
+                responseETag = response.header("ETag"),
+                responseLastModified = response.header("Last-Modified"),
+                responseContentHash = contentHash
             )
         }
 
@@ -565,7 +606,12 @@ internal fun ConfigRepository.executeSubscriptionAttempt(
             attemptResult
         }
         logSubscriptionParseResult(finalAttemptResult, contentType, context, costMs)
-        return finalAttemptResult
+        // 校验器与哈希随结果带回：只有解析成功后调用方才会落盘，失败不改写旧缓存。
+        return finalAttemptResult.copy(
+            responseETag = response.header("ETag"),
+            responseLastModified = response.header("Last-Modified"),
+            responseContentHash = contentHash
+        )
     }
 }
 
@@ -581,21 +627,39 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
     timeoutBudget: SubscriptionAttemptTimeoutBudget,
     context: ConfigRepositorySubscriptionAttemptContext,
     onProgress: (String) -> Unit,
-    onStageChanged: (SubscriptionUpdateStage) -> Unit
+    onStageChanged: (SubscriptionUpdateStage) -> Unit,
+    cacheState: SubscriptionCacheState? = null
 ): ConfigRepositorySubscriptionAttemptResult {
     val startedAt = System.currentTimeMillis()
-    return when (val outcome = LanSubscriptionHttpFetcher.fetch(url, context.userAgent, timeoutBudget)) {
+    return when (val outcome = LanSubscriptionHttpFetcher.fetch(url, context.userAgent, timeoutBudget, cacheState)) {
         is LanSubscriptionHttpFetcher.FetchOutcome.HandBackToOkHttp ->
+            // 交回 OkHttp 时沿用同一份缓存状态：重定向目标服务的是同一份订阅资源，
+            // 服务端只会在 ETag 确实匹配时才回 304；不匹配则正常返回 200。
             executeSubscriptionAttempt(
                 client = client,
                 url = outcome.url,
                 context = context,
                 onProgress = onProgress,
-                onStageChanged = onStageChanged
+                onStageChanged = onStageChanged,
+                cacheState = cacheState
             )
         is LanSubscriptionHttpFetcher.FetchOutcome.Completed -> {
             val response = outcome.response
             val costMs = System.currentTimeMillis() - startedAt
+            // 304 与 OkHttp 路径同样在 2xx 判断之前拦截（见 executeSubscriptionAttempt）。
+            if (response.code == 304) {
+                logSubscriptionAttempt(
+                    level = Log.INFO,
+                    message = "Subscription not modified (304)",
+                    context = context,
+                    costMs = costMs
+                )
+                return ConfigRepositorySubscriptionAttemptResult(
+                    notModified = true,
+                    responseETag = response.header("ETag"),
+                    responseLastModified = response.header("Last-Modified")
+                )
+            }
             if (response.code !in 200..299) {
                 return handleUnsuccessfulSubscriptionResponse(
                     responseCode = response.code,
@@ -615,6 +679,23 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
                 )
                 throw IllegalStateException(
                     this@executeLanSubscriptionAttempt.context.getString(R.string.subscription_import_empty_response)
+                )
+            }
+
+            // 内容哈希未变：与 OkHttp 路径一致，跳过解析与重建。
+            val contentHash = ConfigRepository.sha256(responseBody)
+            if (ConfigRepository.isSubscriptionContentUnchanged(cacheState?.contentHash, responseBody)) {
+                logSubscriptionAttempt(
+                    level = Log.INFO,
+                    message = "Subscription content unchanged (hash match)",
+                    context = context,
+                    costMs = costMs
+                )
+                return ConfigRepositorySubscriptionAttemptResult(
+                    notModified = true,
+                    responseETag = response.header("ETag"),
+                    responseLastModified = response.header("Last-Modified"),
+                    responseContentHash = contentHash
                 )
             }
 
@@ -640,7 +721,12 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
                 attemptResult
             }
             logSubscriptionParseResult(finalAttemptResult, contentType, context, costMs)
-            finalAttemptResult
+            // 校验器与哈希随结果带回：只有解析成功后调用方才会落盘，失败不改写旧缓存。
+            finalAttemptResult.copy(
+                responseETag = response.header("ETag"),
+                responseLastModified = response.header("Last-Modified"),
+                responseContentHash = contentHash
+            )
         }
     }
 }
@@ -649,7 +735,10 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
 internal fun ConfigRepository.fetchAndParseSubscription(
     url: String,
     onProgress: (String) -> Unit = {},
-    onStageChanged: (SubscriptionUpdateStage) -> Unit = {}): ConfigRepositoryFetchResult? {
+    onStageChanged: (SubscriptionUpdateStage) -> Unit = {},
+    // 条件请求缓存（item 1/6）：更新订阅时由调用方传入已存状态；新导入传 null，
+    // 始终无条件拉取——新配置没有任何旧数据可保留，304 对它没有意义。
+    cacheState: SubscriptionCacheState? = null): SubscriptionFetchOutcome {
     var lastError: Exception? = null
     var sawNoValidNodes = false
     val host = ConfigRepository.extractSubscriptionHost(url) ?: "unknown"
@@ -659,6 +748,15 @@ internal fun ConfigRepository.fetchAndParseSubscription(
         (cachedSettings ?: AppSettings()).subscriptionUpdateTimeout
     )
     val startedAt = System.currentTimeMillis()
+    // 只在成功或 304 / 哈希未变时落盘；解析失败、网络失败不调用，旧缓存原样保留。
+    fun persistCacheAfterAttempt(attemptResult: ConfigRepositorySubscriptionAttemptResult) {
+        ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
+            previous = cacheState,
+            eTag = attemptResult.responseETag,
+            lastModified = attemptResult.responseLastModified,
+            contentHash = attemptResult.responseContentHash
+        )?.let { saveSubscriptionCacheState(url, it) }
+    }
 
     for ((index, userAgent) in userAgents.withIndex()) {
         val elapsedMs = System.currentTimeMillis() - startedAt
@@ -694,7 +792,8 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                     timeoutBudget = timeoutBudget,
                     context = attemptContext,
                     onProgress = onProgress,
-                    onStageChanged = onStageChanged
+                    onStageChanged = onStageChanged,
+                    cacheState = cacheState
                 )
             } else {
                 executeSubscriptionAttempt(
@@ -702,14 +801,23 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                     url = url,
                     context = attemptContext,
                     onProgress = onProgress,
-                    onStageChanged = onStageChanged
+                    onStageChanged = onStageChanged,
+                    cacheState = cacheState
                 )
+            }
+            // 304 / 内容哈希未变：立即返回，不再试其他 UA，不解析、不重建、不触发 VPN 重载。
+            if (attemptResult.notModified) {
+                rememberSuccessfulSubscriptionUserAgent(url, userAgent)
+                clearSubscriptionUserAgentFailure(host, userAgent)
+                persistCacheAfterAttempt(attemptResult)
+                return SubscriptionFetchOutcome.NotModified
             }
             val fetchResult = attemptResult.fetchResult
             if (fetchResult != null) {
                 rememberSuccessfulSubscriptionUserAgent(url, userAgent)
                 clearSubscriptionUserAgentFailure(host, userAgent)
-                return fetchResult
+                persistCacheAfterAttempt(attemptResult)
+                return SubscriptionFetchOutcome.Fetched(fetchResult)
             }
             if (attemptResult.parsedButNoValidNodes) {
                 sawNoValidNodes = true
@@ -749,7 +857,7 @@ internal fun ConfigRepository.fetchAndParseSubscription(
     if (sawNoValidNodes) {
         throw Exception(context.getString(R.string.nodes_no_valid_found))
     }
-    return null
+    return SubscriptionFetchOutcome.Unavailable
 }
 @Suppress("LongMethod", "CognitiveComplexMethod", "CyclomaticComplexMethod")
 internal suspend fun ConfigRepository.importFromSubscription(
@@ -766,14 +874,25 @@ internal suspend fun ConfigRepository.importFromSubscription(
     try {
         onProgress(context.getString(R.string.subscription_import_fetching))
         val fetchResult = try {
-            fetchAndParseSubscription(url, onProgress)
+            // 新导入不传缓存状态：始终无条件拉取（新配置无旧数据可保留，304 没有意义）。
+            when (val outcome = fetchAndParseSubscription(url, onProgress)) {
+                is SubscriptionFetchOutcome.Fetched -> outcome.result
+                // 正常情况下不可达（未发条件请求就不会有 304 / 哈希命中）；防御性失败。
+                SubscriptionFetchOutcome.NotModified -> {
+                    Log.w(ConfigRepository.TAG, "Unexpected Not Modified on fresh subscription import")
+                    return@withContext Result.failure(
+                        Exception(context.getString(R.string.profiles_parse_failed))
+                    )
+                }
+                SubscriptionFetchOutcome.Unavailable -> {
+                    return@withContext Result.failure(
+                        Exception(context.getString(R.string.profiles_parse_failed))
+                    )
+                }
+            }
         } catch (e: Exception) {
             Log.e(ConfigRepository.TAG, "Subscription fetch failed", e)
             return@withContext Result.failure(e)
-        }
-
-        if (fetchResult == null) {
-            return@withContext Result.failure(Exception(context.getString(R.string.profiles_parse_failed)))
         }
 
         val config = fetchResult.config

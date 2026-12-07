@@ -108,6 +108,31 @@ abstract class ConfigRepositoryTestBase {
 
     abstract fun testShouldNotStopSubscriptionFallbackForOrdinaryParseFailureOrOtherHttpErrors()
 
+    // 订阅条件请求缓存（item 1/6）：ETag / 304 / 内容哈希纯函数分支。
+    abstract fun testSubscriptionCacheKeyIsStableForSameUrl()
+
+    abstract fun testSubscriptionCacheKeyDiffersForDifferentUrls()
+
+    abstract fun testSubscriptionContentHashMatchesKnownSha256Vector()
+
+    abstract fun testBuildSubscriptionConditionalHeadersSendsStoredValidators()
+
+    abstract fun testBuildSubscriptionConditionalHeadersSkipsBlankValidators()
+
+    abstract fun testBuildSubscriptionConditionalHeadersStripsCrLf()
+
+    abstract fun testIsSubscriptionContentUnchangedMatchesStoredHash()
+
+    abstract fun testIsSubscriptionContentUnchangedRejectsDifferentBody()
+
+    abstract fun testIsSubscriptionContentUnchangedRejectsMissingHash()
+
+    abstract fun testResolveSubscriptionCacheStateAfterAttemptKeepsPreviousValidatorsWhenResponseHasNone()
+
+    abstract fun testResolveSubscriptionCacheStateAfterAttemptPrefersNewValidators()
+
+    abstract fun testResolveSubscriptionCacheStateAfterAttemptReturnsNullWhenNothingStored()
+
     abstract fun testBuildBootstrapDnsRulesOnlyTargetsResolverDomains()
 
     abstract fun testBuildBootstrapDnsRulesSkipsIpAndLocalAddresses()

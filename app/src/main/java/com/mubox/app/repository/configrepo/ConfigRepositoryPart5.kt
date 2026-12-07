@@ -5,6 +5,7 @@ package com.mubox.app.repository
 import android.util.Log
 import com.mubox.app.R
 import com.mubox.app.core.LatencyRoutePolicy
+import com.mubox.app.database.entity.NodeLatencyEntity
 import com.mubox.app.database.entity.ProfileEntity
 import com.mubox.app.ipc.SingBoxRemote
 import com.mubox.app.ipc.VpnStateStore
@@ -456,6 +457,8 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
     updateRunId: Long
 ): SubscriptionUpdateResult = withContext(Dispatchers.IO) {
     var previousConfigText: String? = null
+    // 失败回滚用：本次更新删掉的节点延迟快照（内存最新值），写入配置后、删延迟前才取值。
+    var removedLatencySnapshot: List<NodeLatencyEntity>? = null
     try {
         val oldNodes = profileNodes[profile.id]
             ?: loadConfig(profile.id)?.let { oldConfig ->
@@ -467,12 +470,30 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
             return@withContext SubscriptionUpdateResult.Failed(profile.name, "Subscription URL is empty")
         }
 
-        val fetchResult = fetchAndParseSubscription(
+        val fetchResult = when (val outcome = fetchAndParseSubscription(
             url = profileUrl,
             onProgress = {},
-            onStageChanged = { stage -> setProfileUpdateStage(profile.id, updateRunId, stage) }
-        )
-            ?: return@withContext SubscriptionUpdateResult.Failed(profile.name, "Failed to fetch subscription")
+            onStageChanged = { stage -> setProfileUpdateStage(profile.id, updateRunId, stage) },
+            // 条件请求缓存（item 1/6）：带上已存 ETag / Last-Modified / 内容哈希。
+            cacheState = getSubscriptionCacheState(profileUrl)
+        )) {
+            is SubscriptionFetchOutcome.Fetched -> outcome.result
+            // 绝对规则：304 / 内容哈希未变时直接返回，配置、延迟记录、运行状态一律不动，
+            // 绝不触发 VPN 重载。此时本次更新之前没有任何写操作，无需回滚。
+            SubscriptionFetchOutcome.NotModified -> {
+                Log.i(
+                    ConfigRepository.TAG,
+                    "Subscription unchanged (304/hash), skipping rebuild for ${profile.name}"
+                )
+                return@withContext SubscriptionUpdateResult.SuccessNoChanges(
+                    profileName = profile.name,
+                    totalCount = oldNodes.size
+                )
+            }
+            SubscriptionFetchOutcome.Unavailable -> {
+                return@withContext SubscriptionUpdateResult.Failed(profile.name, "Failed to fetch subscription")
+            }
+        }
 
         val config = fetchResult.config
         val userInfo = fetchResult.userInfo
@@ -503,6 +524,17 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
 
         cacheConfig(profile.id, deduplicatedConfig)
         if (removedNodeIds.isNotEmpty()) {
+            // 先快照后删除：后续任一步失败时 catch 里把延迟记录写回（内存 + Room）。
+            removedLatencySnapshot = removedNodeIds.mapNotNull { nodeId ->
+                savedNodeLatencies[nodeId]?.let { saved ->
+                    NodeLatencyEntity(
+                        nodeId = nodeId,
+                        latencyMs = saved.latencyMs,
+                        testedAt = saved.testedAt,
+                        testMethod = saved.testMethod?.name
+                    )
+                }
+            }.takeIf { it.isNotEmpty() }
             check(
                 settingsRepository.removeDeletedRoutingReferences(
                     deletedNodeIds = removedNodeIds,
@@ -580,6 +612,24 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
                 updateAllNodesAndGroups()
             }.onFailure { restoreError ->
                 Log.e(ConfigRepository.TAG, "Failed to restore previous config after subscription update failure", restoreError)
+            }
+        }
+        // 解析失败发生在拉取阶段、任何写操作之前，此时快照为 null，本分支不执行；
+        // 写配置/删延迟之后才失败时，把快照里的延迟记录写回内存与 Room。
+        removedLatencySnapshot?.let { snapshot ->
+            runCatching {
+                nodeLatencyDao.insertAll(snapshot)
+                snapshot.forEach { entity ->
+                    savedNodeLatencies[entity.nodeId] = SavedNodeLatency(
+                        latencyMs = entity.latencyMs,
+                        testedAt = entity.testedAt,
+                        testMethod = entity.testMethod?.let { name ->
+                            runCatching { LatencyTestMethod.valueOf(name).normalized() }.getOrNull()
+                        }
+                    )
+                }
+            }.onFailure { restoreError ->
+                Log.e(ConfigRepository.TAG, "Failed to restore node latencies after subscription update failure", restoreError)
             }
         }
         SubscriptionUpdateResult.Failed(profile.name, e.message ?: "Subscription update failed")

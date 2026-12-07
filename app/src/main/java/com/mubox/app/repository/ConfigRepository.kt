@@ -281,6 +281,12 @@ class ConfigRepository(context: Context) {
         MMKV.mmkvWithID("subscription_ua_health", MMKV.SINGLE_PROCESS_MODE)
     }
 
+    // 订阅条件请求缓存（item 1/6）：ETag / Last-Modified / 内容 SHA-256，按订阅 URL 的
+    // SHA-256 分键。SINGLE_PROCESS_MODE 与订阅 UA 记忆一致（订阅拉取只在主进程）。
+    internal val subscriptionCacheMmkv: MMKV by lazy {
+        MMKV.mmkvWithID("subscription_cache", MMKV.SINGLE_PROCESS_MODE)
+    }
+
     internal val configDir: File
         get() = File(context.filesDir, "configs").also { it.mkdirs() }
 
