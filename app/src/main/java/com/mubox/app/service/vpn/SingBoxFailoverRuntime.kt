@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.mubox.app.core.BoxWrapperManager
 import com.mubox.app.core.LatencyProbeTrafficKind
+import com.mubox.app.core.LocalResolverImpl
 import com.mubox.app.core.SelectorManager
 import com.mubox.app.core.SingBoxCore
 import com.mubox.app.ipc.VpnStateStore
@@ -675,6 +676,8 @@ internal fun SingBoxService.getCurrentPhysicalNetwork(): Network? {
 
 internal fun SingBoxService.markPhysicalNetworkChanged() {
     StateCache.invalidateNetworkCache()
+    // item 5/6：物理网络切换时丢弃本地解析器在旧网络下缓存的 DNS 条目，避免新网络继续用旧答案。
+    LocalResolverImpl.invalidateCacheForNetworkSwitch()
 }
 
 internal fun SingBoxService.findBestPhysicalNetwork(): Network? {

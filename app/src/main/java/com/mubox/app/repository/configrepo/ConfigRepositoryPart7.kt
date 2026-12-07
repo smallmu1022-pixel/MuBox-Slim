@@ -3,6 +3,7 @@
 package com.mubox.app.repository
 
 import android.util.Log
+import com.mubox.app.core.LocalResolverImpl
 import com.mubox.app.model.*
 import com.mubox.app.repository.config.InboundBuilder
 import java.io.File
@@ -472,6 +473,10 @@ internal fun ConfigRepository.buildRunDns(
         )
     )
     dnsRules.addAll(ConfigRepository.buildTunFakeIpDnsRulesStatic(settings.fakeDnsEnabled, settings))
+
+    // item 5/6：本地解析器前置缓存与 sing-box 自身缓存用同一个开关；
+    // 配置生成时同步，关时 LocalResolverImpl 旁路缓存。
+    LocalResolverImpl.cacheEnabled = settings.dnsCacheEnabled
 
     val baseDnsConfig = DnsConfig(
         servers = dnsServers,
