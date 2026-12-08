@@ -5,6 +5,12 @@ import com.mubox.app.ui.components.FloatingPageLayout
 import android.content.ClipData
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Download
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +82,28 @@ fun LogsScreen(
     val listState = rememberLazyListState()
     var showClearLogsConfirm by remember { mutableStateOf(false) }
 
+    // 保存到本地：系统文件选择器（SAF），用户自选位置，无需存储权限。
+    val saveLogsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        uri?.let {
+            viewModel.saveLogsToUri(
+                uri = it,
+                onSuccess = {
+                    Toast.makeText(context, R.string.export_success_message, Toast.LENGTH_SHORT).show()
+                },
+                onError = {
+                    Toast.makeText(context, R.string.export_failed, Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+    }
+
+    fun generateLogFileName(): String {
+        val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+        return "mubox_logs_${dateFormat.format(Date())}.txt"
+    }
+
     if (showClearLogsConfirm) {
         ConfirmDialog(
             title = stringResource(R.string.logs_clear),
@@ -96,6 +124,15 @@ fun LogsScreen(
         actions = {
             val exportSubject = "MuBox " + stringResource(R.string.logs_title)
             val exportTitle = stringResource(R.string.logs_export)
+            IconButton(
+                onClick = { saveLogsLauncher.launch(generateLogFileName()) }
+            ) {
+                Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = stringResource(R.string.logs_save),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
             IconButton(
                 onClick = {
                     viewModel.getLogsForExport(

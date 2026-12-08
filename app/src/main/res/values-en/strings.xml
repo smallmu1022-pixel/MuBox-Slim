@@ -556,6 +556,7 @@
     <!-- Logs -->
     <string name="logs_title">Logs</string>
     <string name="logs_export">Export</string>
+    <string name="logs_save">Save locally</string>
     <string name="logs_clear">Clear</string>
     <string name="logs_clear_confirm">Clear all runtime logs? This action cannot be undone.</string>
     <string name="logs_search_hint">Search keywords (domain, error, etc.)</string>
