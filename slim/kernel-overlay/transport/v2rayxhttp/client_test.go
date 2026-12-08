@@ -182,12 +182,12 @@ func TestBuildRequestBrowserHeaders(t *testing.T) {
 	if !strings.Contains(uach, `"Chromium";v="`) || !strings.Contains(uach, `"Google Chrome";v="`) || !strings.Contains(uach, "Brand") {
 		t.Fatalf("Sec-CH-UA = %q, want Chromium + Google Chrome + GREASE brand", uach)
 	}
-	// The computed major version must be sane (>= 144, the Xray anchor)
-	// and consistent between the UA and Sec-CH-UA.
+	// The computed major version must be sane (>= 158, the corrected
+	// anchor) and consistent between the UA and Sec-CH-UA.
 	ua := req.Header.Get("User-Agent")
 	uaVersion := strings.Split(strings.Split(ua, "Chrome/")[1], ".")[0]
-	if v, err := strconv.Atoi(uaVersion); err != nil || v < 144 {
-		t.Fatalf("UA Chrome major = %q, want >= 144", uaVersion)
+	if v, err := strconv.Atoi(uaVersion); err != nil || v < 158 {
+		t.Fatalf("UA Chrome major = %q, want >= 158", uaVersion)
 	}
 	if !strings.Contains(uach, `"Chromium";v="`+uaVersion+`"`) {
 		t.Fatalf("Sec-CH-UA %q does not match UA version %q", uach, uaVersion)
@@ -319,3 +319,4 @@ func TestNewSessionIDUniquePerDial(t *testing.T) {
 		t.Fatalf("stream-one session id = %q, err = %v, want empty", id, err)
 	}
 }
+

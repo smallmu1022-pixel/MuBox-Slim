@@ -18,19 +18,23 @@ import (
 // is unnecessary once this lands: the version now tracks the calendar.
 
 // chromeMajorVersion derives the current Chrome major version from the
-// date, exactly like Xray's ChromeVersion: Chrome 144 shipped 2026-01-13,
-// one major about every 35 days, minus a random lag (real users trail the
-// newest release, so the result deliberately lags the latest stable by a
-// few versions). The random lag uses crypto/rand.
+// date. Unlike Xray's formula (Chrome 144 anchored 2026-01-13, ~35 days
+// per version plus a 35-day offset and up to 105 days random lag, which
+// now lags reality by 6-7 versions — Chrome actually shipped about every
+// 24 days in 2026, 144 in Jan to 158 in Dec), this anchors Chrome 158 on
+// 2026-12-01 at 23 days per version, minus a small random lag (real users
+// trail the newest release). The result never drops below 158.
+// The random lag uses crypto/rand.
 func chromeMajorVersion() int {
-	const startVersion = 144
-	start := time.Date(2026, time.January, 13, 0, 0, 0, 0, time.UTC).Unix() / 86400
+	const startVersion = 158
+	const daysPerVersion = 23
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC).Unix() / 86400
 	now := time.Now().Unix() / 86400
-	lag := randomSquaredLag(105)
-	diff := int(now-start-35) - lag
-	version := startVersion + diff/35
-	if version < 144 {
-		return 144
+	lag := randomSquaredLag(15)
+	diff := int(now-start) - lag
+	version := startVersion + diff/daysPerVersion
+	if version < 158 {
+		return 158
 	}
 	if version > 300 {
 		return 300
