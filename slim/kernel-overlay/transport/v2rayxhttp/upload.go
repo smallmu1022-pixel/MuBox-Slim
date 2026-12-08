@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"sync"
 	"time"
@@ -82,27 +83,82 @@ func (r *readyReader) Close() error {
 	}
 }
 
+// openDownload opens the download (GET) stream and returns as soon as the
+// underlying TCP/TLS connection is established, instead of waiting for the
+// response headers. Xray's OpenStream releases the dial on httptrace
+// GotConn for the same reason: a CDN / middlebox that buffers response
+// headers must not stall the dial (part of the 11.4 s first-dial cold start
+// seen on device). The response is delivered through a readyReader, so the
+// first Read still blocks until the headers arrive; a non-200 response
+// fails the reader then instead of hanging the dial. When DownloadSettings
+// is present the download uses its own pool, path and headers; otherwise it
+// shares the main client. stream-one already returns early through its own
+// readyReader and is untouched.
 func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, error) {
-	request, err := c.buildRequest(http.MethodGet, c.sessionURL(sessionID, 0, false), nil, true)
+	pool := c.httpClient
+	rawURL := c.sessionURL(sessionID, 0, false)
+	baseHeaders := c.headers
+	if c.downloadPool != nil {
+		pool = c.downloadPool
+		downloadBasePath := c.downloadPath
+		if downloadBasePath == "" {
+			// DownloadSettings without a path: same path as the main
+			// client (the configured XHTTP path, not the root).
+			downloadBasePath = c.requestURL.Path
+		}
+		rawURL = c.sessionURLWithPath(downloadBasePath, sessionID, 0, false)
+		if len(c.downloadHeaders) > 0 {
+			baseHeaders = c.downloadHeaders
+		}
+	}
+	request, err := c.buildRequestWith(http.MethodGet, rawURL, nil, true, baseHeaders)
 	if err != nil {
 		return nil, err
 	}
-	request = request.WithContext(ctx)
-	resp, err := c.httpClient.Do(request)
-	if err != nil {
-		return nil, E.Cause(err, "xhttp open download stream")
+	rr := newReadyReader()
+	connected := make(chan struct{})
+	var connectedOnce sync.Once
+	signalConnected := func() { connectedOnce.Do(func() { close(connected) }) }
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
 	}
-	if err := checkResponse(resp); err != nil {
-		return nil, err
+	request = request.WithContext(httptrace.WithClientTrace(ctx, trace))
+	go func() {
+		resp, err := pool.Do(request)
+		if err != nil {
+			rr.fail(E.Cause(err, "xhttp open download stream"))
+			return
+		}
+		if err := checkResponse(resp); err != nil {
+			rr.fail(err)
+			return
+		}
+		if !rr.set(resp.Body) {
+			// The reader was already failed (dial cancelled or conn
+			// closed): release the response body so the connection is
+			// not leaked.
+			resp.Body.Close()
+			return
+		}
+		// SSE: the download body is passed through raw, exactly like the mihomo
+		// client, which does not parse data: frames. text/event-stream is
+		// primarily a marker that keeps CDNs / middleboxes from buffering the
+		// stream. Whether a given server actually wraps the payload in SSE
+		// event lines must be confirmed against a real Xray / mihomo response
+		// body; do not assume every body carries a data: prefix. See
+		// XHTTP_PREVIEW_STATUS.md.
+	}()
+	select {
+	case <-connected:
+		return rr, nil
+	case <-rr.ch:
+		if rr.err != nil {
+			return nil, rr.err
+		}
+		return rr, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	// SSE: the download body is passed through raw, exactly like the mihomo
-	// client, which does not parse data: frames. text/event-stream is
-	// primarily a marker that keeps CDNs / middleboxes from buffering the
-	// stream. Whether a given server actually wraps the payload in SSE
-	// event lines must be confirmed against a real Xray / mihomo response
-	// body; do not assume every body carries a data: prefix. See
-	// XHTTP_PREVIEW_STATUS.md.
-	return resp.Body, nil
 }
 
 // bufferedPipeCapacity bounds the upload buffer in dialStreamOne: large

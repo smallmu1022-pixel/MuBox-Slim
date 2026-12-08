@@ -122,6 +122,13 @@ data class RealityConfig(
 )
 
 @Keep
+data class XHTTPDownloadSettings(
+    @SerializedName("path") val path: String? = null,
+    @JsonAdapter(HttpHeaderMapJsonAdapter::class)
+    @SerializedName("headers") val headers: Map<String, String>? = null
+)
+
+@Keep
 data class TransportConfig(
     @SerializedName("type") val type: String? = null,
     @SerializedName("path") val path: String? = null,
@@ -143,7 +150,9 @@ data class TransportConfig(
     @SerializedName("sc_max_buffered_posts") val scMaxBufferedPosts: Long? = null,
     @SerializedName("x_padding_bytes") val xPaddingBytes: String? = null,
     @SerializedName("no_grpc_header") val noGRPCHeader: Boolean? = null,
-    @SerializedName("no_sse_header") val noSSEHeader: Boolean? = null
+    @SerializedName("no_sse_header") val noSSEHeader: Boolean? = null,
+    @SerializedName("download_settings") val downloadSettings: XHTTPDownloadSettings? = null,
+    @SerializedName("sc_stream_up_server_secs") val scStreamUpServerSecs: String? = null
 )
 
 internal class HttpHeaderMap(

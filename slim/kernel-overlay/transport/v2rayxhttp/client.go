@@ -64,6 +64,11 @@ const paddingAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 // Padding is applied to client requests unless the range parses to zero.
 const defaultPaddingRange = "100-1000"
 
+// defaultStreamUpServerSecs is the Xray default for sc_stream_up_server_secs
+// ("20-80"). It is a server-only setting (the Xray server sends the
+// keepalive padding); the client only validates the range.
+const defaultStreamUpServerSecs = "20-80"
+
 // intRange is a parsed "min-max" range string such as "100-200". A single
 // value ("200") means exactly that value.
 type intRange struct {
@@ -124,8 +129,26 @@ type Client struct {
 	mode       string
 	options    option.V2RayXHTTPOptions
 	padding    intRange
-	httpClient *http.Client
-	closeOnce  sync.Once
+	// httpClient is the pooled upload/main transport (XMUX-lite, pool.go):
+	// up to 3 transports, retired on failure, so a transport broken by a
+	// network switch is never retried and the next dial gets a fresh one.
+	httpClient *transportPool
+	// downloadPool / downloadPath / downloadHeaders serve the stream-up
+	// download side when DownloadSettings is present; nil/empty means the
+	// download shares the main client, path and headers.
+	downloadPool    *transportPool
+	downloadPath    string
+	downloadHeaders http.Header
+	// streamUpServerSecs is the server-side stream-up keepalive interval
+	// range (Xray default "20-80"); recorded for parity, the server
+	// performs the keepalive.
+	streamUpServerSecs intRange
+	// browserUA / browserUACH are the per-Client browser identity
+	// (dynamic Chrome version + GREASE, browser.go), computed once.
+	browserOnce sync.Once
+	browserUA   string
+	browserUACH string
+	closeOnce   sync.Once
 }
 
 // isRealityConfig reports whether the TLS config is a REALITY client
@@ -136,10 +159,9 @@ type Client struct {
 // effectiveMode resolves the wire mode following mihomo's EffectiveMode:
 // an explicit mode (anything but "" / "auto") wins; otherwise REALITY with
 // a download-settings block means stream-up, REALITY without one means
-// stream-one, and anything else means packet-up. This build has no
-// download-settings field yet, so hasDownloadConfig is always false and
-// stream-up is only reachable through an explicit mode. The parameter is
-// kept so the rule stays correct when download-settings is added.
+// stream-one, and anything else means packet-up. DownloadSettings is now a
+// real option field, so auto + REALITY + download-settings can reach
+// stream-up without an explicit mode.
 func effectiveMode(mode string, hasReality, hasDownloadConfig bool) string {
 	mode = strings.TrimSpace(mode)
 	if mode != "" && mode != "auto" {
@@ -167,7 +189,7 @@ func hasH2(nextProtos []string) bool {
 func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 
-	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), false)
+	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
 	// device log: auto + Reality must resolve to stream-one. A packet-up
 	// result here would mean the Reality type assertion did not fire.
@@ -183,6 +205,15 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if err != nil {
 		cancel()
 		return nil, E.Cause(err, "parse x_padding_bytes")
+	}
+
+	// sc_stream_up_server_secs is server-only (the Xray server sends the
+	// keepalive padding); the client only validates the range so a bad
+	// config fails fast instead of being silently dropped.
+	streamUpServerSecs, err := parseIntRange(options.SCStreamUpServerSecs, defaultStreamUpServerSecs)
+	if err != nil {
+		cancel()
+		return nil, E.Cause(err, "parse sc_stream_up_server_secs")
 	}
 
 	var requestURL url.URL
@@ -218,19 +249,24 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// http/1.1: when the config carries no ALPN list we default it to h2,
 	// matching upstream; an explicit http/1.1-only ALPN falls back to
 	// *http.Transport with a TLS dialer.
-	var roundTripper http.RoundTripper
-	if tlsConfig == nil {
-		roundTripper = &http.Transport{
-			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				return dialer.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
-			},
-			IdleConnTimeout:     90 * time.Second,
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 4,
-		}
-	} else {
-		if len(tlsConfig.NextProtos()) == 0 {
-			tlsConfig.SetNextProtos([]string{http2.NextProtoTLS})
+	//
+	// The construction is a factory, not a single instance: the transport
+	// pool (pool.go) builds a fresh transport per pooled entry, and the
+	// stream-up download side gets its own pool from the same factory when
+	// DownloadSettings is present.
+	if tlsConfig != nil && len(tlsConfig.NextProtos()) == 0 {
+		tlsConfig.SetNextProtos([]string{http2.NextProtoTLS})
+	}
+	newRoundTripper := func() http.RoundTripper {
+		if tlsConfig == nil {
+			return &http.Transport{
+				DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+					return dialer.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
+				},
+				IdleConnTimeout:     90 * time.Second,
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 4,
+			}
 		}
 		tlsDialer := tls.NewDialer(dialer, tlsConfig)
 		if hasH2(tlsConfig.NextProtos()) {
@@ -245,36 +281,51 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			// a network switch surfaces as an error and the outbound
 			// redials instead of sitting "connected" with no traffic
 			// (the fake-death seen on device 2026-12-08).
-			roundTripper = &http2.Transport{
+			return &http2.Transport{
 				DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
 					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
 				},
 				ReadIdleTimeout: 30 * time.Second,
 			}
-		} else {
-			roundTripper = &http.Transport{
-				DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
-				},
-				IdleConnTimeout:     90 * time.Second,
-				MaxIdleConns:        16,
-				MaxIdleConnsPerHost: 4,
-			}
+		}
+		return &http.Transport{
+			DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
+			},
+			IdleConnTimeout:     90 * time.Second,
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 4,
 		}
 	}
 
+	// DownloadSettings: a separate download pool when present, so the
+	// stream-up download stream runs on its own transport (Xray
+	// downloadSettings). Absent, the download shares the main pool.
+	var downloadPool *transportPool
+	downloadPath := ""
+	var downloadHeaders http.Header
+	if options.DownloadSettings != nil {
+		downloadPool = newTransportPool(newRoundTripper)
+		downloadPath = options.DownloadSettings.Path
+		downloadHeaders = options.DownloadSettings.Headers.Build()
+	}
+
 	return &Client{
-		ctx:        childCtx,
-		cancel:     cancel,
-		dialer:     dialer,
-		serverAddr: serverAddr,
-		requestURL: requestURL,
-		host:       host,
-		headers:    options.Headers.Build(),
-		mode:       mode,
-		options:    options,
-		padding:    padding,
-		httpClient: &http.Client{Transport: roundTripper},
+		ctx:                childCtx,
+		cancel:             cancel,
+		dialer:             dialer,
+		serverAddr:         serverAddr,
+		requestURL:         requestURL,
+		host:               host,
+		headers:            options.Headers.Build(),
+		mode:               mode,
+		options:            options,
+		padding:            padding,
+		httpClient:         newTransportPool(newRoundTripper),
+		downloadPool:       downloadPool,
+		downloadPath:       downloadPath,
+		downloadHeaders:    downloadHeaders,
+		streamUpServerSecs: streamUpServerSecs,
 	}, nil
 }
 
@@ -316,8 +367,9 @@ func newSessionID(mode string) (string, error) {
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.cancel()
-		if transport, ok := c.httpClient.Transport.(interface{ CloseIdleConnections() }); ok {
-			transport.CloseIdleConnections()
+		c.httpClient.Close()
+		if c.downloadPool != nil {
+			c.downloadPool.Close()
 		}
 	})
 	return nil
@@ -334,7 +386,13 @@ func (c *Client) Close() error {
 // "failed to validate path, request:/mubox, config:/mubox/" and the
 // connection never reaches VLESS (verified on device 2026-12-08).
 func (c *Client) sessionURL(sessionID string, seq int64, withSeq bool) string {
-	parts := []string{strings.TrimSuffix(c.requestURL.Path, "/")}
+	return c.sessionURLWithPath(c.requestURL.Path, sessionID, seq, withSeq)
+}
+
+// sessionURLWithPath is sessionURL with an explicit base path, so the
+// stream-up download side can use DownloadSettings.Path when present.
+func (c *Client) sessionURLWithPath(basePath, sessionID string, seq int64, withSeq bool) string {
+	parts := []string{strings.TrimSuffix(basePath, "/")}
 	if sessionID != "" {
 		parts = append(parts, sessionID)
 	}
@@ -405,6 +463,12 @@ func (c *Client) applyPadding(request *http.Request) {
 //   - XPaddingBytes: parsed at construction into a length range; the Referer
 //     padding is applied by applyPadding.
 func (c *Client) buildRequest(method, rawURL string, body io.Reader, isDownload bool) (*http.Request, error) {
+	return c.buildRequestWith(method, rawURL, body, isDownload, c.headers)
+}
+
+// buildRequestWith is buildRequest with an explicit base header set, so the
+// stream-up download side can use DownloadSettings.Headers when present.
+func (c *Client) buildRequestWith(method, rawURL string, body io.Reader, isDownload bool, baseHeaders http.Header) (*http.Request, error) {
 	// http.NewRequest is used (instead of a literal &http.Request) so
 	// ContentLength is set correctly for sized bodies such as the
 	// *bytes.Reader used by packet-up POSTs; a streaming body (io.Pipe)
@@ -413,7 +477,7 @@ func (c *Client) buildRequest(method, rawURL string, body io.Reader, isDownload 
 	if err != nil {
 		return nil, E.Cause(err, "parse xhttp session url")
 	}
-	request.Header = c.headers.Clone()
+	request.Header = baseHeaders.Clone()
 	request.Host = c.host
 	if body != nil {
 		if !c.options.NoGRPCHeader && request.Header.Get("Content-Type") == "" {
@@ -434,16 +498,22 @@ func (c *Client) buildRequest(method, rawURL string, body io.Reader, isDownload 
 // a bare tunnel. It never overwrites a user-supplied header, and it
 // preserves the download Accept: text/event-stream set above (Accept is
 // only set to */* when still empty).
+//
+// The Chrome version and Sec-CH-UA are generated per Client (browser.go,
+// mirroring Xray's browser.go): the major version is derived from the
+// calendar and the GREASE brand is randomised, so the headers neither age
+// like a hardcoded version nor present one fixed fingerprint.
 func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
+	ua, uach := c.browserHeaders()
 	setIfAbsent := func(key, value string) {
 		if request.Header.Get(key) == "" {
 			request.Header.Set(key, value)
 		}
 	}
-	setIfAbsent("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.107 Safari/537.36")
+	setIfAbsent("User-Agent", ua)
 	setIfAbsent("Accept", "*/*")
 	setIfAbsent("Accept-Language", "en-US,en;q=0.9")
-	setIfAbsent("Sec-CH-UA", `"Chromium";v="158", "Google Chrome";v="158", "Not-A.Brand";v="99"`)
+	setIfAbsent("Sec-CH-UA", uach)
 	setIfAbsent("Sec-CH-UA-Mobile", "?0")
 	setIfAbsent("Sec-CH-UA-Platform", `"Windows"`)
 	setIfAbsent("Sec-Fetch-Dest", "empty")

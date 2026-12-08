@@ -133,8 +133,7 @@ type V2RayXHTTPOptions struct {
 	// Empty or "auto" is resolved by effectiveMode (mihomo EffectiveMode):
 	// an explicit mode always wins; otherwise REALITY without a
 	// download-settings block means stream-one, REALITY with one means
-	// stream-up, and anything else means packet-up. This build has no
-	// download-settings field, so stream-up is only reachable explicitly.
+	// stream-up, and anything else means packet-up.
 	Mode string `json:"mode,omitempty"`
 	// Headers are forwarded verbatim to every outbound HTTP request.
 	Headers badoption.HTTPHeader `json:"headers,omitempty"`
@@ -157,4 +156,25 @@ type V2RayXHTTPOptions struct {
 	// NoSSEHeader disables the SSE response header expectation on the
 	// download stream.
 	NoSSEHeader bool `json:"no_sse_header,omitempty"`
+	// DownloadSettings carries an independent download-side transport
+	// config (Xray downloadSettings, a full StreamConfig there; here the
+	// minimal subset the download client actually uses: path and headers).
+	// When present, stream-up opens its download stream through a separate
+	// client built from it, and auto + REALITY + download-settings resolves
+	// to stream-up. Absent, the download shares the main client as before.
+	DownloadSettings *V2RayXHTTPDownloadSettings `json:"download_settings,omitempty"`
+	// SCStreamUpServerSecs is the server-side stream-up keepalive padding
+	// interval range (Xray default "20-80"). It is a server-only setting:
+	// the Xray server sends xPaddingBytes of padding every N seconds to
+	// keep an idle stream-up download alive; the client only records and
+	// validates it. The keepalive itself is triggered by the Referer
+	// padding this client already sends on every request.
+	SCStreamUpServerSecs string `json:"sc_stream_up_server_secs,omitempty"`
+}
+
+// V2RayXHTTPDownloadSettings is the minimal download-side transport config
+// for stream-up (see DownloadSettings above).
+type V2RayXHTTPDownloadSettings struct {
+	Path    string               `json:"path,omitempty"`
+	Headers badoption.HTTPHeader `json:"headers,omitempty"`
 }
