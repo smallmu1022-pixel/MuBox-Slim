@@ -167,3 +167,8 @@ SNI、uTLS 指纹、HTTP/2 或 HTTP/3 选择、CDN/443 反代、节点 IP 质量
 - 节点详情页的 XHTTP 模式下拉从 auto / packet-up / stream-up 三项补成五项：
   auto、stream-one、stream-up、packet-up、stream-down，可手动强制任一模式。
   默认仍是 auto（见上节）。
+
+## 模式下拉精简为两档手动选项（2026-12-08 晚，刘要求）
+
+- stream-up 未在真机验证、stream-down 无上行通道（VLESS 代理用不了），
+  手动选择只留实际能用的两档：auto、stream-one、packet-up。

@@ -485,7 +485,7 @@ fun NodeDetailScreen(
                                 EditableSelectionItem(
                                     title = stringResource(R.string.node_detail_xhttp_mode),
                                     value = transport.mode ?: "auto",
-                                    options = listOf("auto", "stream-one", "stream-up", "packet-up", "stream-down"),
+                                    options = listOf("auto", "stream-one", "packet-up"),
                                     icon = Icons.Rounded.Tune,
                                     onValueChange = {
                                         editingOutbound = outbound.copy(transport = transport.copy(mode = it))
