@@ -68,6 +68,17 @@ jobs:
           ref: v1.15.0-alpha.16
           path: sing-box
 
+      - name: Install MuBox kernel overlay (XHTTP client transport)
+        run: |
+          set -euo pipefail
+          # Overlay files mirror sing-box source paths. They replace the pinned
+          # constant / option / v2ray transport registry and add the
+          # v2rayxhttp client package. The slim patch below only touches
+          # daemon, experimental/libbox and include, so the two do not overlap.
+          cp -r slim/kernel-overlay/. sing-box/
+          find sing-box/constant sing-box/option sing-box/transport/v2ray sing-box/transport/v2rayxhttp \
+            -maxdepth 2 -type f | sort
+
       - name: Apply kernel slim patch (keep 6 protocols only)
         run: |
           set -euo pipefail
