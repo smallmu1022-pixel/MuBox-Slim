@@ -81,8 +81,8 @@ func (r *readyReader) Close() error {
 	}
 }
 
-func (c *Client) openDownload(ctx context.Context) (io.ReadCloser, error) {
-	request, err := c.buildRequest(http.MethodGet, c.sessionURL(0, false), nil, true)
+func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, error) {
+	request, err := c.buildRequest(http.MethodGet, c.sessionURL(sessionID, 0, false), nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 		reqCancel()
 	})
 	go func() {
-		request, err := c.buildRequest(http.MethodPost, c.sessionURL(0, false), uploadReader, false)
+		request, err := c.buildRequest(http.MethodPost, c.sessionURL("", 0, false), uploadReader, false)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
@@ -152,8 +152,8 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // in this build; the download side always uses the same client transport.
 // The dial function leaves the hook point here: a future DownloadConfig can
 // replace the openDownload call below.
-func (c *Client) dialStreamUp(ctx context.Context) (net.Conn, error) {
-	download, err := c.openDownload(ctx)
+func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, error) {
+	download, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (c *Client) dialStreamUp(ctx context.Context) (net.Conn, error) {
 		reqCancel()
 	})
 	go func() {
-		request, err := c.buildRequest(http.MethodPost, c.sessionURL(0, false), uploadReader, false)
+		request, err := c.buildRequest(http.MethodPost, c.sessionURL(sessionID, 0, false), uploadReader, false)
 		if err != nil {
 			uploadReader.CloseWithError(err)
 			conn.fail(err)
@@ -188,8 +188,8 @@ func (c *Client) dialStreamUp(ctx context.Context) (net.Conn, error) {
 // dialDownloadWithUpload opens the download stream first. When packetUp is
 // true the upload side is a packetWriter that buffers writes and emits
 // ordered POST packets; stream-down mode has no client upload channel.
-func (c *Client) dialDownloadWithUpload(ctx context.Context, packetUp bool) (net.Conn, error) {
-	download, err := c.openDownload(ctx)
+func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, packetUp bool) (net.Conn, error) {
+	download, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,12 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, packetUp bool) (net
 	maxPost := int(c.options.SCMaxEachPostBytes)
 	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
 	buffered := int(c.options.SCMaxBufferedPosts)
-	writer := newPacketWriter(c.postPacket, c.ctx, maxPost, interval, buffered)
+	// Bind this dial's session id into the sender; passing c.postPacket
+	// directly would lose the id (it is no longer a Client field).
+	sender := func(pctx context.Context, seq int64, payload []byte) error {
+		return c.postPacket(pctx, sessionID, seq, payload)
+	}
+	writer := newPacketWriter(sender, c.ctx, maxPost, interval, buffered)
 	conn := newXHTTPConn(c.serverAddr, download, writer, func() {
 		// Graceful flush of any buffered remainder; the packet writer
 		// bounds each POST attempt, so this cannot hang indefinitely.

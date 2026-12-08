@@ -121,7 +121,6 @@ type Client struct {
 	host       string
 	headers    http.Header
 	mode       string
-	sessionID  string
 	options    option.V2RayXHTTPOptions
 	padding    intRange
 	httpClient *http.Client
@@ -173,16 +172,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	default:
 		cancel()
 		return nil, E.New("xhttp: unsupported mode: " + mode)
-	}
-
-	sessionID := ""
-	if mode != ModeStreamOne {
-		sessionUUID, err := uuid.NewV4()
-		if err != nil {
-			cancel()
-			return nil, E.Cause(err, "generate xhttp session id")
-		}
-		sessionID = sessionUUID.String()
 	}
 
 	padding, err := parseIntRange(options.XPaddingBytes, defaultPaddingRange)
@@ -266,7 +255,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		host:       host,
 		headers:    options.Headers.Build(),
 		mode:       mode,
-		sessionID:  sessionID,
 		options:    options,
 		padding:    padding,
 		httpClient: &http.Client{Transport: roundTripper},
@@ -274,16 +262,38 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 }
 
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+	// A session id belongs to exactly one dial: two concurrent dials that
+	// share one id land in the same server session and corrupt each other's
+	// byte stream (verified on device 2026-12-08: concurrent packet-up dials
+	// produced "tls: bad record MAC"). Generate a fresh id per dial, exactly
+	// like the Xray client does.
+	sessionID, err := newSessionID(c.mode)
+	if err != nil {
+		return nil, err
+	}
 	switch c.mode {
 	case ModeStreamOne:
 		return c.dialStreamOne(ctx)
 	case ModeStreamUp:
-		return c.dialStreamUp(ctx)
+		return c.dialStreamUp(ctx, sessionID)
 	default:
 		// ModePacketUp and ModeStreamDown both open the download stream first;
 		// packet-up additionally runs the chunked upload loop.
-		return c.dialDownloadWithUpload(ctx, c.mode == ModePacketUp)
+		return c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
 	}
+}
+
+// newSessionID returns a fresh session id for one dial. stream-one uses no
+// session id.
+func newSessionID(mode string) (string, error) {
+	if mode == ModeStreamOne {
+		return "", nil
+	}
+	sessionUUID, err := uuid.NewV4()
+	if err != nil {
+		return "", E.Cause(err, "generate xhttp session id")
+	}
+	return sessionUUID.String(), nil
 }
 
 func (c *Client) Close() error {
@@ -306,16 +316,16 @@ func (c *Client) Close() error {
 // Without it the server rejects every request with
 // "failed to validate path, request:/mubox, config:/mubox/" and the
 // connection never reaches VLESS (verified on device 2026-12-08).
-func (c *Client) sessionURL(seq int64, withSeq bool) string {
+func (c *Client) sessionURL(sessionID string, seq int64, withSeq bool) string {
 	parts := []string{strings.TrimSuffix(c.requestURL.Path, "/")}
-	if c.sessionID != "" {
-		parts = append(parts, c.sessionID)
+	if sessionID != "" {
+		parts = append(parts, sessionID)
 	}
 	if withSeq {
 		parts = append(parts, formatSeq(seq))
 	}
 	path := strings.Join(parts, "/")
-	if c.sessionID == "" && !withSeq {
+	if sessionID == "" && !withSeq {
 		// stream-one: no session id / sequence, keep the trailing slash.
 		path += "/"
 	}
@@ -433,10 +443,10 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 // is returned so the packet writer can retry instead of dropping the packet.
 // Each attempt is bounded by a 30s timeout so a hung server cannot stall the
 // writer's graceful close indefinitely.
-func (c *Client) postPacket(ctx context.Context, seq int64, payload []byte) error {
+func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, payload []byte) error {
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := c.buildRequest(http.MethodPost, c.sessionURL(seq, true), bytes.NewReader(payload), false)
+	request, err := c.buildRequest(http.MethodPost, c.sessionURL(sessionID, seq, true), bytes.NewReader(payload), false)
 	if err != nil {
 		return err
 	}

@@ -127,3 +127,23 @@ SNI、uTLS 指纹、HTTP/2 或 HTTP/3 选择、CDN/443 反代、节点 IP 质量
   测试已同步更新（`client_test.go` 增加 `TestBuildRequestBrowserHeaders`）。
   注意：这只是第一步；若 5G 下仍失败，剩余嫌疑就是 ClientHello，需动
   sing-box 底层的 uTLS，动静更大。
+
+## packet-up 修复：sessionID 改为每次拨号现生成（2026-12-08 晚）
+
+- 现象：浏览器头修复后 stream-one 在 5G 和 WiFi 下都通了，但 packet-up 在
+  两边都一次连接都建不起来。WiFi 日志显示两个并发 DNS 查询（www.dmit.io
+  的 A 记录和 HTTPS 记录）同时走 packet-up，随后出现
+  `http2: client conn is closed` 和 `remote error: tls: bad record MAC`。
+- 根因：`sessionID` 在 `NewClient` 里每个出站只生成一次，之后所有拨号
+  共用同一个 ID。两个并发拨号落在服务端同一个 session 里，它们的 POST
+  包按 seq 号混进同一个 uploadQueue，拼出来的字节流是两个握手的混合体，
+  内层 TLS 收到垃圾就报 `tls: bad record MAC`。stream-one 不用 sessionID，
+  所以不受影响。官方 Xray 是每次 `Dial` 都生成新 ID。
+- 修复：`sessionID` 从 `Client` 结构体字段改为 `DialContext` 里每次现
+  生成，通过参数往下传（`sessionURL`、`postPacket`、`openDownload`、
+  `dialStreamUp`、`dialDownloadWithUpload` 均改为显式传 sessionID；
+  packet-up 的 sender 用闭包绑定当次 ID）。stream-one 不变（无 ID）。
+  测试新增 `TestNewSessionIDUniquePerDial`（两次拨号 ID 不同，
+  stream-one 为空），`TestSessionURL` 同步改传参。
+- 排除的嫌疑：packet-up 节点缺 `host`（overlay 无 host 时回退到 SNI，
+  不致命）、packet POST 的 Content-Type、缺 GetBody、SSE 剥离、uTLS/DPI。

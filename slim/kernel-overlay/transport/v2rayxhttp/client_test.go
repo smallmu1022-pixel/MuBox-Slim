@@ -26,7 +26,6 @@ func newTestClient(t *testing.T, opts option.V2RayXHTTPOptions) *Client {
 		host:       "example.com",
 		headers:    opts.Headers.Build(),
 		mode:       ModePacketUp,
-		sessionID:  "test-session-id",
 		options:    opts,
 		padding:    padding,
 	}
@@ -267,17 +266,39 @@ func TestBuildRequestCustomHeadersPreserved(t *testing.T) {
 
 func TestSessionURL(t *testing.T) {
 	c := newTestClient(t, option.V2RayXHTTPOptions{})
-	if got := c.sessionURL(0, false); got != "https://example.com/mubox/test-session-id" {
+	if got := c.sessionURL("test-session-id", 0, false); got != "https://example.com/mubox/test-session-id" {
 		t.Fatalf("sessionURL = %q", got)
 	}
-	if got := c.sessionURL(3, true); got != "https://example.com/mubox/test-session-id/3" {
+	if got := c.sessionURL("test-session-id", 3, true); got != "https://example.com/mubox/test-session-id/3" {
 		t.Fatalf("sessionURL with seq = %q", got)
 	}
 	// stream-one has no session id: the request must keep the trailing
 	// slash, otherwise Xray rejects it with "failed to validate path,
 	// request:/mubox, config:/mubox/".
-	c.sessionID = ""
-	if got := c.sessionURL(0, false); got != "https://example.com/mubox/" {
+	if got := c.sessionURL("", 0, false); got != "https://example.com/mubox/" {
 		t.Fatalf("stream-one sessionURL = %q", got)
+	}
+}
+
+// Two packet-up dials must get different session ids. Sharing one id makes
+// concurrent dials corrupt each other on the server (verified on device
+// 2026-12-08: concurrent packet-up dials produced "tls: bad record MAC").
+func TestNewSessionIDUniquePerDial(t *testing.T) {
+	id1, err := newSessionID(ModePacketUp)
+	if err != nil {
+		t.Fatalf("newSessionID: %v", err)
+	}
+	id2, err := newSessionID(ModePacketUp)
+	if err != nil {
+		t.Fatalf("newSessionID: %v", err)
+	}
+	if id1 == "" || id2 == "" {
+		t.Fatal("session id must not be empty for packet-up")
+	}
+	if id1 == id2 {
+		t.Fatalf("two packet-up dials got the same session id %q", id1)
+	}
+	if id, err := newSessionID(ModeStreamOne); err != nil || id != "" {
+		t.Fatalf("stream-one session id = %q, err = %v, want empty", id, err)
 	}
 }
