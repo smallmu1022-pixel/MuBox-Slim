@@ -38,6 +38,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/badhttp"
 	"github.com/sagernet/sing-box/common/tls"
+	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -167,6 +168,10 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	childCtx, cancel := context.WithCancel(ctx)
 
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), false)
+	// Debug marker so the actual wire mode can be confirmed from the
+	// device log: auto + Reality must resolve to stream-one. A packet-up
+	// result here would mean the Reality type assertion did not fire.
+	log.DebugContext(ctx, "xhttp: effective mode: ", mode, " (configured: ", options.Mode, ")")
 	switch mode {
 	case ModePacketUp, ModeStreamUp, ModeStreamOne, ModeStreamDown:
 	default:
@@ -229,10 +234,22 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		}
 		tlsDialer := tls.NewDialer(dialer, tlsConfig)
 		if hasH2(tlsConfig.NextProtos()) {
+			// The initial flow-control window is Go's http2 default
+			// (4 MiB per stream, 1 GiB per connection): x/net/http2 does
+			// not expose initial SETTINGS as a settable field, and the
+			// default was already ruled out as a bottleneck (4 MiB at
+			// 250 ms RTT admits ~16 MB/s, far above the 27 kB/s observed
+			// on device). ReadIdleTimeout is the part that matters here:
+			// it makes the transport ping an idle connection and close
+			// it when the peer is gone, so a download stream killed by
+			// a network switch surfaces as an error and the outbound
+			// redials instead of sitting "connected" with no traffic
+			// (the fake-death seen on device 2026-12-08).
 			roundTripper = &http2.Transport{
 				DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
 					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
 				},
+				ReadIdleTimeout: 30 * time.Second,
 			}
 		} else {
 			roundTripper = &http.Transport{

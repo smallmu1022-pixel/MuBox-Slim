@@ -426,6 +426,7 @@
     <string name="node_detail_early_data_header">Early Data Header</string>
     <string name="node_detail_service_name">Service Name</string>
     <string name="node_detail_xhttp_mode">XHTTP Mode</string>
+    <string name="node_detail_xhttp_advanced_settings">Advanced Settings</string>
     <string name="node_detail_xpadding_bytes">XPaddingBytes</string>
     <string name="node_detail_sc_max_each_post_bytes">scMaxEachPostBytes</string>
     <string name="node_detail_sc_min_posts_interval_ms">scMinPostsIntervalMs</string>

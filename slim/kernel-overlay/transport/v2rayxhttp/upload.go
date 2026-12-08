@@ -1,6 +1,7 @@
 package v2rayxhttp
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -104,12 +105,117 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	return resp.Body, nil
 }
 
+// bufferedPipeCapacity bounds the upload buffer in dialStreamOne: large
+// enough to decouple the VLESS write side from the HTTP/2 transport's
+// consumption across a few round trips of a typical 64 KiB write, small
+// enough to bound memory per connection.
+const bufferedPipeCapacity = 256 * 1024
+
+// bufferedPipe is a bounded, in-memory byte pipe between a single writer
+// (the VLESS conn) and a single reader (the HTTP request body). Unlike
+// io.Pipe, Write returns as soon as the bytes are buffered (up to
+// capacity) instead of blocking until the reader consumes them, so the
+// write side is not lock-stepped with the transport's pace.
+//
+// Xray's SplitHTTP client uses a buffered pipe for the same reason; the
+// unbuffered io.Pipe used here before serialized every Write against the
+// HTTP/2 transport and collapsed sustained throughput to ~27 kB/s on
+// device (vs 2.37 MB/s for stock Xray on the same node, 2026-12-08).
+// Write keeps io.Pipe's "all bytes or an error" contract: it blocks only
+// while the buffer is full.
+type bufferedPipe struct {
+	mu       sync.Mutex
+	notEmpty *sync.Cond
+	notFull  *sync.Cond
+	buf      bytes.Buffer
+	closed   bool
+	err      error
+}
+
+func newBufferedPipe() *bufferedPipe {
+	p := &bufferedPipe{}
+	p.notEmpty = sync.NewCond(&p.mu)
+	p.notFull = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *bufferedPipe) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	written := 0
+	for written < len(b) {
+		if p.closed {
+			return written, io.ErrClosedPipe
+		}
+		room := bufferedPipeCapacity - p.buf.Len()
+		if room <= 0 {
+			p.notFull.Wait()
+			continue
+		}
+		n := len(b) - written
+		if n > room {
+			n = room
+		}
+		p.buf.Write(b[written : written+n])
+		written += n
+		p.notEmpty.Signal()
+	}
+	return written, nil
+}
+
+func (p *bufferedPipe) Read(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.buf.Len() == 0 {
+		if p.closed {
+			if p.err != nil {
+				return 0, p.err
+			}
+			return 0, io.EOF
+		}
+		p.notEmpty.Wait()
+	}
+	n, _ := p.buf.Read(b)
+	p.notFull.Signal()
+	return n, nil
+}
+
+func (p *bufferedPipe) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.notEmpty.Broadcast()
+		p.notFull.Broadcast()
+	}
+	return nil
+}
+
+// CloseWithError closes the pipe and reports err to a blocked reader,
+// mirroring io.PipeWriter.CloseWithError. A blocked writer gets
+// io.ErrClosedPipe.
+func (p *bufferedPipe) CloseWithError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.err = err
+		p.notEmpty.Broadcast()
+		p.notFull.Broadcast()
+	}
+}
+
 // dialStreamOne opens a single bidirectional HTTP stream: the request body is
 // the client upload pipe and the response body is the download stream. The
 // response is established in the background behind a readyReader so the dial
 // returns immediately even if a middlebox buffers response headers.
 func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
-	uploadReader, uploadWriter := io.Pipe()
+	// One pipe serves both ends: the request body reads from it and the
+	// conn writes to it. The concrete type is kept (not converted to
+	// io.Reader/io.WriteCloser) because the error paths below call
+	// CloseWithError, which the interfaces do not carry.
+	pipe := newBufferedPipe()
+	uploadReader, uploadWriter := pipe, pipe
 	rr := newReadyReader()
 	reqCtx, reqCancel := context.WithCancel(c.ctx)
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {

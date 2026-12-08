@@ -2,10 +2,13 @@ package com.mubox.app.ui.screens
 
 import com.mubox.app.R
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -16,6 +19,8 @@ import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
@@ -51,8 +56,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.google.gson.Gson
@@ -396,6 +403,9 @@ fun NodeDetailScreen(
                         StandardCard {
                             val transport = outbound.transport ?: TransportConfig(type = "tcp")
                             val currentType = transport.type ?: "tcp"
+                            // XHTTP 高级设置默认折叠，点开才能改；状态放传输卡片
+                            // 作用域，避免条件分支里 remember 顺序变化。
+                            var xhttpAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
 
                             EditableSelectionItem(
                                 title = stringResource(R.string.node_detail_transport_protocol),
@@ -491,62 +501,87 @@ fun NodeDetailScreen(
                                         editingOutbound = outbound.copy(transport = transport.copy(mode = it))
                                     }
                                 )
-                                EditableTextItem(
-                                    title = stringResource(R.string.node_detail_xpadding_bytes),
-                                    value = transport.xPaddingBytes ?: "",
-                                    icon = Icons.AutoMirrored.Rounded.CompareArrows,
-                                    onValueChange = {
-                                        editingOutbound = outbound.copy(
-                                            transport = transport.copy(xPaddingBytes = it.ifBlank { null })
-                                        )
-                                    }
-                                )
-                                EditableTextItem(
-                                    title = stringResource(R.string.node_detail_sc_max_each_post_bytes),
-                                    value = transport.scMaxEachPostBytes?.toString() ?: "",
-                                    icon = Icons.Rounded.Numbers,
-                                    onValueChange = {
-                                        editingOutbound = outbound.copy(
-                                            transport = transport.copy(scMaxEachPostBytes = it.toLongOrNull())
-                                        )
-                                    }
-                                )
-                                EditableTextItem(
-                                    title = stringResource(R.string.node_detail_sc_min_posts_interval_ms),
-                                    value = transport.scMinPostsIntervalMs?.toString() ?: "",
-                                    icon = Icons.Rounded.Numbers,
-                                    onValueChange = {
-                                        editingOutbound = outbound.copy(
-                                            transport = transport.copy(scMinPostsIntervalMs = it.toLongOrNull())
-                                        )
-                                    }
-                                )
-                                EditableTextItem(
-                                    title = stringResource(R.string.node_detail_sc_max_buffered_posts),
-                                    value = transport.scMaxBufferedPosts?.toString() ?: "",
-                                    icon = Icons.Rounded.Numbers,
-                                    onValueChange = {
-                                        editingOutbound = outbound.copy(
-                                            transport = transport.copy(scMaxBufferedPosts = it.toLongOrNull())
-                                        )
-                                    }
-                                )
-                                SettingSwitchItem(
-                                    title = stringResource(R.string.node_detail_no_grpc_header),
-                                    checked = transport.noGRPCHeader == true,
-                                    icon = Icons.Rounded.Merge,
-                                    onCheckedChange = {
-                                        editingOutbound = outbound.copy(transport = transport.copy(noGRPCHeader = it))
-                                    }
-                                )
-                                SettingSwitchItem(
-                                    title = stringResource(R.string.node_detail_no_sse_header),
-                                    checked = transport.noSSEHeader == true,
-                                    icon = Icons.Rounded.Merge,
-                                    onCheckedChange = {
-                                        editingOutbound = outbound.copy(transport = transport.copy(noSSEHeader = it))
-                                    }
-                                )
+                                // 高级设置：6 个 XHTTP 调参默认折叠，点开才能改。
+                                // 底层 TransportConfig 字段与解析/导出不变，留空
+                                // 时走默认值，页面恢复成原来的干净样子。
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { xhttpAdvancedExpanded = !xhttpAdvancedExpanded }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.node_detail_xhttp_advanced_settings),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = if (xhttpAdvancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (xhttpAdvancedExpanded) {
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xpadding_bytes),
+                                        value = transport.xPaddingBytes ?: "",
+                                        icon = Icons.AutoMirrored.Rounded.CompareArrows,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(xPaddingBytes = it.ifBlank { null })
+                                            )
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_sc_max_each_post_bytes),
+                                        value = transport.scMaxEachPostBytes?.toString() ?: "",
+                                        icon = Icons.Rounded.Numbers,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(scMaxEachPostBytes = it.toLongOrNull())
+                                            )
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_sc_min_posts_interval_ms),
+                                        value = transport.scMinPostsIntervalMs?.toString() ?: "",
+                                        icon = Icons.Rounded.Numbers,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(scMinPostsIntervalMs = it.toLongOrNull())
+                                            )
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_sc_max_buffered_posts),
+                                        value = transport.scMaxBufferedPosts?.toString() ?: "",
+                                        icon = Icons.Rounded.Numbers,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(scMaxBufferedPosts = it.toLongOrNull())
+                                            )
+                                        }
+                                    )
+                                    SettingSwitchItem(
+                                        title = stringResource(R.string.node_detail_no_grpc_header),
+                                        checked = transport.noGRPCHeader == true,
+                                        icon = Icons.Rounded.Merge,
+                                        onCheckedChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(noGRPCHeader = it))
+                                        }
+                                    )
+                                    SettingSwitchItem(
+                                        title = stringResource(R.string.node_detail_no_sse_header),
+                                        checked = transport.noSSEHeader == true,
+                                        icon = Icons.Rounded.Merge,
+                                        onCheckedChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(noSSEHeader = it))
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

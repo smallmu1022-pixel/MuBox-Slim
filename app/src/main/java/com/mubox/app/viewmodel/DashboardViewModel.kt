@@ -451,7 +451,19 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 val key = connectedAt to nodeId
                 if (key == lastExitIpFetchKey) return@collect
                 lastExitIpFetchKey = key
-                refreshExitIp()
+                refreshExitIp(autoRetry = true)
+            }
+        }
+
+        // 回到前台时重拉一次出口 IP：后台回来后连接可能刚热身完，
+        // 之前失败的自动拉取不会自己重跑，这里补一次（仍走自动重试逻辑）。
+        // 只在当前显示“获取失败”时补拉，已拿到 IP 或未连接时不动。
+        viewModelScope.launch {
+            AppLifecycleObserver.isAppInForeground.collect { foreground ->
+                if (!foreground) return@collect
+                if (_connectionState.value != ConnectionState.Connected) return@collect
+                if (_exitIpState.value != ExitIpState.Failed) return@collect
+                refreshExitIp(autoRetry = true)
             }
         }
 
@@ -1213,12 +1225,22 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     /**
      * 拉一次出口 IP（走本地代理，见 ExitIpFetcher）。失败不抛，由 UI 显示“获取失败”。
      * 若中途已断开，直接丢弃结果，不写回旧值。获取中保持旧值，不闪烁。
+     *
+     * 自动触发（首次接通 / 换节点 / 回前台）时 autoRetry=true：第一次拉不到
+     * 就等 3 秒再拉一次——刚接通时核心/代理可能还没热起来（XHTTP 首拨冷
+     * 启动尤其慢），一次失败不等于真没网。手动点 IP 触发时不重试，保持原有行为。
      */
-    private fun refreshExitIp() {
+    private fun refreshExitIp(autoRetry: Boolean = false) {
         exitIpFetchJob?.cancel()
         exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
             val proxyPort = settingsRepository.settings.value.proxyPort
-            val ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            var ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            if (ip.isNullOrBlank() && autoRetry) {
+                // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
+                delay(3000)
+                if (_connectionState.value != ConnectionState.Connected) return@launch
+                ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            }
             if (_connectionState.value != ConnectionState.Connected) return@launch
             _exitIpState.value = if (ip.isNullOrBlank()) {
                 ExitIpState.Failed
