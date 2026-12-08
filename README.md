@@ -4,11 +4,11 @@
 
 **深度精简版：只留你真正用的协议，体积小三分之一。**
 
-[![最新版本](https://img.shields.io/github/v/release/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
-[![总下载](https://img.shields.io/github/downloads/smallmu1022-pixel/MuBox-Slim/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
+[![最新版本](https://badgen.net/github/release/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
+[![本版下载](https://badgen.net/github/assets-dl/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%AC%E7%89%88%E4%B8%8B%E8%BD%BD)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![Android](https://img.shields.io/badge/Android-16%2B-3DDC84?logo=android&logoColor=white)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![内核](https://img.shields.io/badge/%E5%86%85%E6%A0%B8-sing--box%201.15.0--alpha.16-blue)](https://github.com/SagerNet/sing-box)
-[![最近更新](https://img.shields.io/github/last-commit/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E8%BF%91%E6%9B%B4%E6%96%B0)](https://github.com/smallmu1022-pixel/MuBox-Slim/commits/main)
+[![最近更新](https://badgen.net/github/last-commit/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E8%BF%91%E6%9B%B4%E6%96%B0)](https://github.com/smallmu1022-pixel/MuBox-Slim/commits/main)
 
 </div>
 
@@ -52,4 +52,3 @@
 MuBox Slim 是 MuBox 的精简版；MuBox 基于 [KunBox](https://github.com/roseforljh/KunBox) v2.24.3（原作者 **roseforljh**）独立维护，在此致谢。代理内核为 [sing-box](https://github.com/SagerNet/sing-box)（SagerNet），本项目使用自编裁剪版 1.15.0-alpha.16。
 
 许可证见 [LICENSE](LICENSE)。
-
