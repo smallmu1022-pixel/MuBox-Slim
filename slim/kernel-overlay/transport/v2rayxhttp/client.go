@@ -396,8 +396,36 @@ func (c *Client) buildRequest(method, rawURL string, body io.Reader, isDownload 
 	if isDownload && !c.options.NoSSEHeader && request.Header.Get("Accept") == "" {
 		request.Header.Set("Accept", "text/event-stream")
 	}
+	c.applyDefaultBrowserHeaders(request)
 	c.applyPadding(request)
 	return request, nil
+}
+
+// applyDefaultBrowserHeaders adds Xray-equivalent default browser headers
+// (mirroring Xray's TryDefaultHeadersWith "fetch") when the user hasn't
+// supplied them, so XHTTP requests look like a real Chrome fetch instead of
+// a bare tunnel. It never overwrites a user-supplied header, and it
+// preserves the download Accept: text/event-stream set above (Accept is
+// only set to */* when still empty).
+func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
+	setIfAbsent := func(key, value string) {
+		if request.Header.Get(key) == "" {
+			request.Header.Set(key, value)
+		}
+	}
+	setIfAbsent("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36")
+	setIfAbsent("Accept", "*/*")
+	setIfAbsent("Accept-Language", "en-US,en;q=0.9")
+	setIfAbsent("Sec-CH-UA", `"Chromium";v="144", "Google Chrome";v="144", "Not-A.Brand";v="99"`)
+	setIfAbsent("Sec-CH-UA-Mobile", "?0")
+	setIfAbsent("Sec-CH-UA-Platform", `"Windows"`)
+	setIfAbsent("Sec-Fetch-Dest", "empty")
+	setIfAbsent("Sec-Fetch-Mode", "cors")
+	setIfAbsent("Sec-Fetch-Site", "same-origin")
+	setIfAbsent("Priority", "u=1, i")
+	setIfAbsent("Cache-Control", "no-cache")
+	setIfAbsent("Pragma", "no-cache")
+	setIfAbsent("DNT", "1")
 }
 
 // postPacket sends one packet-up upload POST for the given sequence number and

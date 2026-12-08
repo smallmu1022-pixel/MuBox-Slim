@@ -151,17 +151,64 @@ func TestBuildRequestSSEAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
-	if got := req2.Header.Get("Accept"); got != "" {
-		t.Fatalf("Accept = %q, want empty with NoSSEHeader", got)
+	if got := req2.Header.Get("Accept"); got != "*/*" {
+		t.Fatalf("Accept = %q, want browser default */* with NoSSEHeader", got)
 	}
 
-	// Upload requests do not get the SSE Accept header.
+	// Upload requests do not get the SSE Accept header; they get the
+	// browser default */* instead.
 	req3, err := c.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
-	if got := req3.Header.Get("Accept"); got != "" {
-		t.Fatalf("Accept = %q, want empty on upload", got)
+	if got := req3.Header.Get("Accept"); got != "*/*" {
+		t.Fatalf("Accept = %q, want browser default */* on upload", got)
+	}
+}
+
+func TestBuildRequestBrowserHeaders(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{})
+	req, err := c.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	// Xray-equivalent default browser headers are present.
+	if got := req.Header.Get("User-Agent"); !strings.Contains(got, "Chrome/") || !strings.Contains(got, "Mozilla/5.0") {
+		t.Fatalf("User-Agent = %q, want a Chrome UA", got)
+	}
+	if got := req.Header.Get("Sec-Fetch-Mode"); got != "cors" {
+		t.Fatalf("Sec-Fetch-Mode = %q, want cors", got)
+	}
+	if got := req.Header.Get("Sec-Fetch-Dest"); got != "empty" {
+		t.Fatalf("Sec-Fetch-Dest = %q, want empty", got)
+	}
+	if got := req.Header.Get("Sec-Fetch-Site"); got != "same-origin" {
+		t.Fatalf("Sec-Fetch-Site = %q, want same-origin", got)
+	}
+	if got := req.Header.Get("Accept-Language"); got != "en-US,en;q=0.9" {
+		t.Fatalf("Accept-Language = %q, want en-US,en;q=0.9", got)
+	}
+	if got := req.Header.Get("Sec-CH-UA-Mobile"); got != "?0" {
+		t.Fatalf("Sec-CH-UA-Mobile = %q, want ?0", got)
+	}
+	// Download keeps its SSE Accept header, not the browser */*.
+	reqDL, err := c.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := reqDL.Header.Get("Accept"); got != "text/event-stream" {
+		t.Fatalf("Accept = %q, want text/event-stream preserved on download", got)
+	}
+	// A user-supplied User-Agent is never overwritten.
+	c2 := newTestClient(t, option.V2RayXHTTPOptions{
+		Headers: badoption.HTTPHeader{"User-Agent": {"MyAgent/1.0"}},
+	})
+	req2, err := c2.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req2.Header.Get("User-Agent"); got != "MyAgent/1.0" {
+		t.Fatalf("User-Agent = %q, want user value preserved", got)
 	}
 }
 

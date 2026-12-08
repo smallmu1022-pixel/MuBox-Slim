@@ -106,3 +106,24 @@ SNI、uTLS 指纹、HTTP/2 或 HTTP/3 选择、CDN/443 反代、节点 IP 质量
 
 该分支和对应产物仅作为预览验证。未经明确确认，不合并到 `main`，不创建 PR 合并，
 不创建正式 Release。
+
+## 蜂窝 5G 失败调查（2026-12-08 晚）
+
+- 现象：同一份构建在 Wi-Fi 下完全正常，5G 下 stream-one 和 packet-up 都失败
+  （connection reset by peer，服务器收不到任何连接）。
+- 对照验证：AsteriskNG v1.5.4（Xray-core 26.11.9 官方实现）用同一 Frontier 节点
+  在 5G 下 packet-up（88 次拨号）和 stream-one（114 次拨号、87 次代理分流）
+  都能正常上网。服务器和运营商链路没问题，问题在 MuBox 的 overlay 实现。
+- 代码对照结论：最可能的原因是 uTLS 分支差异——sing-box 用 metacubex/utls，
+  Xray 用 refraction-networking/utls，同样 fp=chrome 但 ClientHello 字节可能
+  不同；蜂窝 DPI 只能看到明文 ClientHello，认出来就 reset。XMUX 缺失已排除
+  （只影响复用，失败发生在建连阶段）。另发现 MuBox 请求不带任何浏览器头，
+  Xray 带全套 Chrome 头（User-Agent、Sec-Fetch-* 等）——这是真实差距，
+  但头在加密层内，不太可能是 reset 的直接触发点。
+- 本轮修复：`client.go` 的 `buildRequest` 增加 `applyDefaultBrowserHeaders`，
+  按 Xray `TryDefaultHeadersWith("fetch")` 补默认浏览器头（User-Agent Chrome
+  144、Accept-Language、Sec-CH-UA、Sec-Fetch-*、Priority、Cache-Control、
+  Pragma、DNT），用户自带头不覆盖，下载的 Accept: text/event-stream 保留。
+  测试已同步更新（`client_test.go` 增加 `TestBuildRequestBrowserHeaders`）。
+  注意：这只是第一步；若 5G 下仍失败，剩余嫌疑就是 ClientHello，需动
+  sing-box 底层的 uTLS，动静更大。
