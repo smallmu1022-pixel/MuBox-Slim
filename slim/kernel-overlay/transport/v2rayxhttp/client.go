@@ -440,10 +440,10 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 			request.Header.Set(key, value)
 		}
 	}
-	setIfAbsent("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36")
+	setIfAbsent("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.107 Safari/537.36")
 	setIfAbsent("Accept", "*/*")
 	setIfAbsent("Accept-Language", "en-US,en;q=0.9")
-	setIfAbsent("Sec-CH-UA", `"Chromium";v="144", "Google Chrome";v="144", "Not-A.Brand";v="99"`)
+	setIfAbsent("Sec-CH-UA", `"Chromium";v="158", "Google Chrome";v="158", "Not-A.Brand";v="99"`)
 	setIfAbsent("Sec-CH-UA-Mobile", "?0")
 	setIfAbsent("Sec-CH-UA-Platform", `"Windows"`)
 	setIfAbsent("Sec-Fetch-Dest", "empty")
