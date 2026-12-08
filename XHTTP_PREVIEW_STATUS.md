@@ -147,3 +147,17 @@ SNI、uTLS 指纹、HTTP/2 或 HTTP/3 选择、CDN/443 反代、节点 IP 质量
   stream-one 为空），`TestSessionURL` 同步改传参。
 - 排除的嫌疑：packet-up 节点缺 `host`（overlay 无 host 时回退到 SNI，
   不致命）、packet POST 的 Content-Type、缺 GetBody、SSE 剥离、uTLS/DPI。
+
+## 默认模式改为 auto（2026-12-08 晚，刘要求）
+
+- 正式版里 XHTTP 节点没填模式时默认就是 auto，不再是空值靠各处兜底。
+- 实现：`OutboundFixer.fix()` 的 XHTTP 归一化分支里，`mode` 为空或空白时
+  补成 `"auto"`，显式填的模式不动。`fix()` 是存储和运行时配置的唯一归一
+  化入口（`buildForRuntime` 也调它），所以导入的链接、YAML 和运行时都
+  生效；内核的 EffectiveMode 对 `auto` 和空串行为一致（Reality 走
+  stream-one，否则 packet-up）。
+- 测试：`OutboundFixerTest.testFixPreservesXhttpModeAutoAndEmpty` 同步更新，
+  空模式现在断言为 `"auto"`。
+- 注意：节点详情页的模式下拉目前只有 auto / packet-up / stream-up 三项，
+  没有 stream-one / stream-down；auto 已覆盖 Reality 走 stream-one 的情况，
+  手动强制 stream-one 暂时选不到，如需补再改。

@@ -999,6 +999,7 @@ class OutboundFixerTest {
             )
         )
         assertEquals("xhttp", empty.transport?.type)
-        assertNull(empty.transport?.mode)
+        // An XHTTP node without an explicit mode defaults to "auto".
+        assertEquals("auto", empty.transport?.mode)
     }
 }

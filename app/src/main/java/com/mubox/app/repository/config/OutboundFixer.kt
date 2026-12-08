@@ -182,10 +182,14 @@ object OutboundFixer {
                 !isIpLiteral(xhttpHost) &&
                 (xhttpSni.isBlank() || isIpLiteral(xhttpSni) || (server.isNotBlank() && xhttpSni.equals(server, true)))
             val shouldFixXhttpAlpn = tlsForXhttp != null && tlsForXhttp.alpn.isNullOrEmpty()
+            // XHTTP mode defaults to "auto" (Reality -> stream-one, otherwise
+            // packet-up) when the node does not specify one.
+            val normalizedMode = transport.mode?.trim()?.takeIf { it.isNotEmpty() } ?: "auto"
+            val shouldFixXhttpMode = normalizedMode != transport.mode
 
-            if (normalizedPath != rawPath || shouldFixXhttpSni || shouldFixXhttpAlpn) {
+            if (normalizedPath != rawPath || shouldFixXhttpSni || shouldFixXhttpAlpn || shouldFixXhttpMode) {
                 var updated = result.copy(
-                    transport = transport.copy(type = "xhttp", path = normalizedPath)
+                    transport = transport.copy(type = "xhttp", path = normalizedPath, mode = normalizedMode)
                 )
                 var tlsUpdated = tlsForXhttp
                 if (shouldFixXhttpSni && tlsUpdated != null) tlsUpdated = tlsUpdated.copy(serverName = xhttpHost)
