@@ -30,7 +30,7 @@
 
 | 协议 | 链接格式 | 支持特性 |
 |:---|:---|:---|
-| **VLESS** | `vless://` | REALITY、Vision（XTLS Flow）、uTLS 指纹 |
+| **VLESS** | `vless://` | REALITY、Vision（XTLS Flow）、uTLS 指纹、XHTTP 传输 |
 | **Hysteria2** | `hysteria2://` | QUIC、端口跳跃、拥塞控制 |
 | **Trojan** | `trojan://` | TLS、Mux、Trojan-Go 兼容 |
 | **AnyTLS** | `anytls://` | 通用 TLS 封装、流量混淆 |
