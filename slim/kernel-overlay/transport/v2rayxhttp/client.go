@@ -130,8 +130,12 @@ type Client struct {
 	options    option.V2RayXHTTPOptions
 	padding    intRange
 	// httpClient is the pooled upload/main transport (XMUX-lite, pool.go):
-	// up to 3 transports, retired on failure, so a transport broken by a
+	// a single transport, retired on failure, so a transport broken by a
 	// network switch is never retried and the next dial gets a fresh one.
+	// One entry only, mirroring Xray's single warm connection: with 3
+	// entries DNS dials round-robined onto cold transports and paid a
+	// ~2.5-6 s Reality+TLS handshake each, blowing the 5 s DNS deadline
+	// on home WiFi (verified on device 2026-12-09).
 	httpClient *transportPool
 	// downloadPool / downloadPath / downloadHeaders serve the stream-up
 	// download side when DownloadSettings is present; nil/empty means the
@@ -149,6 +153,9 @@ type Client struct {
 	browserUA   string
 	browserUACH string
 	closeOnce   sync.Once
+	// modeLogged guards the one-time runtime effective-mode log in
+	// DialContext (the NewClient log fires before log capture starts).
+	modeLogged sync.Once
 }
 
 // isRealityConfig reports whether the TLS config is a REALITY client
@@ -280,12 +287,16 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			// it when the peer is gone, so a download stream killed by
 			// a network switch surfaces as an error and the outbound
 			// redials instead of sitting "connected" with no traffic
-			// (the fake-death seen on device 2026-12-08).
+			// (the fake-death seen on device 2026-12-08). The timeouts
+			// match Xray's (ChromeH2KeepAlivePeriod 45 s,
+			// ConnIdleTimeout 300 s): 30 s killed stalled connections
+			// before they could recover on slow WiFi.
 			return &http2.Transport{
 				DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
 					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
 				},
-				ReadIdleTimeout: 30 * time.Second,
+				ReadIdleTimeout: 45 * time.Second,
+				IdleConnTimeout: 300 * time.Second,
 			}
 		}
 		return &http.Transport{
@@ -339,16 +350,31 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The effective-mode log in NewClient fires during core setup, before
+	// core log capture starts, so it never appears in device logs (0
+	// occurrences in all device logs). Repeat it on the first dial so the
+	// wire mode is recorded at runtime.
+	c.modeLogged.Do(func() {
+		log.DebugContext(ctx, "xhttp: effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
+	})
+	// Dial logging (diagnostic): start/finish, duration and mode, so a
+	// slow first dial / DNS timeout can be traced to a cold handshake.
+	start := time.Now()
+	log.DebugContext(ctx, "xhttp: dial start, mode: ", c.mode)
+	var conn net.Conn
+	var dialErr error
 	switch c.mode {
 	case ModeStreamOne:
-		return c.dialStreamOne(ctx)
+		conn, dialErr = c.dialStreamOne(ctx)
 	case ModeStreamUp:
-		return c.dialStreamUp(ctx, sessionID)
+		conn, dialErr = c.dialStreamUp(ctx, sessionID)
 	default:
 		// ModePacketUp and ModeStreamDown both open the download stream first;
 		// packet-up additionally runs the chunked upload loop.
-		return c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+		conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
 	}
+	log.DebugContext(ctx, "xhttp: dial finish, mode: ", c.mode, ", duration: ", time.Since(start), ", err: ", dialErr)
+	return conn, dialErr
 }
 
 // newSessionID returns a fresh session id for one dial. stream-one uses no

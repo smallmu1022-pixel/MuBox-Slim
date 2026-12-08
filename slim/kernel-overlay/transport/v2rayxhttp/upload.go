@@ -122,7 +122,10 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	trace := &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
 	}
-	request = request.WithContext(httptrace.WithClientTrace(ctx, trace))
+	// Detach the download GET from the dial context (Xray client.go):
+	// a dial-context cancellation must not kill the in-flight download
+	// stream; the select below still returns promptly on ctx.Done().
+	request = request.WithContext(httptrace.WithClientTrace(context.WithoutCancel(ctx), trace))
 	go func() {
 		resp, err := pool.Do(request)
 		if err != nil {

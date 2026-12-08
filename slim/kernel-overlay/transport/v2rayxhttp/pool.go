@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/log"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -27,9 +28,12 @@ import (
 // below are the only rotation rules.
 
 const (
-	// poolMaxEntries caps the transports held per Client (Xray's xmux
-	// defaults to a similar small pool).
-	poolMaxEntries = 3
+	// poolMaxEntries caps the transports held per Client. It is 1,
+	// mirroring Xray's single warm connection per (target, config):
+	// with 3 entries DNS dials round-robined across transports and a
+	// cold Reality+TLS handshake on home WiFi cost ~2.5-6 s each,
+	// blowing the 5 s DNS deadline (verified on device 2026-12-09).
+	poolMaxEntries = 1
 	// poolMaxAge retires a transport after 30 minutes (Xray's
 	// hMaxReusableSecs default window is 1800-3000 s).
 	poolMaxAge = 30 * time.Minute
@@ -39,6 +43,9 @@ const (
 )
 
 type poolEntry struct {
+	// id identifies the entry across replacements, so dial logging can
+	// tell a fresh transport from a reused one.
+	id       int
 	client   *http.Client
 	broken   bool
 	created  time.Time
@@ -49,18 +56,20 @@ type transportPool struct {
 	mu           sync.Mutex
 	entries      []*poolEntry
 	next         int
+	nextID       int
 	newTransport func() http.RoundTripper
 	closed       bool
 }
 
 func newTransportPool(newTransport func() http.RoundTripper) *transportPool {
 	p := &transportPool{newTransport: newTransport}
-	// Build the full set of spares up front: the transports are cheap
-	// structs until first use (dialing is lazy), and having warm spares
-	// means a dial after a failure does not pay a rebuild.
+	// Build the (single) entry up front: the transport is a cheap
+	// struct until first use (dialing is lazy). With one entry every
+	// dial reuses the same warm connection, exactly like Xray.
 	now := time.Now()
 	for i := 0; i < poolMaxEntries; i++ {
-		p.entries = append(p.entries, &poolEntry{client: &http.Client{Transport: newTransport()}, created: now, lastUsed: now})
+		p.entries = append(p.entries, &poolEntry{id: p.nextID, client: &http.Client{Transport: newTransport()}, created: now, lastUsed: now})
+		p.nextID++
 	}
 	return p
 }
@@ -84,24 +93,25 @@ func (p *transportPool) pruneLocked(now time.Time) {
 }
 
 // pickLocked returns a healthy entry, creating one when the pool has room.
-// The caller must hold p.mu. Entries are handed out round-robin so every
-// transport stays warm and a single broken one only fails its share of
-// dials before it is retired; if pruning emptied the pool a fresh entry is
-// built on demand.
-func (p *transportPool) pickLocked() *poolEntry {
+// The caller must hold p.mu. The second return value reports whether the
+// entry was freshly created (vs reused). With a single entry this always
+// returns the same warm transport until it is retired; if pruning emptied
+// the pool a fresh entry is built on demand.
+func (p *transportPool) pickLocked() (*poolEntry, bool) {
 	if p.closed {
-		return nil
+		return nil, false
 	}
 	now := time.Now()
 	p.pruneLocked(now)
 	if len(p.entries) == 0 {
-		e := &poolEntry{client: &http.Client{Transport: p.newTransport()}, created: now, lastUsed: now}
+		e := &poolEntry{id: p.nextID, client: &http.Client{Transport: p.newTransport()}, created: now, lastUsed: now}
+		p.nextID++
 		p.entries = append(p.entries, e)
-		return e
+		return e, true
 	}
 	e := p.entries[p.next%len(p.entries)]
 	p.next++
-	return e
+	return e, false
 }
 
 // markBrokenLocked retires an entry so it is never handed out again. The
@@ -114,26 +124,33 @@ func (p *transportPool) markBrokenLocked(entry *poolEntry) {
 // that entry (a broken transport is never retried); the next dial then
 // builds or picks a fresh one. Errors caused by our own context
 // (cancellation, deadline) do not retire the transport: a slow server must
-// not burn the pool.
+// not burn the pool. Each call is logged (entry id, fresh vs reused,
+// duration; a retired entry logs its error) so slow dials can be traced
+// to cold handshakes.
 func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
 	p.mu.Lock()
-	entry := p.pickLocked()
+	entry, fresh := p.pickLocked()
 	p.mu.Unlock()
 	if entry == nil {
 		return nil, E.New("xhttp: transport pool closed or exhausted")
 	}
+	start := time.Now()
+	log.DebugContext(req.Context(), "xhttp: pool Do start, entry: ", entry.id, ", fresh: ", fresh)
 	resp, err := entry.client.Do(req)
+	duration := time.Since(start)
 	if err != nil {
 		if req.Context().Err() == nil {
 			p.mu.Lock()
 			p.markBrokenLocked(entry)
 			p.mu.Unlock()
+			log.DebugContext(req.Context(), "xhttp: pool entry broken, entry: ", entry.id, ", duration: ", duration, ", err: ", err)
 		}
 		return nil, err
 	}
 	p.mu.Lock()
 	entry.lastUsed = time.Now()
 	p.mu.Unlock()
+	log.DebugContext(req.Context(), "xhttp: pool Do finish, entry: ", entry.id, ", duration: ", duration)
 	return resp, nil
 }
 
