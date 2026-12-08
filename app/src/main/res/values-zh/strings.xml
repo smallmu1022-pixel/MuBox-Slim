@@ -546,6 +546,7 @@
     <!-- Logs -->
     <string name="logs_title">运行日志</string>
     <string name="logs_export">导出</string>
+    <string name="logs_save">保存到本地</string>
     <string name="logs_clear">清空</string>
     <string name="logs_clear_confirm">确定要清空全部运行日志吗？此操作无法撤销。</string>
     <string name="logs_search_hint">搜索关键词（域名、错误等）</string>

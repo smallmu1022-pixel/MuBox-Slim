@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: ["main"]
   schedule:
-    - cron: "30 3 * * 1"
+    - cron: "30 3 * * 1" # Runs at 03:30, only on Monday
 
 permissions:
   security-events: write
@@ -62,10 +62,10 @@ jobs:
           gomobile init
 
       - name: Build libbox.aar (arm64 only, scaffold)
-        working-directory: sing-box
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           CGO_ENABLED: "1"
+        working-directory: sing-box
         run: |
           gomobile bind \
             -o libbox.aar \
@@ -78,20 +78,38 @@ jobs:
             -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.15.0-alpha.16 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
             -tags "with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0" \
             ./experimental/libbox
+          mkdir -p ../app/libs
+          cp libbox.aar ../app/libs/libbox.aar
 
-      - name: Decode binary assets from base64 sidecars
+      - name: Install MuBox kernel overlay (XHTTP client transport)
         run: |
-          mkdir -p app/src/main/res/drawable-xxxhdpi
+          set -euo pipefail
+          # Overlay files mirror sing-box source paths. They replace the pinned
+          # constant / option / v2ray transport registry and add the
+          # v2rayxhttp client package. The slim patch below only touches
+          # daemon, experimental/libbox and include, so the two do not overlap.
+          cp -r slim/kernel-overlay/. sing-box/
+          find sing-box/constant sing-box/option sing-box/transport/v2ray sing-box/transport/v2rayxhttp \
+            -maxdepth 2 -type f | sort
+
+      - name: Apply kernel slim patch (keep 6 protocols only)
+        run: |
+          set -euo pipefail
+          cd sing-box
+          git apply ../slim/kernel-slim.patch
+          git -c core.fileMode=false diff --stat
+
+      - name: Build app (manual CodeQL build, debug APK scaffold)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          chmod +x ./gradlew
+          mkdir -p app/src/main/res/drawable-xxxhdpi gradle/wrapper
           base64 -d v101-assets/halo_cat.webp.b64 > app/src/main/res/drawable-xxxhdpi/halo_cat.webp
           base64 -d v101-assets/ic_launcher_foreground.png.b64 > app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
-          mkdir -p gradle/wrapper
           base64 -d v101-assets/gradle-wrapper.jar.b64 > gradle/wrapper/gradle-wrapper.jar
-
-      - name: Place libbox.aar and build app (manual build)
-        run: |
-          mkdir -p app/libs
-          cp sing-box/libbox.aar app/libs/libbox.aar
-          chmod +x ./gradlew
+          echo "6e50bcee9407aa223a1f330e8993572d5989c956f3d8c7ea2ec984c981769164  app/src/main/res/drawable-xxxhdpi/halo_cat.webp" | sha256sum -c -
+          echo "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
           ./gradlew :app:assembleDebug -PabiOnly=arm64-v8a
 
       - name: Perform CodeQL Analysis

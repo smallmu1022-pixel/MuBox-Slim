@@ -102,6 +102,27 @@ class LogViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 将运行日志保存到用户通过系统文件选择器指定的本地位置（SAF）。 */
+    fun saveLogsToUri(uri: Uri, onSuccess: () -> Unit, onError: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val application = getApplication<Application>()
+                    val logs = repository.getLogsAsTextForExport()
+                    val output = application.contentResolver.openOutputStream(uri)
+                        ?: error("无法打开输出流")
+                    output.use { it.write(logs.toByteArray(Charsets.UTF_8)) }
+                }
+                onSuccess()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "日志保存失败", e)
+                onError()
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "LogViewModel"
         const val LOG_EXPORT_DIRECTORY = "log_exports"

@@ -212,11 +212,18 @@ abstract class ClashYamlParserPart1 : ClashYamlParserBase() {
         if (!encryption.isNullOrBlank() && !encryption.equals("none", ignoreCase = true)) {
             return null
         }
+        val headers = mutableMapOf<String, String>()
+        (opts["headers"] as? Map<*, *>)?.forEach { (key, value) ->
+            val headerName = asString(key) ?: return@forEach
+            val headerValue = asString(value) ?: return@forEach
+            headers[headerName] = headerValue
+        }
         return TransportConfig(
             type = "xhttp",
             path = asString(opts["path"]) ?: "/",
             host = asStringList(opts["host"]),
             mode = asString(opts["mode"]),
+            headers = headers.takeIf { it.isNotEmpty() },
             xPaddingBytes = asString(opts["xPaddingBytes"]) ?: asString(opts["x-padding-bytes"])
                 ?: asString(opts["x_padding_bytes"]),
             scMaxEachPostBytes = asLong(opts["scMaxEachPostBytes"] ?: opts["sc_max_each_post_bytes"]),
