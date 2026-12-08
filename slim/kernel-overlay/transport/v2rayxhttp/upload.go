@@ -267,7 +267,12 @@ func (p *bufferedPipe) CloseWithError(err error) {
 // dialStreamOne opens a single bidirectional HTTP stream: the request body is
 // the client upload pipe and the response body is the download stream. The
 // response is established in the background behind a readyReader so the dial
-// returns immediately even if a middlebox buffers response headers.
+// returns as soon as the upload transport is connected (httptrace GotConn),
+// even if a middlebox buffers response headers. The dial WAITS for that
+// signal (or an upload failure) instead of returning immediately: previously
+// it returned (conn, nil) in ~10µs even with a dead pool, and the failure
+// only surfaced as "connection download closed" on first Read — the
+// misleading "dial finish err: nil" seen in device logs.
 func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 	// One pipe serves both ends: the request body reads from it and the
 	// conn writes to it. The concrete type is kept (not converted to
@@ -280,23 +285,34 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
 		reqCancel()
 	})
+	// connected fires when the upload transport is established (GotConn)
+	// or the upload fails (rr.fail); the dial waits for it below.
+	connected := make(chan struct{})
+	var connectedOnce sync.Once
+	signalConnected := func() { connectedOnce.Do(func() { close(connected) }) }
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
+	}
 	go func() {
 		request, err := c.buildRequest(http.MethodPost, c.sessionURL("", 0, false), uploadReader, false)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
-		request = request.WithContext(reqCtx)
+		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
 		resp, err := c.httpClient.Do(request)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
 		if err := checkResponse(resp); err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
 		if !rr.set(resp.Body) {
@@ -305,7 +321,17 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 			resp.Body.Close()
 		}
 	}()
-	return conn, nil
+	select {
+	case <-connected:
+		if rr.err != nil {
+			reqCancel()
+			return nil, rr.err
+		}
+		return conn, nil
+	case <-ctx.Done():
+		reqCancel()
+		return nil, ctx.Err()
+	}
 }
 
 // dialStreamUp keeps one long-lived upload request open and opens a separate
@@ -377,3 +403,4 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 	})
 	return conn, nil
 }
+

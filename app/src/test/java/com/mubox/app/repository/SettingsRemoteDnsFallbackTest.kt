@@ -32,7 +32,7 @@ class SettingsRemoteDnsFallbackTest {
 
         assertTrue(migrated.remoteDnsFallbackEnabled)
         assertEquals(AppSettings.DEFAULT_REMOTE_DNS_FALLBACK, migrated.remoteDnsFallbackUrl)
-        assertEquals(5, migrated.dnsQueryTimeoutSec)
+        assertEquals(10, migrated.dnsQueryTimeoutSec)
     }
 
     @Test
@@ -43,9 +43,9 @@ class SettingsRemoteDnsFallbackTest {
 
         assertEquals(10, timeout99.dnsQueryTimeoutSec)
         assertEquals(3, timeout1.dnsQueryTimeoutSec)
-        // Gson reads a missing stored timeout as 0: it maps to the 5s default,
+        // Gson reads a missing stored timeout as 0: it maps to the 10s default,
         // not the 3s minimum.
-        assertEquals(5, timeout0.dnsQueryTimeoutSec)
+        assertEquals(10, timeout0.dnsQueryTimeoutSec)
     }
 
     @Test
@@ -75,7 +75,7 @@ class SettingsRemoteDnsFallbackTest {
         val result = SettingsRepository.buildImportedSettings(AppSettings(), imported, importRules = false)
 
         assertEquals(AppSettings.DEFAULT_REMOTE_DNS_FALLBACK, result.remoteDnsFallbackUrl)
-        assertEquals(5, result.dnsQueryTimeoutSec)
+        assertEquals(10, result.dnsQueryTimeoutSec)
     }
 
     @Test
@@ -97,3 +97,4 @@ class SettingsRemoteDnsFallbackTest {
         assertFalse(result.remoteDnsFallbackEnabled)
     }
 }
+

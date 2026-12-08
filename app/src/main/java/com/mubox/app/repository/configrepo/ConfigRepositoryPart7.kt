@@ -156,7 +156,7 @@ internal fun ConfigRepository.buildRunDns(
         )
     )
     // L2: the DNS query timeout is now the dnsQueryTimeoutSec setting
-    // (dnsTimeoutString maps <= 0 to the 5s default, then clamps 3..10).
+    // (dnsTimeoutString maps <= 0 to the 10s default, then clamps 3..10).
     val dnsTimeout = ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec)
     val localResolver = ConfigRepository.buildDnsResolverForAddress(localDnsAddr)
     val localServer = ConfigRepository.buildDnsServer(
@@ -526,3 +526,4 @@ internal fun ConfigRepository.buildRunDns(
         fakeip = null
     )
 }
+

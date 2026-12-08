@@ -119,8 +119,9 @@ func (r intRange) random() int {
 }
 
 type Client struct {
+	// ctx is the outbound's context, used directly with no child
+	// context: Client.Close() must never cancel it (see Close).
 	ctx        context.Context
-	cancel     context.CancelFunc
 	dialer     N.Dialer
 	serverAddr M.Socksaddr
 	requestURL url.URL
@@ -152,10 +153,6 @@ type Client struct {
 	browserOnce sync.Once
 	browserUA   string
 	browserUACH string
-	closeOnce   sync.Once
-	// modeLogged guards the one-time runtime effective-mode log in
-	// DialContext (the NewClient log fires before log capture starts).
-	modeLogged sync.Once
 }
 
 // isRealityConfig reports whether the TLS config is a REALITY client
@@ -194,8 +191,6 @@ func hasH2(nextProtos []string) bool {
 }
 
 func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
-	childCtx, cancel := context.WithCancel(ctx)
-
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
 	// device log: auto + Reality must resolve to stream-one. A packet-up
@@ -204,13 +199,11 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	switch mode {
 	case ModePacketUp, ModeStreamUp, ModeStreamOne, ModeStreamDown:
 	default:
-		cancel()
 		return nil, E.New("xhttp: unsupported mode: " + mode)
 	}
 
 	padding, err := parseIntRange(options.XPaddingBytes, defaultPaddingRange)
 	if err != nil {
-		cancel()
 		return nil, E.Cause(err, "parse x_padding_bytes")
 	}
 
@@ -219,7 +212,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// config fails fast instead of being silently dropped.
 	streamUpServerSecs, err := parseIntRange(options.SCStreamUpServerSecs, defaultStreamUpServerSecs)
 	if err != nil {
-		cancel()
 		return nil, E.Cause(err, "parse sc_stream_up_server_secs")
 	}
 
@@ -231,7 +223,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	}
 	requestURL.Host = serverAddr.String()
 	if err := badhttp.URLSetPath(&requestURL, options.Path); err != nil {
-		cancel()
 		return nil, E.Cause(err, "parse xhttp path")
 	}
 	if !strings.HasPrefix(requestURL.Path, "/") {
@@ -322,8 +313,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	}
 
 	return &Client{
-		ctx:                childCtx,
-		cancel:             cancel,
+		ctx:                ctx,
 		dialer:             dialer,
 		serverAddr:         serverAddr,
 		requestURL:         requestURL,
@@ -352,15 +342,13 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	}
 	// The effective-mode log in NewClient fires during core setup, before
 	// core log capture starts, so it never appears in device logs (0
-	// occurrences in all device logs). Repeat it on the first dial so the
-	// wire mode is recorded at runtime.
-	c.modeLogged.Do(func() {
-		log.DebugContext(ctx, "xhttp: effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
-	})
-	// Dial logging (diagnostic): start/finish, duration and mode, so a
-	// slow first dial / DNS timeout can be traced to a cold handshake.
+	// occurrences in all device logs — even a sync.Once repeat on the
+	// first dial did not help, because the Once fires at core start,
+	// before capture). Fold the mode into the per-dial start line
+	// instead, so it is recorded on every dial including the first one
+	// captured in the log.
 	start := time.Now()
-	log.DebugContext(ctx, "xhttp: dial start, mode: ", c.mode)
+	log.DebugContext(ctx, "xhttp: dial start, effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
 	var conn net.Conn
 	var dialErr error
 	switch c.mode {
@@ -390,14 +378,25 @@ func newSessionID(mode string) (string, error) {
 	return sessionUUID.String(), nil
 }
 
+// Close releases idle connections. It must NOT be terminal: sing-box
+// calls InterfaceUpdated -> transport.Close() on every network switch
+// (protocol/vless/outbound.go) and keeps dialing on the SAME Client
+// afterwards — upstream v2rayhttp.Close() only resets the transport for
+// exactly this reason. The old implementation cancelled the client
+// context and closed both pools behind closeOnce, so after the first
+// switch every later dial failed "transport pool closed or exhausted"
+// forever while DialContext kept being called (verified on device
+// 2026-12-09 02:44:43: 185 errors, zero recovery until a manual VPN
+// restart). With idle-only release the next dial prunes the broken
+// entry and builds a fresh transport on the new interface. In-flight
+// requests are not aborted here; they fail naturally at the TCP level
+// and are retried by fresh dials. The client context is the outbound's
+// context and is cancelled at core shutdown, so nothing is leaked.
 func (c *Client) Close() error {
-	c.closeOnce.Do(func() {
-		c.cancel()
-		c.httpClient.Close()
-		if c.downloadPool != nil {
-			c.downloadPool.Close()
-		}
-	})
+	c.httpClient.CloseIdleConnections()
+	if c.downloadPool != nil {
+		c.downloadPool.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -575,3 +574,4 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 	}
 	return nil
 }
+

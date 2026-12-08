@@ -55,7 +55,7 @@ data class AppSettings(
     // (version < 15) to the intended defaults below; see migrateRemoteDnsFallback.
     @SerializedName("remoteDnsFallbackEnabled") val remoteDnsFallbackEnabled: Boolean = true,
     @SerializedName("remoteDnsFallbackUrl") val remoteDnsFallbackUrl: String = DEFAULT_REMOTE_DNS_FALLBACK,
-    @SerializedName("dnsQueryTimeoutSec") val dnsQueryTimeoutSec: Int = 5,
+    @SerializedName("dnsQueryTimeoutSec") val dnsQueryTimeoutSec: Int = 10,
     @SerializedName("fakeDnsEnabled") val fakeDnsEnabled: Boolean = false,
     @SerializedName("fakeIpRange") val fakeIpRange: String = DEFAULT_FAKE_IP_RANGE,
     @SerializedName("fakeIpExcludeDomains") val fakeIpExcludeDomains: String = "",
@@ -339,4 +339,5 @@ enum class BackgroundPowerSavingDelay(val delayMs: Long, @StringRes val displayN
     companion object {
     }
 }
+
 

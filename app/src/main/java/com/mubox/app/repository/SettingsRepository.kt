@@ -999,8 +999,8 @@ class SettingsRepository(context: Context) {
         private fun normalizeDnsQueryTimeoutSec(settings: AppSettings): Int {
             val value = settings.dnsQueryTimeoutSec
             // Same rule as ConfigRepository.dnsTimeoutString: a missing stored
-            // value reads as 0 and maps to the 5s default, not the 3s minimum.
-            return if (value <= 0) 5 else value.coerceIn(3, 10)
+            // value reads as 0 and maps to the 10s default, not the 3s minimum.
+            return if (value <= 0) 10 else value.coerceIn(3, 10)
         }
 
 
@@ -1013,6 +1013,7 @@ class SettingsRepository(context: Context) {
         }
     }
 }
+
 
 
 
