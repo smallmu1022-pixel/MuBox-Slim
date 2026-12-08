@@ -1,0 +1,114 @@
+package v2rayxhttp
+
+import (
+	"crypto/rand"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Browser fingerprint generation, mirroring Xray's common/utils/browser.go
+// (XTLS/Xray-core). The previous builds hardcoded Chrome 144, then Chrome
+// 158: a fixed string both ages and is trivially fingerprintable. Xray
+// instead derives the Chrome major version from the calendar and greases
+// the Sec-CH-UA brands, so the headers always look like a real,
+// slightly-behind Chrome install. The monthly manual version-bump reminder
+// is unnecessary once this lands: the version now tracks the calendar.
+
+// chromeMajorVersion derives the current Chrome major version from the
+// date. Unlike Xray's formula (Chrome 144 anchored 2026-01-13, ~35 days
+// per version plus a 35-day offset and up to 105 days random lag, which
+// now lags reality by 6-7 versions — Chrome actually shipped about every
+// 24 days in 2026, 144 in Jan to 158 in Dec), this anchors Chrome 158 on
+// 2026-12-01 at 23 days per version, minus a small random lag (real users
+// trail the newest release). The result never drops below 158.
+// The random lag uses crypto/rand.
+func chromeMajorVersion() int {
+	const startVersion = 158
+	const daysPerVersion = 23
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC).Unix() / 86400
+	now := time.Now().Unix() / 86400
+	lag := randomSquaredLag(15)
+	diff := int(now-start) - lag
+	version := startVersion + diff/daysPerVersion
+	if version < 158 {
+		return 158
+	}
+	if version > 300 {
+		return 300
+	}
+	return version
+}
+
+// randomSquaredLag returns floor(rand^2 * max), with rand uniform in
+// [0,1): small lags are far more likely than large ones, matching Xray's
+// distribution. It never fails: on a crypto/rand error it returns 0.
+func randomSquaredLag(max int64) int {
+	n, err := rand.Int(rand.Reader, big.NewInt(1<<53))
+	if err != nil {
+		return 0
+	}
+	f := float64(n.Int64()) / float64(1<<53)
+	return int(math.Floor(f * f * float64(max)))
+}
+
+// GREASE tables copied from Xray's browser.go: the separator characters and
+// versions for the "Not?A Brand" entry, and the brand-order shuffle tables.
+var clientHintGreaseNA = []string{" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"}
+var clientHintVersionNA = []string{"8", "99", "24"}
+var clientHintShuffle3 = [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+
+// greasedInvalidBrand builds one "Not?A Brand" entry: "Not" + a random
+// separator + "A Brand", with a random version from {8, 99, 24}.
+func greasedInvalidBrand(seed int) string {
+	sep := clientHintGreaseNA[seed%len(clientHintGreaseNA)]
+	ver := clientHintVersionNA[(seed/len(clientHintGreaseNA))%len(clientHintVersionNA)]
+	return `"Not` + sep + `A Brand";v="` + ver + `"`
+}
+
+// greasedSecCHUA builds the Sec-CH-UA value for the "chrome" fork:
+// Chromium + Google Chrome at the computed major version plus one GREASE
+// brand, in a shuffled order (Xray's getGreasedChUa).
+func greasedSecCHUA(majorVersion, seed int) string {
+	brands := []string{
+		greasedInvalidBrand(seed),
+		`"Chromium";v="` + strconv.Itoa(majorVersion) + `"`,
+		`"Google Chrome";v="` + strconv.Itoa(majorVersion) + `"`,
+	}
+	order := clientHintShuffle3[seed%len(clientHintShuffle3)]
+	shuffled := make([]string, len(brands))
+	for i, idx := range order {
+		shuffled[i] = brands[idx]
+	}
+	return strings.Join(shuffled, ", ")
+}
+
+// chromeUserAgent builds the Chrome UA for the computed major version
+// (Xray's ChromeUA, ".0.0.0" build suffix).
+func chromeUserAgent(majorVersion int) string {
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + strconv.Itoa(majorVersion) + ".0.0.0 Safari/537.36"
+}
+
+// randomSeed draws a non-negative seed from crypto/rand; 0 on error.
+func randomSeed() int {
+	n, err := rand.Int(rand.Reader, big.NewInt(1<<31-1))
+	if err != nil {
+		return 0
+	}
+	return int(n.Int64())
+}
+
+// browserHeaders returns the per-Client browser identity, computed once
+// (dynamic Chrome version + GREASE, mirroring Xray). Clients built by
+// tests without NewClient get it lazily on first use, so direct struct
+// literals keep working.
+func (c *Client) browserHeaders() (string, string) {
+	c.browserOnce.Do(func() {
+		major := chromeMajorVersion()
+		c.browserUA = chromeUserAgent(major)
+		c.browserUACH = greasedSecCHUA(major, randomSeed())
+	})
+	return c.browserUA, c.browserUACH
+}

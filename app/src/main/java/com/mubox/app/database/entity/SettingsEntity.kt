@@ -19,7 +19,8 @@ data class SettingsEntity(
         // remoteDnsFallbackUrl / dnsQueryTimeoutSec).
         // v16: default rule set bootstrap marker
         // (defaultRuleSetsBootstrappedTags).
-        const val CURRENT_VERSION = 16
+        // v17: DNS query timeout default 5s -> 10s (dnsQueryTimeoutSec).
+        const val CURRENT_VERSION = 17
     }
 }
 

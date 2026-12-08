@@ -37,11 +37,11 @@ class ConfigRepositoryDnsTimeoutTest {
     }
 
     @Test
-    fun dnsTimeoutStringMapsMissingValueZeroToDefaultFiveSeconds() {
-        // Gson reads a missing stored timeout as 0; it must map to the 5s
+    fun dnsTimeoutStringMapsMissingValueZeroToDefaultTenSeconds() {
+        // Gson reads a missing stored timeout as 0; it must map to the 10s
         // default, not clamp to the 3s minimum.
-        assertEquals("5s", ConfigRepository.dnsTimeoutString(0))
-        assertEquals("5s", ConfigRepository.dnsTimeoutString(-2))
+        assertEquals("10s", ConfigRepository.dnsTimeoutString(0))
+        assertEquals("10s", ConfigRepository.dnsTimeoutString(-2))
     }
 
     @Test
@@ -179,3 +179,4 @@ class ConfigRepositoryDnsTimeoutTest {
         assertEquals("5s", config.timeout)
     }
 }
+

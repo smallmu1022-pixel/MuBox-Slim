@@ -46,14 +46,20 @@ func newPacketWriter(
 	maxBufferedPosts int,
 ) *packetWriter {
 	if maxPost <= 0 {
-		maxPost = 64 * 1024
+		// Xray default for scMaxEachPostBytes: 1 MiB (was 64 KiB here).
+		// With the serial flusher and the 30 ms minimum interval the
+		// upload ceiling rises from ~2.1 MB/s to ~34 MB/s.
+		maxPost = 1 << 20
 	}
 	if interval <= 0 {
 		// mihomo default for sc-min-posts-interval-ms.
 		interval = 30 * time.Millisecond
 	}
 	if maxBufferedPosts <= 0 {
-		maxBufferedPosts = 16
+		// Xray default for scMaxBufferedPosts: 30 (was 16 here). This is
+		// the server-side reorder-buffer depth mirrored client-side as
+		// the backpressure cap (maxBufferedPosts * maxPost bytes).
+		maxBufferedPosts = 30
 	}
 	w := &packetWriter{
 		sender:      sender,
@@ -226,6 +232,14 @@ func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
 
 // run is the single flusher goroutine. It sends packets strictly in seq
 // order, enforcing the minimum interval between POSTs.
+//
+// Xray overlaps packet POSTs (it reads/splits and sends concurrently), but
+// this writer stays serial on purpose: overlapping senders would need
+// in-flight accounting to keep backpressure, Close/flush and the 3-retry
+// path correct, and there is no local Go toolchain to test the rewrite
+// against — CI only compiles. The size raise above (64 KiB -> 1 MiB per
+// POST) already lifts the serial ceiling to ~34 MB/s, far above the
+// throughputs this client has ever needed.
 func (w *packetWriter) run() {
 	defer close(w.done)
 	for {

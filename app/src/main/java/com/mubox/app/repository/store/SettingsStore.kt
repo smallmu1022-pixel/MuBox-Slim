@@ -39,6 +39,7 @@ class SettingsStore private constructor(context: Context) {
         private const val FAKE_DNS_DISABLE_MIGRATION_VERSION = 14
         private const val REMOTE_DNS_FALLBACK_MIGRATION_VERSION = 15
         private const val DEFAULT_RULE_SETS_BOOTSTRAP_MIGRATION_VERSION = 16
+        private const val DNS_TIMEOUT_DEFAULT_MIGRATION_VERSION = 17
         private const val LEGACY_DEFAULT_FAKE_IP_RANGE = "198.18.0.0/15"
 
         @Volatile
@@ -161,15 +162,25 @@ class SettingsStore private constructor(context: Context) {
          * the Boolean as imported; see SettingsRepository.buildImportedSettings.
          */
         private fun migrateRemoteDnsFallback(version: Int, settings: AppSettings): AppSettings {
-            if (version >= REMOTE_DNS_FALLBACK_MIGRATION_VERSION) return settings
-            val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
-            val normalizedTimeout = if (settings.dnsQueryTimeoutSec <= 0) {
-                5
+            var result = settings
+            // v17: L2 DNS timeout default 5s -> 10s. Rows at v15/v16 stored the
+            // old 5s default (no UI existed to pick a timeout before this
+            // round, so a stored 5 is the old default, not an explicit user
+            // choice). This must run before the v15 early return below,
+            // because v15/v16 rows already passed that gate.
+            if (version < DNS_TIMEOUT_DEFAULT_MIGRATION_VERSION && result.dnsQueryTimeoutSec == 5) {
+                Log.i(TAG, "Migrating DNS query timeout default 5s -> 10s")
+                result = result.copy(dnsQueryTimeoutSec = 10)
+            }
+            if (version >= REMOTE_DNS_FALLBACK_MIGRATION_VERSION) return result
+            val fallbackUrl: String? = runCatching { result.remoteDnsFallbackUrl }.getOrNull()
+            val normalizedTimeout = if (result.dnsQueryTimeoutSec <= 0) {
+                10
             } else {
-                settings.dnsQueryTimeoutSec.coerceIn(3, 10)
+                result.dnsQueryTimeoutSec.coerceIn(3, 10)
             }
             Log.i(TAG, "Migrating remote DNS fallback settings to L2 defaults")
-            return settings.copy(
+            return result.copy(
                 remoteDnsFallbackEnabled = true,
                 remoteDnsFallbackUrl = fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
                     ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK,
@@ -448,4 +459,5 @@ class SettingsStore private constructor(context: Context) {
     }
 
 }
+
 

@@ -1,10 +1,12 @@
 package v2rayxhttp
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"sync"
 	"time"
@@ -81,57 +83,236 @@ func (r *readyReader) Close() error {
 	}
 }
 
+// openDownload opens the download (GET) stream and returns as soon as the
+// underlying TCP/TLS connection is established, instead of waiting for the
+// response headers. Xray's OpenStream releases the dial on httptrace
+// GotConn for the same reason: a CDN / middlebox that buffers response
+// headers must not stall the dial (part of the 11.4 s first-dial cold start
+// seen on device). The response is delivered through a readyReader, so the
+// first Read still blocks until the headers arrive; a non-200 response
+// fails the reader then instead of hanging the dial. When DownloadSettings
+// is present the download uses its own pool, path and headers; otherwise it
+// shares the main client. stream-one already returns early through its own
+// readyReader and is untouched.
 func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, error) {
-	request, err := c.buildRequest(http.MethodGet, c.sessionURL(sessionID, 0, false), nil, true)
+	pool := c.httpClient
+	rawURL := c.sessionURL(sessionID, 0, false)
+	baseHeaders := c.headers
+	if c.downloadPool != nil {
+		pool = c.downloadPool
+		downloadBasePath := c.downloadPath
+		if downloadBasePath == "" {
+			// DownloadSettings without a path: same path as the main
+			// client (the configured XHTTP path, not the root).
+			downloadBasePath = c.requestURL.Path
+		}
+		rawURL = c.sessionURLWithPath(downloadBasePath, sessionID, 0, false)
+		if len(c.downloadHeaders) > 0 {
+			baseHeaders = c.downloadHeaders
+		}
+	}
+	request, err := c.buildRequestWith(http.MethodGet, rawURL, nil, true, baseHeaders)
 	if err != nil {
 		return nil, err
 	}
-	request = request.WithContext(ctx)
-	resp, err := c.httpClient.Do(request)
-	if err != nil {
-		return nil, E.Cause(err, "xhttp open download stream")
+	rr := newReadyReader()
+	connected := make(chan struct{})
+	var connectedOnce sync.Once
+	signalConnected := func() { connectedOnce.Do(func() { close(connected) }) }
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
 	}
-	if err := checkResponse(resp); err != nil {
-		return nil, err
+	// Detach the download GET from the dial context (Xray client.go):
+	// a dial-context cancellation must not kill the in-flight download
+	// stream; the select below still returns promptly on ctx.Done().
+	request = request.WithContext(httptrace.WithClientTrace(context.WithoutCancel(ctx), trace))
+	go func() {
+		resp, err := pool.Do(request)
+		if err != nil {
+			rr.fail(E.Cause(err, "xhttp open download stream"))
+			return
+		}
+		if err := checkResponse(resp); err != nil {
+			rr.fail(err)
+			return
+		}
+		if !rr.set(resp.Body) {
+			// The reader was already failed (dial cancelled or conn
+			// closed): release the response body so the connection is
+			// not leaked.
+			resp.Body.Close()
+			return
+		}
+		// SSE: the download body is passed through raw, exactly like the mihomo
+		// client, which does not parse data: frames. text/event-stream is
+		// primarily a marker that keeps CDNs / middleboxes from buffering the
+		// stream. Whether a given server actually wraps the payload in SSE
+		// event lines must be confirmed against a real Xray / mihomo response
+		// body; do not assume every body carries a data: prefix. See
+		// XHTTP_PREVIEW_STATUS.md.
+	}()
+	select {
+	case <-connected:
+		return rr, nil
+	case <-rr.ch:
+		if rr.err != nil {
+			return nil, rr.err
+		}
+		return rr, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	// SSE: the download body is passed through raw, exactly like the mihomo
-	// client, which does not parse data: frames. text/event-stream is
-	// primarily a marker that keeps CDNs / middleboxes from buffering the
-	// stream. Whether a given server actually wraps the payload in SSE
-	// event lines must be confirmed against a real Xray / mihomo response
-	// body; do not assume every body carries a data: prefix. See
-	// XHTTP_PREVIEW_STATUS.md.
-	return resp.Body, nil
+}
+
+// bufferedPipeCapacity bounds the upload buffer in dialStreamOne: large
+// enough to decouple the VLESS write side from the HTTP/2 transport's
+// consumption across a few round trips of a typical 64 KiB write, small
+// enough to bound memory per connection.
+const bufferedPipeCapacity = 256 * 1024
+
+// bufferedPipe is a bounded, in-memory byte pipe between a single writer
+// (the VLESS conn) and a single reader (the HTTP request body). Unlike
+// io.Pipe, Write returns as soon as the bytes are buffered (up to
+// capacity) instead of blocking until the reader consumes them, so the
+// write side is not lock-stepped with the transport's pace.
+//
+// Xray's SplitHTTP client uses a buffered pipe for the same reason; the
+// unbuffered io.Pipe used here before serialized every Write against the
+// HTTP/2 transport and collapsed sustained throughput to ~27 kB/s on
+// device (vs 2.37 MB/s for stock Xray on the same node, 2026-12-08).
+// Write keeps io.Pipe's "all bytes or an error" contract: it blocks only
+// while the buffer is full.
+type bufferedPipe struct {
+	mu       sync.Mutex
+	notEmpty *sync.Cond
+	notFull  *sync.Cond
+	buf      bytes.Buffer
+	closed   bool
+	err      error
+}
+
+func newBufferedPipe() *bufferedPipe {
+	p := &bufferedPipe{}
+	p.notEmpty = sync.NewCond(&p.mu)
+	p.notFull = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *bufferedPipe) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	written := 0
+	for written < len(b) {
+		if p.closed {
+			return written, io.ErrClosedPipe
+		}
+		room := bufferedPipeCapacity - p.buf.Len()
+		if room <= 0 {
+			p.notFull.Wait()
+			continue
+		}
+		n := len(b) - written
+		if n > room {
+			n = room
+		}
+		p.buf.Write(b[written : written+n])
+		written += n
+		p.notEmpty.Signal()
+	}
+	return written, nil
+}
+
+func (p *bufferedPipe) Read(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.buf.Len() == 0 {
+		if p.closed {
+			if p.err != nil {
+				return 0, p.err
+			}
+			return 0, io.EOF
+		}
+		p.notEmpty.Wait()
+	}
+	n, _ := p.buf.Read(b)
+	p.notFull.Signal()
+	return n, nil
+}
+
+func (p *bufferedPipe) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.notEmpty.Broadcast()
+		p.notFull.Broadcast()
+	}
+	return nil
+}
+
+// CloseWithError closes the pipe and reports err to a blocked reader,
+// mirroring io.PipeWriter.CloseWithError. A blocked writer gets
+// io.ErrClosedPipe.
+func (p *bufferedPipe) CloseWithError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.err = err
+		p.notEmpty.Broadcast()
+		p.notFull.Broadcast()
+	}
 }
 
 // dialStreamOne opens a single bidirectional HTTP stream: the request body is
 // the client upload pipe and the response body is the download stream. The
 // response is established in the background behind a readyReader so the dial
-// returns immediately even if a middlebox buffers response headers.
+// returns as soon as the upload transport is connected (httptrace GotConn),
+// even if a middlebox buffers response headers. The dial WAITS for that
+// signal (or an upload failure) instead of returning immediately: previously
+// it returned (conn, nil) in ~10µs even with a dead pool, and the failure
+// only surfaced as "connection download closed" on first Read — the
+// misleading "dial finish err: nil" seen in device logs.
 func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
-	uploadReader, uploadWriter := io.Pipe()
+	// One pipe serves both ends: the request body reads from it and the
+	// conn writes to it. The concrete type is kept (not converted to
+	// io.Reader/io.WriteCloser) because the error paths below call
+	// CloseWithError, which the interfaces do not carry.
+	pipe := newBufferedPipe()
+	uploadReader, uploadWriter := pipe, pipe
 	rr := newReadyReader()
 	reqCtx, reqCancel := context.WithCancel(c.ctx)
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
 		reqCancel()
 	})
+	// connected fires when the upload transport is established (GotConn)
+	// or the upload fails (rr.fail); the dial waits for it below.
+	connected := make(chan struct{})
+	var connectedOnce sync.Once
+	signalConnected := func() { connectedOnce.Do(func() { close(connected) }) }
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
+	}
 	go func() {
 		request, err := c.buildRequest(http.MethodPost, c.sessionURL("", 0, false), uploadReader, false)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
-		request = request.WithContext(reqCtx)
+		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
 		resp, err := c.httpClient.Do(request)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
 		if err := checkResponse(resp); err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
+			signalConnected()
 			return
 		}
 		if !rr.set(resp.Body) {
@@ -140,7 +321,17 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 			resp.Body.Close()
 		}
 	}()
-	return conn, nil
+	select {
+	case <-connected:
+		if rr.err != nil {
+			reqCancel()
+			return nil, rr.err
+		}
+		return conn, nil
+	case <-ctx.Done():
+		reqCancel()
+		return nil, ctx.Err()
+	}
 }
 
 // dialStreamUp keeps one long-lived upload request open and opens a separate
@@ -212,3 +403,4 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 	})
 	return conn, nil
 }
+

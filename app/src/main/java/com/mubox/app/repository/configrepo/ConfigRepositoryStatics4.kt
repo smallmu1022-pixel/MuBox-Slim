@@ -827,10 +827,10 @@ internal fun ConfigRepository.Companion.shouldUseParsedDnsHost(scheme: String?):
 }
 
 // L1: hardcoded 5s DNS timeout (configurable dnsQueryTimeoutSec arrives in L2).
-// Gson reads a missing stored timeout as 0, so map <= 0 to the 5s default
-// BEFORE clamping (bare coerceIn would map 0 to 3s, not 5s).
+// Gson reads a missing stored timeout as 0, so map <= 0 to the 10s default
+// BEFORE clamping (bare coerceIn would map 0 to 3s, not 10s).
 internal fun ConfigRepository.Companion.dnsTimeoutString(seconds: Int): String =
-    "${(if (seconds <= 0) 5 else seconds).coerceIn(3, 10)}s"
+    "${(if (seconds <= 0) 10 else seconds).coerceIn(3, 10)}s"
 
 internal fun ConfigRepository.Companion.buildDnsServer(
     address: String,
@@ -922,3 +922,4 @@ internal fun ConfigRepository.Companion.parseBareDnsEndpoint(address: String): P
     require(port in 1..65535) { "Invalid DNS server port: $address" }
     return host.trim().takeIf(String::isNotBlank)?.let { it to port }
 }
+

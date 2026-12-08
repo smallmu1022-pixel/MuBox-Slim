@@ -24,6 +24,11 @@ func TestV2RayXHTTPOptionsJSONRoundTrip(t *testing.T) {
 			XPaddingBytes:        "100-200",
 			NoGRPCHeader:         true,
 			NoSSEHeader:          true,
+			DownloadSettings: &V2RayXHTTPDownloadSettings{
+				Path:    "/mubox-dl",
+				Headers: badoption.HTTPHeader{"X-Download": {"yes"}},
+			},
+			SCStreamUpServerSecs: "20-80",
 		},
 	}
 	encoded, err := json.Marshal(original)
@@ -55,6 +60,13 @@ func TestV2RayXHTTPOptionsJSONRoundTrip(t *testing.T) {
 	}
 	if !got.NoGRPCHeader || !got.NoSSEHeader {
 		t.Fatalf("no_grpc_header/no_sse_header = %v/%v", got.NoGRPCHeader, got.NoSSEHeader)
+	}
+	if got.DownloadSettings == nil || got.DownloadSettings.Path != "/mubox-dl" ||
+		got.DownloadSettings.Headers["X-Download"][0] != "yes" {
+		t.Fatalf("download_settings = %+v", got.DownloadSettings)
+	}
+	if got.SCStreamUpServerSecs != "20-80" {
+		t.Fatalf("sc_stream_up_server_secs = %q", got.SCStreamUpServerSecs)
 	}
 	// Re-encode and compare: the round trip must be stable.
 	reencoded, err := json.Marshal(decoded)
