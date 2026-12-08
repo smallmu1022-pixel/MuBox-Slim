@@ -1,0 +1,209 @@
+package v2rayxhttp
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	E "github.com/sagernet/sing/common/exceptions"
+)
+
+func formatSeq(seq int64) string {
+	return strconv.FormatInt(seq, 10)
+}
+
+// checkResponse validates the HTTP status of an XHTTP session request. Bodies
+// of failed responses are closed by the caller through the returned error
+// path; successful bodies are owned by the returned conn.
+func checkResponse(resp *http.Response) error {
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+		return nil
+	}
+	resp.Body.Close()
+	return E.New("xhttp: unexpected response status: ", resp.Status)
+}
+
+// readyReader is an io.ReadCloser whose body arrives asynchronously. Read
+// blocks until the HTTP response is ready (or fails). Close never blocks: if
+// the response has not arrived yet it fails the reader so the dial goroutine
+// unblocks. This keeps a CDN / middlebox that buffers response headers from
+// stalling the dial goroutine.
+type readyReader struct {
+	once sync.Once
+	ch   chan struct{}
+	rc   io.ReadCloser
+	err  error
+}
+
+func newReadyReader() *readyReader {
+	return &readyReader{ch: make(chan struct{})}
+}
+
+func (r *readyReader) set(rc io.ReadCloser) bool {
+	set := false
+	r.once.Do(func() {
+		r.rc = rc
+		set = true
+		close(r.ch)
+	})
+	return set
+}
+
+func (r *readyReader) fail(err error) {
+	r.once.Do(func() {
+		r.err = err
+		close(r.ch)
+	})
+}
+
+func (r *readyReader) Read(p []byte) (int, error) {
+	<-r.ch
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.rc.Read(p)
+}
+
+func (r *readyReader) Close() error {
+	select {
+	case <-r.ch:
+		if r.err != nil {
+			return nil
+		}
+		return r.rc.Close()
+	default:
+		r.fail(io.ErrClosedPipe)
+		return nil
+	}
+}
+
+func (c *Client) openDownload(ctx context.Context) (io.ReadCloser, error) {
+	request, err := c.buildRequest(http.MethodGet, c.sessionURL(0, false), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	request = request.WithContext(ctx)
+	resp, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, E.Cause(err, "xhttp open download stream")
+	}
+	if err := checkResponse(resp); err != nil {
+		return nil, err
+	}
+	// SSE: the download body is passed through raw, exactly like the mihomo
+	// client, which does not parse data: frames. text/event-stream is
+	// primarily a marker that keeps CDNs / middleboxes from buffering the
+	// stream. Whether a given server actually wraps the payload in SSE
+	// event lines must be confirmed against a real Xray / mihomo response
+	// body; do not assume every body carries a data: prefix. See
+	// XHTTP_PREVIEW_STATUS.md.
+	return resp.Body, nil
+}
+
+// dialStreamOne opens a single bidirectional HTTP stream: the request body is
+// the client upload pipe and the response body is the download stream. The
+// response is established in the background behind a readyReader so the dial
+// returns immediately even if a middlebox buffers response headers.
+func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
+	uploadReader, uploadWriter := io.Pipe()
+	rr := newReadyReader()
+	reqCtx, reqCancel := context.WithCancel(c.ctx)
+	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
+		reqCancel()
+	})
+	go func() {
+		request, err := c.buildRequest(http.MethodPost, c.sessionURL(0, false), uploadReader, false)
+		if err != nil {
+			rr.fail(err)
+			uploadWriter.CloseWithError(err)
+			return
+		}
+		request = request.WithContext(reqCtx)
+		resp, err := c.httpClient.Do(request)
+		if err != nil {
+			rr.fail(err)
+			uploadWriter.CloseWithError(err)
+			return
+		}
+		if err := checkResponse(resp); err != nil {
+			rr.fail(err)
+			uploadWriter.CloseWithError(err)
+			return
+		}
+		if !rr.set(resp.Body) {
+			// The conn was already closed (fail won the race): release
+			// the response body so the connection is not leaked.
+			resp.Body.Close()
+		}
+	}()
+	return conn, nil
+}
+
+// dialStreamUp keeps one long-lived upload request open and opens a separate
+// download request for the response stream. An upload failure is propagated
+// to the connection (conn.fail) instead of being swallowed, so the next Read
+// / Write returns the real cause and the connection is torn down.
+//
+// download-settings (an independent download transport) is not implemented
+// in this build; the download side always uses the same client transport.
+// The dial function leaves the hook point here: a future DownloadConfig can
+// replace the openDownload call below.
+func (c *Client) dialStreamUp(ctx context.Context) (net.Conn, error) {
+	download, err := c.openDownload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	uploadReader, uploadWriter := io.Pipe()
+	reqCtx, reqCancel := context.WithCancel(c.ctx)
+	conn := newXHTTPConn(c.serverAddr, download, uploadWriter, func() {
+		reqCancel()
+	})
+	go func() {
+		request, err := c.buildRequest(http.MethodPost, c.sessionURL(0, false), uploadReader, false)
+		if err != nil {
+			uploadReader.CloseWithError(err)
+			conn.fail(err)
+			return
+		}
+		request = request.WithContext(reqCtx)
+		resp, err := c.httpClient.Do(request)
+		if err != nil {
+			uploadReader.CloseWithError(err)
+			conn.fail(err)
+			return
+		}
+		defer resp.Body.Close()
+		// The upload response body is normally empty; it is closed when
+		// the request context ends (conn close) so the connection is
+		// released back to the transport pool.
+		<-reqCtx.Done()
+	}()
+	return conn, nil
+}
+
+// dialDownloadWithUpload opens the download stream first. When packetUp is
+// true the upload side is a packetWriter that buffers writes and emits
+// ordered POST packets; stream-down mode has no client upload channel.
+func (c *Client) dialDownloadWithUpload(ctx context.Context, packetUp bool) (net.Conn, error) {
+	download, err := c.openDownload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !packetUp {
+		return newXHTTPConn(c.serverAddr, download, nil, nil), nil
+	}
+	maxPost := int(c.options.SCMaxEachPostBytes)
+	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
+	buffered := int(c.options.SCMaxBufferedPosts)
+	writer := newPacketWriter(c.postPacket, c.ctx, maxPost, interval, buffered)
+	conn := newXHTTPConn(c.serverAddr, download, writer, func() {
+		// Graceful flush of any buffered remainder; the packet writer
+		// bounds each POST attempt, so this cannot hang indefinitely.
+		_ = writer.Close()
+	})
+	return conn, nil
+}

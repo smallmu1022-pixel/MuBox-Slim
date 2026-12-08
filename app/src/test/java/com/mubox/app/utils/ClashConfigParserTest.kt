@@ -413,6 +413,9 @@ class ClashConfigParserTest {
                   path: "/xhttp"
                   host: xhttp.example.com
                   mode: auto
+                  headers:
+                    User-Agent: MuBox/1.2.1
+                    X-Test: "yes"
                   x_padding_bytes: "100-200"
                   sc_max_each_post_bytes: 1048576
                   sc_min_posts_interval_ms: 30
@@ -436,6 +439,8 @@ class ClashConfigParserTest {
         assertEquals(64L, vless?.transport?.scMaxBufferedPosts)
         assertEquals(true, vless?.transport?.noGRPCHeader)
         assertEquals(true, vless?.transport?.noSSEHeader)
+        assertEquals("MuBox/1.2.1", vless?.transport?.headers?.get("User-Agent"))
+        assertEquals("yes", vless?.transport?.headers?.get("X-Test"))
     }
 
     @Test

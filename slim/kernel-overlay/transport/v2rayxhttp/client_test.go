@@ -1,0 +1,236 @@
+package v2rayxhttp
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sagernet/sing-box/common/tls"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/json/badoption"
+)
+
+func newTestClient(t *testing.T, opts option.V2RayXHTTPOptions) *Client {
+	t.Helper()
+	padding, err := parseIntRange(opts.XPaddingBytes, defaultPaddingRange)
+	if err != nil {
+		t.Fatalf("parse padding: %v", err)
+	}
+	u, err := url.Parse("https://example.com/mubox")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	return &Client{
+		requestURL: *u,
+		host:       "example.com",
+		headers:    opts.Headers.Build(),
+		mode:       ModePacketUp,
+		sessionID:  "test-session-id",
+		options:    opts,
+		padding:    padding,
+	}
+}
+
+func TestEffectiveMode(t *testing.T) {
+	cases := []struct {
+		name              string
+		mode              string
+		hasReality        bool
+		hasDownloadConfig bool
+		want              string
+	}{
+		{"explicit stream-one wins", "stream-one", false, false, "stream-one"},
+		{"explicit packet-up wins over reality", "packet-up", true, false, "packet-up"},
+		{"explicit stream-up wins", "stream-up", false, false, "stream-up"},
+		{"explicit stream-down wins", "stream-down", true, true, "stream-down"},
+		{"empty no reality", "", false, false, "packet-up"},
+		{"auto no reality", "auto", false, false, "packet-up"},
+		{"auto reality no download", "auto", true, false, "stream-one"},
+		{"empty reality no download", "", true, false, "stream-one"},
+		{"auto reality with download", "auto", true, true, "stream-up"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := effectiveMode(tc.mode, tc.hasReality, tc.hasDownloadConfig); got != tc.want {
+				t.Fatalf("effectiveMode(%q, %v, %v) = %q, want %q", tc.mode, tc.hasReality, tc.hasDownloadConfig, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsRealityConfig(t *testing.T) {
+	if isRealityConfig(nil) {
+		t.Fatal("nil config must not be reality")
+	}
+	if isRealityConfig(&tls.STDClientConfig{}) {
+		t.Fatal("STD client config must not be reality")
+	}
+}
+
+func TestParseIntRange(t *testing.T) {
+	cases := []struct {
+		in, fallback string
+		wantMin      int
+		wantMax      int
+		wantErr      bool
+	}{
+		{"100-200", "100-1000", 100, 200, false},
+		{"200", "100-1000", 200, 200, false},
+		{"", "100-1000", 100, 1000, false},
+		{"200-100", "100-1000", 0, 0, true},
+		{"abc", "100-1000", 0, 0, true},
+		{"1-2-3", "100-1000", 0, 0, true},
+	}
+	for _, tc := range cases {
+		got, err := parseIntRange(tc.in, tc.fallback)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("parseIntRange(%q) expected error", tc.in)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("parseIntRange(%q) unexpected error: %v", tc.in, err)
+		}
+		if got.min != tc.wantMin || got.max != tc.wantMax {
+			t.Fatalf("parseIntRange(%q) = %+v, want min=%d max=%d", tc.in, got, tc.wantMin, tc.wantMax)
+		}
+	}
+}
+
+func TestBuildRequestHeadersAndGRPC(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{})
+	// Body present, NoGRPCHeader false: gRPC disguise must be set.
+	req, err := c.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req.Header.Get("Content-Type"); got != "application/grpc" {
+		t.Fatalf("Content-Type = %q, want application/grpc", got)
+	}
+	if got := req.Host; got != "example.com" {
+		t.Fatalf("Host = %q, want example.com", got)
+	}
+
+	// NoGRPCHeader true: no gRPC disguise.
+	c2 := newTestClient(t, option.V2RayXHTTPOptions{NoGRPCHeader: true})
+	req2, err := c2.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req2.Header.Get("Content-Type"); got != "" {
+		t.Fatalf("Content-Type = %q, want empty with NoGRPCHeader", got)
+	}
+
+	// User-supplied Content-Type is never replaced.
+	c3 := newTestClient(t, option.V2RayXHTTPOptions{
+		Headers: badoption.HTTPHeader{"Content-Type": {"application/octet-stream"}},
+	})
+	req3, err := c3.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req3.Header.Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q, want user value preserved", got)
+	}
+}
+
+func TestBuildRequestSSEAccept(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{})
+	req, err := c.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req.Header.Get("Accept"); got != "text/event-stream" {
+		t.Fatalf("Accept = %q, want text/event-stream on download", got)
+	}
+
+	c2 := newTestClient(t, option.V2RayXHTTPOptions{NoSSEHeader: true})
+	req2, err := c2.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req2.Header.Get("Accept"); got != "" {
+		t.Fatalf("Accept = %q, want empty with NoSSEHeader", got)
+	}
+
+	// Upload requests do not get the SSE Accept header.
+	req3, err := c.buildRequest(http.MethodPost, "https://example.com/mubox/test-session-id", strings.NewReader("x"), false)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req3.Header.Get("Accept"); got != "" {
+		t.Fatalf("Accept = %q, want empty on upload", got)
+	}
+}
+
+func TestBuildRequestPadding(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{XPaddingBytes: "10-20"})
+	req, err := c.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	referer := req.Header.Get("Referer")
+	if referer == "" {
+		t.Fatal("Referer padding missing")
+	}
+	u, err := url.Parse(referer)
+	if err != nil {
+		t.Fatalf("parse Referer: %v", err)
+	}
+	pad := u.Query().Get("x_padding")
+	if len(pad) < 10 || len(pad) > 20 {
+		t.Fatalf("x_padding length = %d, want in [10,20]", len(pad))
+	}
+	// A user-supplied Referer is never overwritten.
+	c2 := newTestClient(t, option.V2RayXHTTPOptions{
+		XPaddingBytes: "10-20",
+		Headers:       badoption.HTTPHeader{"Referer": {"https://example.com/keep"}},
+	})
+	req2, err := c2.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	if got := req2.Header.Get("Referer"); got != "https://example.com/keep" {
+		t.Fatalf("Referer = %q, want user value preserved", got)
+	}
+}
+
+func TestBuildRequestCustomHeadersPreserved(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{
+		Headers: badoption.HTTPHeader{
+			"X-Custom": {"one", "two"},
+			"Host":     {"custom.example.com"},
+		},
+	})
+	req, err := c.buildRequest(http.MethodGet, "https://example.com/mubox/test-session-id", nil, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	vals := req.Header.Values("X-Custom")
+	if len(vals) != 2 || vals[0] != "one" || vals[1] != "two" {
+		t.Fatalf("X-Custom = %v, want [one two]", vals)
+	}
+	// The Host header field (not the Header map) still comes from the client host.
+	if req.Host != "example.com" {
+		t.Fatalf("Host = %q, want example.com", req.Host)
+	}
+}
+
+func TestSessionURL(t *testing.T) {
+	c := newTestClient(t, option.V2RayXHTTPOptions{})
+	if got := c.sessionURL(0, false); got != "https://example.com/mubox/test-session-id" {
+		t.Fatalf("sessionURL = %q", got)
+	}
+	if got := c.sessionURL(3, true); got != "https://example.com/mubox/test-session-id/3" {
+		t.Fatalf("sessionURL with seq = %q", got)
+	}
+	// stream-one has no session id: the request must keep the trailing
+	// slash, otherwise Xray rejects it with "failed to validate path,
+	// request:/mubox, config:/mubox/".
+	c.sessionID = ""
+	if got := c.sessionURL(0, false); got != "https://example.com/mubox/" {
+		t.Fatalf("stream-one sessionURL = %q", got)
+	}
+}

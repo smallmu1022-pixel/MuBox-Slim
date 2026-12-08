@@ -350,7 +350,6 @@ object OutboundFixer {
                 type = type,
                 method = null,
                 serviceName = null,
-                headers = null,
                 idleTimeout = null,
                 pingTimeout = null,
                 permitWithoutStream = null,
