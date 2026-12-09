@@ -286,6 +286,67 @@ class TrafficRepositorySavePolicyTest {
         assertEquals(34L, reloaded.daily.getValue(DATE_KEY).nodeStats.getValue(NODE_ID).download)
     }
 
+    @Test
+    fun monthlyRetentionKeepsOnlyCurrentMonthRecords() {
+        // 自然月清除（刘 2026-12-10 决定）：只保留当月，上月及更早删除。
+        assertTrue(isTrafficDateInMonth("2026-7-1", "2026-7"))
+        assertTrue(isTrafficDateInMonth("2026-7-11", "2026-7"))
+        assertTrue(isTrafficDateInMonth("2026-7-31", "2026-7"))
+        assertFalse(isTrafficDateInMonth("2026-6-30", "2026-7"))
+        assertFalse(isTrafficDateInMonth("2026-6-1", "2026-7"))
+        assertFalse(isTrafficDateInMonth("2026-5-15", "2026-7"))
+        assertFalse(isTrafficDateInMonth("2025-12-31", "2026-7"))
+    }
+
+    @Test
+    fun monthlyRetentionHandlesYearBoundary() {
+        // 跨年：2026-12-31 不属于 2027-1；2027-1-1 属于 2027-1。
+        assertFalse(isTrafficDateInMonth("2026-12-31", "2027-1"))
+        assertFalse(isTrafficDateInMonth("2026-12-1", "2027-1"))
+        assertTrue(isTrafficDateInMonth("2027-1-1", "2027-1"))
+        assertTrue(isTrafficDateInMonth("2027-1-31", "2027-1"))
+    }
+
+    @Test
+    fun monthlyRetentionHandlesFebruaryAndLeapDay() {
+        // 2 月：闰年 2 月 29 天保留在当月；3 月 1 日不属于 2 月。
+        assertTrue(isTrafficDateInMonth("2024-2-29", "2024-2"))
+        assertTrue(isTrafficDateInMonth("2024-2-1", "2024-2"))
+        assertFalse(isTrafficDateInMonth("2024-3-1", "2024-2"))
+        assertFalse(isTrafficDateInMonth("2024-1-31", "2024-2"))
+        // 平年 2 月只有 28 天。
+        assertTrue(isTrafficDateInMonth("2026-2-28", "2026-2"))
+        assertFalse(isTrafficDateInMonth("2026-3-1", "2026-2"))
+    }
+
+    @Test
+    fun monthlyRetentionKeepsUnparseableKeys() {
+        // 无法解析的 key 一律保留（防御性：不删不认识的东西）。
+        assertTrue(isTrafficDateInMonth("not-a-date", "2026-7"))
+        assertTrue(isTrafficDateInMonth("invalid-date", "2026-7"))
+        assertTrue(isTrafficDateInMonth("2026-7", "2026-7"))
+        assertTrue(isTrafficDateInMonth("", "2026-7"))
+        // 补零写法按数值比较，应正确匹配。
+        assertTrue(isTrafficDateInMonth("2026-07-11", "2026-7"))
+        assertFalse(isTrafficDateInMonth("2026-06-30", "2026-7"))
+    }
+
+    @Test
+    fun monthlyRetentionFiltersWholeMapToCurrentMonth() {
+        // 整表过滤：给定 2026-7 的记录，只留 7 月的（与
+        // removeExpiredDailyRecords 的行为一致，只是 monthKey 在此固定，
+        // 不取真实当前时间）。
+        val records = mapOf(
+            "2026-7-1" to DailyTrafficRecord("2026-7-1"),
+            "2026-7-31" to DailyTrafficRecord("2026-7-31"),
+            "2026-6-30" to DailyTrafficRecord("2026-6-30"),
+            "2026-5-15" to DailyTrafficRecord("2026-5-15"),
+            "not-a-date" to DailyTrafficRecord("not-a-date")
+        )
+        val kept = records.filterKeys { isTrafficDateInMonth(it, "2026-7") }
+        assertEquals(setOf("2026-7-1", "2026-7-31", "not-a-date"), kept.keys)
+    }
+
     private fun snapshot(generation: Long, upload: Long, download: Long): TrafficPersistenceSnapshot {
         val monthly = NodeTrafficStats(
             nodeId = NODE_ID,
