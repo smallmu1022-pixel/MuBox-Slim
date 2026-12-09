@@ -6,8 +6,10 @@
 package v2rayxhttp
 
 import (
+	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 func newTestClient(t *testing.T, opts option.V2RayXHTTPOptions) *Client {
@@ -51,8 +54,8 @@ func TestEffectiveMode(t *testing.T) {
 		{"explicit stream-down wins", "stream-down", true, true, "stream-down"},
 		{"empty no reality", "", false, false, "packet-up"},
 		{"auto no reality", "auto", false, false, "packet-up"},
-		{"auto reality no download", "auto", true, false, "stream-one"},
-		{"empty reality no download", "", true, false, "stream-one"},
+		{"auto reality no download", "auto", true, false, "packet-up"},
+		{"empty reality no download", "", true, false, "packet-up"},
 		{"auto reality with download", "auto", true, true, "stream-up"},
 	}
 	for _, tc := range cases {
@@ -182,10 +185,41 @@ func TestBuildRequestBrowserHeaders(t *testing.T) {
 		t.Fatalf("User-Agent = %q, want a Chrome UA", got)
 	}
 	// Sec-CH-UA carries Chromium + Google Chrome at the computed major
-	// version plus one GREASE "Not?A Brand" entry, in shuffled order.
+	// version plus one GREASE "Not?A?Brand" entry (two separators), in
+	// shuffled order.
 	uach := req.Header.Get("Sec-CH-UA")
 	if !strings.Contains(uach, `"Chromium";v="`) || !strings.Contains(uach, `"Google Chrome";v="`) || !strings.Contains(uach, "Brand") {
 		t.Fatalf("Sec-CH-UA = %q, want Chromium + Google Chrome + GREASE brand", uach)
+	}
+	// The GREASE brand must be the two-separator form
+	// "Not<X>A<Y>Brand";v="<ver>" (Xray getGreasedChInvalidBrand),
+	// not the old single-separator "Not<X>A Brand". Both separators
+	// must come from the GREASE separator table.
+	var greaseBrand string
+	for _, brand := range strings.Split(uach, ", ") {
+		if strings.HasPrefix(brand, `"Not`) {
+			greaseBrand = brand
+			break
+		}
+	}
+	if greaseBrand == "" {
+		t.Fatalf("Sec-CH-UA = %q, want a GREASE Not?A?Brand entry", uach)
+	}
+	greaseRe := regexp.MustCompile(`^"Not(.)A(.)Brand";v="(8|99|24)"$`)
+	m := greaseRe.FindStringSubmatch(greaseBrand)
+	if m == nil {
+		t.Fatalf("GREASE brand = %q, want two-separator Not?A?Brand form", greaseBrand)
+	}
+	isGreaseSep := func(s string) bool {
+		for _, sep := range clientHintGreaseNA {
+			if sep == s {
+				return true
+			}
+		}
+		return false
+	}
+	if !isGreaseSep(m[1]) || !isGreaseSep(m[2]) {
+		t.Fatalf("GREASE brand = %q, separators %q %q are not in the GREASE table", greaseBrand, m[1], m[2])
 	}
 	// The computed major version must be sane (>= 158, the corrected
 	// anchor) and consistent between the UA and Sec-CH-UA.
@@ -306,11 +340,11 @@ func TestSessionURL(t *testing.T) {
 // concurrent dials corrupt each other on the server (verified on device
 // 2026-12-08: concurrent packet-up dials produced "tls: bad record MAC").
 func TestNewSessionIDUniquePerDial(t *testing.T) {
-	id1, err := newSessionID(ModePacketUp)
+	id1, err := newSessionID(ModePacketUp, "", 0)
 	if err != nil {
 		t.Fatalf("newSessionID: %v", err)
 	}
-	id2, err := newSessionID(ModePacketUp)
+	id2, err := newSessionID(ModePacketUp, "", 0)
 	if err != nil {
 		t.Fatalf("newSessionID: %v", err)
 	}
@@ -320,8 +354,173 @@ func TestNewSessionIDUniquePerDial(t *testing.T) {
 	if id1 == id2 {
 		t.Fatalf("two packet-up dials got the same session id %q", id1)
 	}
-	if id, err := newSessionID(ModeStreamOne); err != nil || id != "" {
+	if id, err := newSessionID(ModeStreamOne, "", 0); err != nil || id != "" {
 		t.Fatalf("stream-one session id = %q, err = %v, want empty", id, err)
+	}
+}
+
+// greasedInvalidBrand must be Xray's exact two-separator form
+// "Not<X>A<Y>Brand";v="<ver>" with X = NA[seed%11], Y = NA[(seed+1)%11]
+// and ver = VersionNA[seed%3]. Exact strings are pinned per seed so a
+// regression to the old single-separator "Not<X>A Brand" fails loudly
+// instead of hiding behind a "contains Brand" assertion.
+func TestGreasedInvalidBrand(t *testing.T) {
+	cases := []struct {
+		seed int
+		want string
+	}{
+		{0,  `"Not A(Brand";v="8"`},
+		{1,  `"Not(A:Brand";v="99"`},
+		{2,  `"Not:A-Brand";v="24"`},
+		{3,  `"Not-A.Brand";v="8"`},
+		// seed 10: the second separator is a space, so the brand
+		// contains the substring "A Brand" legitimately — the exact
+		// match is what distinguishes it from the old format.
+		{10, `"Not_A Brand";v="99"`},
+		{11, `"Not A(Brand";v="24"`},
+	}
+	for _, tc := range cases {
+		if got := greasedInvalidBrand(tc.seed); got != tc.want {
+			t.Fatalf("greasedInvalidBrand(%d) = %q, want %q", tc.seed, got, tc.want)
+		}
+	}
+	// The formula holds for every seed: two separators from the table,
+	// never the old "A Brand" literal after the first separator slot.
+	for seed := 0; seed < 110; seed++ {
+		got := greasedInvalidBrand(seed)
+		if !strings.HasPrefix(got, `"Not`) || !strings.Contains(got, "Brand") {
+			t.Fatalf("greasedInvalidBrand(%d) = %q, want Not?A?Brand form", seed, got)
+		}
+		rest := strings.TrimPrefix(got, `"Not`)
+		if len(rest) < 3 || rest[1] != 'A' {
+			t.Fatalf("greasedInvalidBrand(%d) = %q, want Not<sep>A<sep>Brand", seed, got)
+		}
+		sep1, sep2 := string(rest[0]), string(rest[2])
+		found1, found2 := false, false
+		for _, sep := range clientHintGreaseNA {
+			if sep == sep1 {
+				found1 = true
+			}
+			if sep == sep2 {
+				found2 = true
+			}
+		}
+		if !found1 || !found2 {
+			t.Fatalf("greasedInvalidBrand(%d) = %q, separators not in GREASE table", seed, got)
+		}
+	}
+}
+
+// newSessionID with a configured table + length draws a random id of
+// that length from the table (Xray GenerateSessionID); an unknown table
+// name is an error; stream-one still uses no session id.
+func TestNewSessionIDTable(t *testing.T) {
+	id, err := newSessionID(ModePacketUp, "hex", 16)
+	if err != nil {
+		t.Fatalf("newSessionID(hex, 16): %v", err)
+	}
+	if len(id) != 16 {
+		t.Fatalf("session id = %q, want length 16", id)
+	}
+	for _, c := range id {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			t.Fatalf("session id = %q, char %q not in hex table", id, c)
+		}
+	}
+	id2, err := newSessionID(ModePacketUp, "hex", 16)
+	if err != nil {
+		t.Fatalf("newSessionID(hex, 16): %v", err)
+	}
+	if len(id2) != 16 {
+		t.Fatalf("session id = %q, want length 16", id2)
+	}
+	if id == id2 {
+		t.Fatalf("two table-generated session ids are equal: %q", id)
+	}
+	id3, err := newSessionID(ModePacketUp, "number", 8)
+	if err != nil {
+		t.Fatalf("newSessionID(number, 8): %v", err)
+	}
+	if len(id3) != 8 {
+		t.Fatalf("session id = %q, want length 8", id3)
+	}
+	for _, c := range id3 {
+		if c < '0' || c > '9' {
+			t.Fatalf("session id = %q, char %q not in number table", id3, c)
+		}
+	}
+	if _, err := newSessionID(ModePacketUp, "no-such-table", 8); err == nil {
+		t.Fatal("unknown session_id_table must be rejected")
+	}
+	// stream-one ignores the table: still no session id.
+	if id, err := newSessionID(ModeStreamOne, "hex", 16); err != nil || id != "" {
+		t.Fatalf("stream-one session id = %q, err = %v, want empty", id, err)
+	}
+	// No table configured: UUID v4 fallback, even if a length is given
+	// (NewClient rejects the half-configured combination; the generator
+	// itself falls back like Xray does).
+	id4, err := newSessionID(ModePacketUp, "", 16)
+	if err != nil {
+		t.Fatalf("newSessionID(\"\", 16): %v", err)
+	}
+	if len(id4) != 36 || strings.Count(id4, "-") != 4 {
+		t.Fatalf("session id = %q, want a UUID v4", id4)
+	}
+}
+
+// NewClient validates the new options instead of silently dropping them:
+// a non-POST uplink method is only allowed in packet-up mode, and a
+// half-configured or unknown session-id table is rejected.
+func TestNewClientOptionValidation(t *testing.T) {
+	addr := M.ParseSocksaddr("example.com:443")
+	ctx := context.Background()
+
+	// GET with stream-one must be rejected (GET is packet-up only).
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "stream-one", UplinkHTTPMethod: "GET"}, nil); err == nil {
+		t.Fatal("GET with stream-one must be rejected")
+	}
+	// GET with packet-up is accepted, and the normalized method is kept.
+	c, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "packet-up", UplinkHTTPMethod: "get"}, nil)
+	if err != nil {
+		t.Fatalf("GET with packet-up must be accepted: %v", err)
+	}
+	if got := c.(*Client).uplinkHTTPMethod(); got != "GET" {
+		t.Fatalf("uplink method = %q, want GET (normalized to upper case)", got)
+	}
+	// An invalid method token is rejected.
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "packet-up", UplinkHTTPMethod: "GE T"}, nil); err == nil {
+		t.Fatal("invalid uplink_http_method must be rejected")
+	}
+	// Empty method means POST (the default): accepted in any mode.
+	c2, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "stream-one"}, nil)
+	if err != nil {
+		t.Fatalf("empty uplink_http_method must be accepted: %v", err)
+	}
+	if got := c2.(*Client).uplinkHTTPMethod(); got != "POST" {
+		t.Fatalf("uplink method = %q, want POST by default", got)
+	}
+
+	// Unknown session-id table is rejected.
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{SessionIDTable: "no-such-table", SessionIDLength: 8}, nil); err == nil {
+		t.Fatal("unknown session_id_table must be rejected")
+	}
+	// Table without length, and length without table, are rejected.
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{SessionIDTable: "hex"}, nil); err == nil {
+		t.Fatal("session_id_table without session_id_length must be rejected")
+	}
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{SessionIDLength: 8}, nil); err == nil {
+		t.Fatal("session_id_length without session_id_table must be rejected")
+	}
+	// A valid table + length is accepted.
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{SessionIDTable: "Base62", SessionIDLength: 16}, nil); err != nil {
+		t.Fatalf("valid session_id_table + length must be accepted: %v", err)
+	}
+	// HKeepAlivePeriod values are accepted (0 = default, negative =
+	// disabled, positive = seconds); the H1 path is unaffected.
+	for _, period := range []int{0, -1, 30} {
+		if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{HKeepAlivePeriod: period}, nil); err != nil {
+			t.Fatalf("HKeepAlivePeriod %d must be accepted: %v", period, err)
+		}
 	}
 }
 

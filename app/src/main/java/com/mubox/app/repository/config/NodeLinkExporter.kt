@@ -3,6 +3,7 @@ package com.mubox.app.repository.config
 import android.util.Base64
 import com.google.gson.Gson
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UInt32JsonAdapter
 import com.mubox.app.model.V2RAY_TRANSPORT_PROTOCOLS
 import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
@@ -14,8 +15,8 @@ object NodeLinkExporter {
     fun export(outbound: Outbound, gson: Gson): String? {
         if (hasInvalidV2RayTransport(outbound)) return null
         return when (outbound.type) {
-            "vless" -> generateVLessLink(outbound)
-            "trojan" -> generateTrojanLink(outbound)
+            "vless" -> generateVLessLink(outbound, gson)
+            "trojan" -> generateTrojanLink(outbound, gson)
             "hysteria2" -> generateHysteria2Link(outbound)
             "anytls" -> generateAnyTLSLink(outbound)
             "http" -> generateHttpLink(outbound)
@@ -66,8 +67,34 @@ object NodeLinkExporter {
             ?.joinToString(",")
     }
 
+    // G4/G5/G6/G10：XHTTP 扩展参数（downloadSettings + placement +
+    // XPadding obfs）。参数名与解析侧一致，解析进来的一律原样导出，
+    // round-trip 不丢字段；全空时什么都不写。
+    private fun appendXhttpExtendedParams(params: MutableList<String>, transport: TransportConfig?, gson: Gson) {
+        if (transport == null) return
+        transport.downloadSettings?.let { downloadSettings ->
+            val hasValue = downloadSettings.path != null || downloadSettings.headers != null ||
+                downloadSettings.server != null || downloadSettings.serverPort != null ||
+                downloadSettings.tls != null
+            if (hasValue) {
+                params.add("downloadSettings=${encodeUrlComponent(gson.toJson(downloadSettings))}")
+            }
+        }
+        transport.sessionIDPlacement?.let { params.add("sessionIDPlacement=${encodeUrlComponent(it)}") }
+        transport.sessionIDKey?.let { params.add("sessionIDKey=${encodeUrlComponent(it)}") }
+        transport.seqPlacement?.let { params.add("seqPlacement=${encodeUrlComponent(it)}") }
+        transport.seqKey?.let { params.add("seqKey=${encodeUrlComponent(it)}") }
+        transport.uplinkDataPlacement?.let { params.add("uplinkDataPlacement=${encodeUrlComponent(it)}") }
+        transport.uplinkDataKey?.let { params.add("uplinkDataKey=${encodeUrlComponent(it)}") }
+        if (transport.xPaddingObfsMode == true) params.add("xPaddingObfsMode=1")
+        transport.xPaddingPlacement?.let { params.add("xPaddingPlacement=${encodeUrlComponent(it)}") }
+        transport.xPaddingKey?.let { params.add("xPaddingKey=${encodeUrlComponent(it)}") }
+        transport.xPaddingHeader?.let { params.add("xPaddingHeader=${encodeUrlComponent(it)}") }
+        transport.xPaddingMethod?.let { params.add("xPaddingMethod=${encodeUrlComponent(it)}") }
+    }
+
     @Suppress("CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth", "LongMethod")
-    private fun generateVLessLink(outbound: Outbound): String {
+    private fun generateVLessLink(outbound: Outbound, gson: Gson): String {
         val uuid = outbound.uuid ?: return ""
         val server = outbound.server?.let { formatServerHost(it) } ?: return ""
         val port = outbound.serverPort ?: 443
@@ -148,6 +175,7 @@ object NodeLinkExporter {
                 outbound.transport.scMaxBufferedPosts?.let { params.add("scMaxBufferedPosts=$it") }
                 if (outbound.transport.noGRPCHeader == true) params.add("noGRPCHeader=1")
                 if (outbound.transport.noSSEHeader == true) params.add("noSSEHeader=1")
+                appendXhttpExtendedParams(params, outbound.transport, gson)
             }
         }
 
@@ -156,7 +184,7 @@ object NodeLinkExporter {
         return "vless://$uuid@$server:$port$queryPart#$name"
     }
 
-    private fun generateTrojanLink(outbound: Outbound): String {
+    private fun generateTrojanLink(outbound: Outbound, gson: Gson): String {
         val password = encodeUrlComponent(outbound.password ?: "")
         val server = outbound.server?.let { formatServerHost(it) } ?: return ""
         val port = outbound.serverPort ?: 443
@@ -207,6 +235,7 @@ object NodeLinkExporter {
                     transport.scMaxBufferedPosts?.let { params.add("scMaxBufferedPosts=$it") }
                     if (transport.noGRPCHeader == true) params.add("noGRPCHeader=1")
                     if (transport.noSSEHeader == true) params.add("noSSEHeader=1")
+                    appendXhttpExtendedParams(params, transport, gson)
                 }
             }
         }

@@ -449,7 +449,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     return@collect
                 }
                 val key = connectedAt to nodeId
-                if (key == lastExitIpFetchKey) return@collect
+                if (key == lastExitIpFetchKey) {
+                    // 键不变但 IP 缺失：回前台时前台重试可能因连接态还没恢复
+                    // 而被跳过（单次发射），连接恢复到 Connected 本身就是
+                    // 一次补拉机会，在前台时拉一次。已有 IP 时不动。
+                    if (_exitIpState.value !is ExitIpState.Available &&
+                        AppLifecycleObserver.isAppInForeground.value
+                    ) {
+                        refreshExitIp(autoRetry = true)
+                    }
+                    return@collect
+                }
                 lastExitIpFetchKey = key
                 refreshExitIp(autoRetry = true)
             }
@@ -457,12 +467,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
         // 回到前台时重拉一次出口 IP：后台回来后连接可能刚热身完，
         // 之前失败的自动拉取不会自己重跑，这里补一次（仍走自动重试逻辑）。
-        // 只在当前显示“获取失败”时补拉，已拿到 IP 或未连接时不动。
+        // 没拿到 IP 时都补拉（Failed 或 Unavailable），已拿到 IP 或未连接时不动。
         viewModelScope.launch {
             AppLifecycleObserver.isAppInForeground.collect { foreground ->
                 if (!foreground) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
-                if (_exitIpState.value != ExitIpState.Failed) return@collect
+                if (_exitIpState.value is ExitIpState.Available) return@collect
                 refreshExitIp(autoRetry = true)
             }
         }

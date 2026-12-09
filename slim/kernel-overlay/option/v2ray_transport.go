@@ -162,8 +162,9 @@ type V2RayXHTTPOptions struct {
 	// download stream.
 	NoSSEHeader bool `json:"no_sse_header,omitempty"`
 	// DownloadSettings carries an independent download-side transport
-	// config (Xray downloadSettings, a full StreamConfig there; here the
-	// minimal subset the download client actually uses: path and headers).
+	// config (Xray downloadSettings, a full StreamConfig there; here
+	// path + headers plus an optional separate server and its own TLS
+	// / Reality config, see V2RayXHTTPDownloadSettings).
 	// When present, stream-up opens its download stream through a separate
 	// client built from it, and auto + REALITY + download-settings resolves
 	// to stream-up. Absent, the download shares the main client as before.
@@ -175,11 +176,111 @@ type V2RayXHTTPOptions struct {
 	// validates it. The keepalive itself is triggered by the Referer
 	// padding this client already sends on every request.
 	SCStreamUpServerSecs string `json:"sc_stream_up_server_secs,omitempty"`
+	// UplinkHTTPMethod is the HTTP method used for upload requests
+	// (packet-up POSTs and the stream-one / stream-up upload stream),
+	// mirroring Xray's uplink_http_method (GetNormalizedUplinkHTTPMethod).
+	// Empty means POST. Xray allows GET only in packet-up mode; any
+	// non-POST method with another mode is rejected in NewClient.
+	UplinkHTTPMethod string `json:"uplink_http_method,omitempty"`
+	// SessionIDTable names a predefined character table for generated
+	// session ids (Xray session_id_table: ALPHABET / Alphabet / BASE36 /
+	// Base62 / HEX / alphabet / base36 / hex / number). Empty means the
+	// default UUID v4 session id.
+	SessionIDTable string `json:"session_id_table,omitempty"`
+	// SessionIDLength is the length of a generated session id when
+	// SessionIDTable is set. Zero means the default UUID v4 session id.
+	// Setting one of SessionIDTable / SessionIDLength without the other
+	// is rejected in NewClient instead of silently falling back.
+	SessionIDLength int `json:"session_id_length,omitempty"`
+	// HKeepAlivePeriod is the H2 idle-connection health-check interval in
+	// seconds (Xray xmux h_keep_alive_period). 0 means the default 45 s,
+	// a negative value disables the H2 ping, a positive value is used
+	// as-is. It only affects the H2 transport; the H1 branches are
+	// untouched.
+	HKeepAlivePeriod int `json:"h_keep_alive_period,omitempty"`
+	// SessionIDPlacement controls where the session id is carried
+	// (Xray session_id_placement, proto sessionIDPlacement): "path",
+	// "query", "header" or "cookie". Empty means "path" (the existing
+	// behaviour). The key defaults to "X-Session" for header and
+	// "x_session" for query / cookie (Xray GetNormalizedSessionKey).
+	SessionIDPlacement string `json:"session_id_placement,omitempty"`
+	// SessionIDKey overrides the session-id key for the query / header /
+	// cookie placements. Empty means the Xray default for the placement.
+	SessionIDKey string `json:"session_id_key,omitempty"`
+	// SeqPlacement controls where the packet-up sequence number is
+	// carried (Xray seq_placement, proto seqPlacement): "path",
+	// "query", "header" or "cookie". Empty means "path". The key
+	// defaults to "X-Seq" for header and "x_seq" for query / cookie.
+	SeqPlacement string `json:"seq_placement,omitempty"`
+	// SeqKey overrides the sequence-number key for the query / header /
+	// cookie placements. Empty means the Xray default for the placement.
+	SeqKey string `json:"seq_key,omitempty"`
+	// UplinkDataPlacement controls where packet-up payloads are carried
+	// (Xray uplink_data_placement, proto uplinkDataPlacement): "body",
+	// "header", "cookie" or "auto". Empty means "body" (the existing
+	// behaviour); "auto" behaves as "body" (Xray FillPacketRequest).
+	// Header / cookie only apply to packet-up (Xray rule); other modes
+	// ignore this field. Unlike session / seq, Xray defines no default
+	// key here, so a header / cookie placement with an empty
+	// UplinkDataKey is rejected in NewClient.
+	UplinkDataPlacement string `json:"uplink_data_placement,omitempty"`
+	// UplinkDataKey is the base key for header / cookie uplink data
+	// (Xray uplink_data_key, proto uplinkDataKey): payload chunks are
+	// sent as headers "<key>-<i>" or cookies "<key>_<i>".
+	UplinkDataKey string `json:"uplink_data_key,omitempty"`
+	// XPaddingObfsMode switches padding to Xray's obfs mode (proto
+	// xPaddingObfsMode): the padding is generated with XPaddingMethod
+	// and placed per XPaddingPlacement / XPaddingKey / XPaddingHeader
+	// instead of the default Referer x_padding query parameter.
+	// Empty (false) keeps the existing Referer mode.
+	XPaddingObfsMode bool `json:"x_padding_obfs_mode,omitempty"`
+	// XPaddingPlacement is the obfs-mode padding placement (Xray
+	// xPaddingPlacement, proto xPaddingPlacement): "query", "header",
+	// "cookie" or "queryInHeader". Empty with obfs mode on means
+	// "query" (the padding is never silently dropped). Ignored unless
+	// XPaddingObfsMode is set.
+	XPaddingPlacement string `json:"x_padding_placement,omitempty"`
+	// XPaddingKey is the obfs-mode padding key (Xray xPaddingKey, proto
+	// xPaddingKey): the query parameter / cookie name, or the query key
+	// embedded in the header URL for queryInHeader. Empty means
+	// "x_padding".
+	XPaddingKey string `json:"x_padding_key,omitempty"`
+	// XPaddingHeader is the obfs-mode padding header name (Xray
+	// xPaddingHeader, proto xPaddingHeader), used by the "header" and
+	// "queryInHeader" placements. Required when the placement is
+	// "header" or "queryInHeader" (no Xray default exists for it).
+	XPaddingHeader string `json:"x_padding_header,omitempty"`
+	// XPaddingMethod is the obfs-mode padding generation method (Xray
+	// xPaddingMethod, proto xPaddingMethod): "repeat-x" or "tokenish".
+	// Empty means "repeat-x" (the Xray default).
+	XPaddingMethod string `json:"x_padding_method,omitempty"`
 }
 
-// V2RayXHTTPDownloadSettings is the minimal download-side transport config
-// for stream-up (see DownloadSettings above).
+// V2RayXHTTPDownloadSettings is the download-side transport config for
+// stream-up (see DownloadSettings above). It mirrors Xray's
+// downloadSettings, which is a full StreamConfig (address / port /
+// security / TLS / Reality settings plus the XHTTP settings below):
+// with only Path / Headers set the download shares the main server and
+// TLS identity; with Server set the download goes to another server,
+// with its own TLS config when TLS is set (Enabled=false means plain
+// HTTP to that server).
 type V2RayXHTTPDownloadSettings struct {
 	Path    string               `json:"path,omitempty"`
 	Headers badoption.HTTPHeader `json:"headers,omitempty"`
+	// Server is the download server host, optionally with a port
+	// (for example "203.0.113.7:8443" or "cdn.example.com"). Empty
+	// means the main server. When set without a port, ServerPort
+	// applies, or 443 for a TLS download and 80 otherwise.
+	Server string `json:"server,omitempty"`
+	// ServerPort is the download server port when Server carries no
+	// port. Zero means 443 for a TLS download and 80 otherwise.
+	ServerPort int `json:"server_port,omitempty"`
+	// TLS is the download side's own TLS / Reality config (sing-box
+	// OutboundTLSOptions: enabled, server_name, insecure, alpn,
+	// utls, reality). Nil means the download inherits the main
+	// outbound's TLS config; Enabled=false means plain HTTP to the
+	// download server. Reality requires uTLS: when Reality is enabled
+	// but UTLS is absent, NewClient defaults it to the chrome
+	// fingerprint instead of failing the dial.
+	TLS *OutboundTLSOptions `json:"tls,omitempty"`
 }

@@ -103,6 +103,7 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	pool := c.httpClient
 	rawURL := c.sessionURL(sessionID, 0, false)
 	baseHeaders := c.headers
+	host := c.host
 	if c.downloadPool != nil {
 		pool = c.downloadPool
 		downloadBasePath := c.downloadPath
@@ -111,12 +112,15 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 			// client (the configured XHTTP path, not the root).
 			downloadBasePath = c.requestURL.Path
 		}
-		rawURL = c.sessionURLWithPath(downloadBasePath, sessionID, 0, false)
+		// A separate download server (G5) has its own base URL and
+		// Host header; without one these are the main client's.
+		rawURL = c.downloadSessionURL(downloadBasePath, sessionID, 0, false)
 		if len(c.downloadHeaders) > 0 {
 			baseHeaders = c.downloadHeaders
 		}
+		host = c.downloadHost
 	}
-	request, err := c.buildRequestWith(http.MethodGet, rawURL, nil, true, baseHeaders)
+	request, err := c.buildRequestWithMeta(http.MethodGet, rawURL, nil, true, baseHeaders, host, sessionID, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +294,10 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
 		reqCancel()
 	})
+	// Body-read transport errors retire the pool entry: the download
+	// stream runs on the main pool, and Do already returned, so without
+	// this the pool never learns the connection died (see conn.go).
+	conn.onTransportError = func() { c.httpClient.markBroken() }
 	// connected fires when the upload transport is established (GotConn)
 	// or the upload fails (rr.fail); the dial waits for it below.
 	connected := make(chan struct{})
@@ -299,7 +307,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
 	}
 	go func() {
-		request, err := c.buildRequest(http.MethodPost, c.sessionURL("", 0, false), uploadReader, false)
+		request, err := c.buildRequest(c.uplinkHTTPMethod(), c.sessionURL("", 0, false), uploadReader, false)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
@@ -344,10 +352,9 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // to the connection (conn.fail) instead of being swallowed, so the next Read
 // / Write returns the real cause and the connection is torn down.
 //
-// download-settings (an independent download transport) is not implemented
-// in this build; the download side always uses the same client transport.
-// The dial function leaves the hook point here: a future DownloadConfig can
-// replace the openDownload call below.
+// The download side goes through openDownload, which uses the separate
+// download pool / URL / Host when DownloadSettings is present (another
+// server and its own TLS config included).
 func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, error) {
 	download, err := c.openDownload(ctx, sessionID)
 	if err != nil {
@@ -358,8 +365,15 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 	conn := newXHTTPConn(c.serverAddr, download, uploadWriter, func() {
 		reqCancel()
 	})
+	// The download side uses the download pool when present, else the
+	// main pool (same selection as openDownload).
+	downloadPool := c.httpClient
+	if c.downloadPool != nil {
+		downloadPool = c.downloadPool
+	}
+	conn.onTransportError = func() { downloadPool.markBroken() }
 	go func() {
-		request, err := c.buildRequest(http.MethodPost, c.sessionURL(sessionID, 0, false), uploadReader, false)
+		request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, 0, false), uploadReader, false, c.headers, c.host, sessionID, "", false)
 		if err != nil {
 			uploadReader.CloseWithError(err)
 			conn.fail(err)
@@ -390,7 +404,13 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		return nil, err
 	}
 	if !packetUp {
-		return newXHTTPConn(c.serverAddr, download, nil, nil), nil
+		conn := newXHTTPConn(c.serverAddr, download, nil, nil)
+		downloadPool := c.httpClient
+		if c.downloadPool != nil {
+			downloadPool = c.downloadPool
+		}
+		conn.onTransportError = func() { downloadPool.markBroken() }
+		return conn, nil
 	}
 	maxPost := int(c.options.SCMaxEachPostBytes)
 	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
@@ -406,6 +426,11 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		// bounds each POST attempt, so this cannot hang indefinitely.
 		_ = writer.Close()
 	})
+	downloadPool := c.httpClient
+	if c.downloadPool != nil {
+		downloadPool = c.downloadPool
+	}
+	conn.onTransportError = func() { downloadPool.markBroken() }
 	return conn, nil
 }
 

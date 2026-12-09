@@ -60,17 +60,22 @@ func randomSquaredLag(max int64) int {
 }
 
 // GREASE tables copied from Xray's browser.go: the separator characters and
-// versions for the "Not?A Brand" entry, and the brand-order shuffle tables.
+// versions for the "Not?A?Brand" entry, and the brand-order shuffle tables.
 var clientHintGreaseNA = []string{" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"}
 var clientHintVersionNA = []string{"8", "99", "24"}
 var clientHintShuffle3 = [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
 
-// greasedInvalidBrand builds one "Not?A Brand" entry: "Not" + a random
-// separator + "A Brand", with a random version from {8, 99, 24}.
+// greasedInvalidBrand builds one "Not?A?Brand" entry: "Not" + a separator
+// + "A" + a second separator + "Brand", with a version from {8, 99, 24}.
+// This is Xray's getGreasedChInvalidBrand exactly: the two separators are
+// NA[seed%11] and NA[(seed+1)%11] and the version is VersionNA[seed%3].
+// The seed stays random per Client (unlike Xray, which seeds with the
+// major version), only the format is aligned.
 func greasedInvalidBrand(seed int) string {
-	sep := clientHintGreaseNA[seed%len(clientHintGreaseNA)]
-	ver := clientHintVersionNA[(seed/len(clientHintGreaseNA))%len(clientHintVersionNA)]
-	return `"Not` + sep + `A Brand";v="` + ver + `"`
+	sep1 := clientHintGreaseNA[seed%len(clientHintGreaseNA)]
+	sep2 := clientHintGreaseNA[(seed+1)%len(clientHintGreaseNA)]
+	ver := clientHintVersionNA[seed%len(clientHintVersionNA)]
+	return `"Not` + sep1 + `A` + sep2 + `Brand";v="` + ver + `"`
 }
 
 // greasedSecCHUA builds the Sec-CH-UA value for the "chrome" fork:
