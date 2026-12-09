@@ -99,7 +99,13 @@ func (r *readyReader) Close() error {
 // is present the download uses its own pool, path and headers; otherwise it
 // shares the main client. stream-one already returns early through its own
 // readyReader and is untouched.
-func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, error) {
+//
+// It also returns the pool entry the download uses, so the caller can bind
+// the conn's onTransportError to exactly that entry (per-entry retirement:
+// one dead H2 connection must not retire the whole pool). The entry is
+// picked BEFORE the dial starts — GotConn fires during Do, before Do
+// returns, so Do's return value would arrive too late.
+func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, *poolEntry, error) {
 	pool := c.httpClient
 	rawURL := c.sessionURL(sessionID, 0, false)
 	baseHeaders := c.headers
@@ -122,7 +128,7 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	}
 	request, err := c.buildRequestWithMeta(http.MethodGet, rawURL, nil, true, baseHeaders, host, sessionID, "", false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rr := newReadyReader()
 	connected := make(chan struct{})
@@ -135,8 +141,14 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	// a dial-context cancellation must not kill the in-flight download
 	// stream; the select below still returns promptly on ctx.Done().
 	request = request.WithContext(httptrace.WithClientTrace(context.WithoutCancel(ctx), trace))
+	// Pick the entry up front (see the comment above): the goroutine
+	// runs doOn on it, and the entry is known before GotConn fires.
+	entry, _ := pool.pickEntry()
+	if entry == nil {
+		return nil, nil, E.New("xhttp: transport pool closed or exhausted")
+	}
 	go func() {
-		resp, err := pool.Do(request)
+		resp, err := pool.doOn(entry, request)
 		if err != nil {
 			rr.fail(E.Cause(err, "xhttp open download stream"))
 			return
@@ -162,14 +174,14 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	}()
 	select {
 	case <-connected:
-		return rr, nil
+		return rr, entry, nil
 	case <-rr.ch:
 		if rr.err != nil {
-			return nil, rr.err
+			return nil, entry, rr.err
 		}
-		return rr, nil
+		return rr, entry, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, entry, ctx.Err()
 	}
 }
 
@@ -294,10 +306,17 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
 		reqCancel()
 	})
-	// Body-read transport errors retire the pool entry: the download
-	// stream runs on the main pool, and Do already returned, so without
-	// this the pool never learns the connection died (see conn.go).
-	conn.onTransportError = func() { c.httpClient.markBroken() }
+	// Body-read transport errors retire ONLY the entry this stream used:
+	// the download stream runs on the main pool, and Do already returned,
+	// so without this the pool never learns the connection died (see
+	// conn.go). The entry is picked up front — GotConn fires during Do,
+	// before Do returns, so the entry is not available at Do-return time.
+	entry, _ := c.httpClient.pickEntry()
+	if entry == nil {
+		reqCancel()
+		return nil, E.New("xhttp: transport pool closed or exhausted")
+	}
+	conn.onTransportError = func() { c.httpClient.markBrokenEntry(entry) }
 	// connected fires when the upload transport is established (GotConn)
 	// or the upload fails (rr.fail); the dial waits for it below.
 	connected := make(chan struct{})
@@ -315,7 +334,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 			return
 		}
 		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
-		resp, err := c.httpClient.Do(request)
+		resp, err := c.httpClient.doOn(entry, request)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
@@ -356,7 +375,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // download pool / URL / Host when DownloadSettings is present (another
 // server and its own TLS config included).
 func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, error) {
-	download, err := c.openDownload(ctx, sessionID)
+	download, entry, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,12 +385,13 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 		reqCancel()
 	})
 	// The download side uses the download pool when present, else the
-	// main pool (same selection as openDownload).
+	// main pool (same selection as openDownload). Retire only the entry
+	// the download actually used.
 	downloadPool := c.httpClient
 	if c.downloadPool != nil {
 		downloadPool = c.downloadPool
 	}
-	conn.onTransportError = func() { downloadPool.markBroken() }
+	conn.onTransportError = func() { downloadPool.markBrokenEntry(entry) }
 	go func() {
 		request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, 0, false), uploadReader, false, c.headers, c.host, sessionID, "", false)
 		if err != nil {
@@ -380,7 +400,7 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 			return
 		}
 		request = request.WithContext(reqCtx)
-		resp, err := c.httpClient.Do(request)
+		resp, _, err := c.httpClient.Do(request)
 		if err != nil {
 			uploadReader.CloseWithError(err)
 			conn.fail(err)
@@ -399,17 +419,21 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 // true the upload side is a packetWriter that buffers writes and emits
 // ordered POST packets; stream-down mode has no client upload channel.
 func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, packetUp bool) (net.Conn, error) {
-	download, err := c.openDownload(ctx, sessionID)
+	download, entry, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	// Retire only the entry the download actually used (same pool
+	// selection as openDownload: the download pool when present, else
+	// the main pool).
+	downloadPool := c.httpClient
+	if c.downloadPool != nil {
+		downloadPool = c.downloadPool
+	}
+	onTransportError := func() { downloadPool.markBrokenEntry(entry) }
 	if !packetUp {
 		conn := newXHTTPConn(c.serverAddr, download, nil, nil)
-		downloadPool := c.httpClient
-		if c.downloadPool != nil {
-			downloadPool = c.downloadPool
-		}
-		conn.onTransportError = func() { downloadPool.markBroken() }
+		conn.onTransportError = onTransportError
 		return conn, nil
 	}
 	maxPost := int(c.options.SCMaxEachPostBytes)
@@ -426,11 +450,7 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		// bounds each POST attempt, so this cannot hang indefinitely.
 		_ = writer.Close()
 	})
-	downloadPool := c.httpClient
-	if c.downloadPool != nil {
-		downloadPool = c.downloadPool
-	}
-	conn.onTransportError = func() { downloadPool.markBroken() }
+	conn.onTransportError = onTransportError
 	return conn, nil
 }
 

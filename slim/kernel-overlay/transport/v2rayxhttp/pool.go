@@ -16,34 +16,40 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-// XMUX-lite: a tiny pool of HTTP transports per outbound Client, mirroring
-// Xray's XmuxManager at a fraction of the complexity. Xray caches one
-// XmuxManager per (target, config) and rotates a few H2 connections with
-// reuse limits and TTL, retiring a client whose transport fails so the next
-// dial gets a fresh one. MuBox previously built exactly one http.Client per
-// outbound and reused it forever, so a transport broken by a network switch
-// was retried until the ReadIdleTimeout finally surfaced the error — and
-// every dial paid a fresh TLS handshake once the single connection went
-// stale (part of the 11.4 s first-dial cold start seen on device).
+// Full Xmux: a small pool of HTTP transports per outbound Client,
+// mirroring Xray's XmuxManager (transport/internet/splithttp/mux.go).
+// Xray keeps up to MaxConnections (default 3) H2 connections per
+// (target, config), rotates streams across them, and retires a client
+// whose transport fails, whose request budget (HMaxRequestTimes,
+// default 600-900) is spent, or whose reusable lifetime
+// (HMaxReusableSecs, default 1800-3000 s) is over — so one dead
+// connection only kills the streams on it (~1/3), not everything.
 //
-// The pool keeps at most poolMaxEntries transports. Entries are shared
-// concurrently (http.Client is safe for concurrent use); an entry is retired
-// when a request through it fails for a transport reason, when it gets too
-// old, or when it has sat idle too long. A retired entry is never handed
-// out again. This is deliberately simpler than Xray's XMUX: no per-request
-// reuse counters, no H3, no hKeepAlivePeriod tuning — the age/idle limits
-// below are the only rotation rules.
+// MuBox previously ran poolMaxEntries = 1 plus one pre-warmed standby
+// (G1, v1.2.4): the standby saved the next dial after a death, but
+// the in-flight streams on the dead connection still died, and the
+// download side had no protection at all. This pool generalizes G1
+// to N = 3 live entries for BOTH the main pool and the download pool:
+// every entry is pre-warmed in the background, requests spread across
+// the warm entries, and a dead or over-budget entry is retired
+// gracefully (in-flight streams finish; only idle connections are
+// released) while a replacement is warmed in the background.
+//
+// Why not round-robin over cold transports: PR #29 verified on device
+// (2026-12-09) that round-robining DNS dials across 3 cold
+// Reality+TLS transports cost ~2.5-6 s each and blew the 5 s DNS
+// deadline. So pick() prefers WARM entries (probe succeeded or a Do
+// succeeded: the H2 connection is established) and only uses a cold
+// entry when no warm one is available; the maintainer keeps all three
+// warm in the background. The first dial after pool creation may still
+// be cold (~2.5 s), inside the 5 s header timeout and the 10 s DNS
+// deadline — the same as the old single-entry design.
 
 const (
-	// poolMaxEntries caps the transports held per Client. It is 1,
-	// mirroring Xray's single warm connection per (target, config):
-	// with 3 entries DNS dials round-robined across transports and a
-	// cold Reality+TLS handshake on home WiFi cost ~2.5-6 s each,
-	// blowing the 5 s DNS deadline (verified on device 2026-12-09).
-	poolMaxEntries = 1
-	// poolMaxAge retires a transport after 30 minutes (Xray's
-	// hMaxReusableSecs default window is 1800-3000 s).
-	poolMaxAge = 30 * time.Minute
+	// poolMaxEntries caps the live transports per pool (Xray
+	// MaxConnections default 3). One mass-death kills one entry's
+	// streams (~1/3), the other two keep serving.
+	poolMaxEntries = 3
 	// poolMaxIdle drops a transport that has not served a request for
 	// 5 minutes, so a stale post-switch connection is not reused.
 	poolMaxIdle = 5 * time.Minute
@@ -57,10 +63,25 @@ const (
 	// bounds the header wait: once Do returns, it is disarmed and the
 	// established body stream is unaffected.
 	poolHeaderTimeout = 5 * time.Second
-	// standbyReverifyInterval re-probes the standby connection. 30 s is
-	// under the H2 ReadIdleTimeout (45 s), so the standby never dies of
-	// ping timeout, and the probe keeps the NAT mapping fresh.
-	standbyReverifyInterval = 30 * time.Second
+	// poolMaxRequestsMin/Max bound the per-entry request budget (Xray
+	// HMaxRequestTimes default 600-900, randomized per entry like
+	// Xray's RangeConfig.rand()). An entry that served its budget is
+	// retired gracefully at the next pick: no new requests, in-flight
+	// streams finish.
+	poolMaxRequestsMin = 600
+	poolMaxRequestsMax = 900
+	// poolMaxReusableSecsMin/Max bound the per-entry reusable lifetime
+	// (Xray HMaxReusableSecs default 1800-3000 s, randomized per entry).
+	// An entry older than its deadline is retired at the next pick.
+	// The old fixed 30 min cap is subsumed: the range minimum is 30 min.
+	poolMaxReusableSecsMin = 1800
+	poolMaxReusableSecsMax = 3000
+	// xmuxMaintainInterval is the background maintainer cadence: it
+	// re-probes warm entries (keeps the NAT mapping fresh and proves
+	// the entry is still alive) and tops the pool back up to
+	// poolMaxEntries. 30 s is under the H2 ReadIdleTimeout (45 s), so
+	// an entry never dies of ping timeout between probes.
+	xmuxMaintainInterval = 30 * time.Second
 )
 
 type poolEntry struct {
@@ -71,6 +92,35 @@ type poolEntry struct {
 	broken   bool
 	created  time.Time
 	lastUsed time.Time
+	// warm reports whether the H2 connection is established: the warm
+	// probe succeeded, or a Do through this entry succeeded. pick()
+	// prefers warm entries so DNS dials never pay a cold handshake
+	// once the pool is warmed up.
+	warm bool
+	// warming guards warmEntry/reprobeEntry so at most one probe runs
+	// per entry at a time.
+	warming bool
+	// requests counts the Do calls served through this entry; the
+	// entry is retired once it reaches maxRequests.
+	requests int
+	// maxRequests is this entry's request budget, randomized in
+	// [poolMaxRequestsMin, poolMaxRequestsMax] at creation.
+	maxRequests int
+	// unreusableAt is this entry's retirement deadline, randomized to
+	// created + [poolMaxReusableSecsMin, poolMaxReusableSecsMax].
+	unreusableAt time.Time
+}
+
+// newPoolEntry builds one entry with randomized Xmux budgets.
+func newPoolEntry(id int, newTransport func() http.RoundTripper, now time.Time) *poolEntry {
+	return &poolEntry{
+		id:           id,
+		client:       &http.Client{Transport: newTransport()},
+		created:      now,
+		lastUsed:     now,
+		maxRequests:  intRange{poolMaxRequestsMin, poolMaxRequestsMax}.random(),
+		unreusableAt: now.Add(time.Duration(intRange{poolMaxReusableSecsMin, poolMaxReusableSecsMax}.random()) * time.Second),
+	}
 }
 
 type transportPool struct {
@@ -80,41 +130,38 @@ type transportPool struct {
 	nextID       int
 	newTransport func() http.RoundTripper
 	closed       bool
-	// standby is one pre-warmed spare transport (G1 "main + standby"
-	// failover). The main connection is still entries[0]
-	// (poolMaxEntries = 1, unchanged); the standby is a second,
-	// independent H2 connection on its own local port / NAT mapping, so
-	// a mass-death that kills the main connection does not kill the
-	// standby with it: one mass-death is one H2 connection dying (one
-	// 5-tuple, one NAT mapping), and the standby is a different one.
-	// It is kept alive by the H2 ping (ReadIdleTimeout 45 s) plus a
-	// warm re-probe every standbyReverifyInterval.
-	standby *poolEntry
-	// standbyWarming guards warmStandby so at most one warm is in
-	// flight; a failed warm is retried on the next pick.
-	standbyWarming bool
 	// warm establishes a connection on a raw client (a light probe
-	// request); nil means no standby is wanted (download pool).
+	// request). nil means no warming is wanted (tests that build a
+	// Client with a nil dialer: a probe would panic dialing through
+	// it). Both the main pool and the download pool get a warm function
+	// in production — the download pool used to be created with nil
+	// (v1.2.4), which left downloads with no standby at all.
 	warm func(*http.Client) error
-	// stopCh / stopOnce stop the standby reverify goroutine on Close.
-	// Close is rarely called, but the stop must be correct so no
-	// goroutine outlives the pool.
+	// maintainRunning guards maintainOnce so at most one maintainer
+	// pass runs at a time (ticker + pick-triggered top-up).
+	maintainRunning bool
+	// stopCh / stopOnce stop the maintainer goroutine on Close.
 	stopCh   chan struct{}
 	stopOnce sync.Once
 }
 
 func newTransportPool(newTransport func() http.RoundTripper, warm func(*http.Client) error) *transportPool {
 	p := &transportPool{newTransport: newTransport, warm: warm, stopCh: make(chan struct{})}
-	// Build the (single) entry up front: the transport is a cheap
-	// struct until first use (dialing is lazy). With one entry every
-	// dial reuses the same warm connection, exactly like Xray.
+	// Build all entries up front: the transports are cheap structs
+	// until first use (dialing is lazy). Warming runs in the background
+	// so the first dial is not delayed by three handshakes.
 	now := time.Now()
 	for i := 0; i < poolMaxEntries; i++ {
-		p.entries = append(p.entries, &poolEntry{id: p.nextID, client: &http.Client{Transport: newTransport()}, created: now, lastUsed: now})
+		p.entries = append(p.entries, newPoolEntry(p.nextID, newTransport, now))
 		p.nextID++
 	}
 	if warm != nil {
-		go p.warmStandby()
+		go p.maintainLoop()
+		// Warm all entries now (concurrently): a cold entry is still
+		// usable, but a warm pool is what keeps DNS dials fast.
+		for _, e := range p.entries {
+			go p.warmEntry(e)
+		}
 	}
 	return p
 }
@@ -128,49 +175,99 @@ func closeIdleEntry(e *poolEntry) {
 	}
 }
 
-// warmStandby builds one standby entry and warms it in the background.
-// One-shot: on success the entry becomes p.standby and a reverify
-// goroutine keeps it; on failure it is dropped and the next pick
-// retries. Never holds p.mu while warming (network I/O).
-func (p *transportPool) warmStandby() {
+// warmEntry runs the warm probe for one entry in the background. A
+// failed warm is ADVISORY: the entry stays cold but usable (its first
+// Do pays a cold handshake), and the maintainer retries. It never
+// holds p.mu while probing (network I/O). Never marks the entry broken:
+// during a WiFi storm even a healthy connection's probe can fail, and
+// dropping the entry would churn the pool for nothing.
+func (p *transportPool) warmEntry(entry *poolEntry) {
 	p.mu.Lock()
-	if p.closed || p.warm == nil || p.standby != nil || p.standbyWarming {
+	if p.closed || p.warm == nil || entry.warm || entry.warming || entry.broken {
 		p.mu.Unlock()
 		return
 	}
-	p.standbyWarming = true
-	id := p.nextID
-	p.nextID++
+	entry.warming = true
 	p.mu.Unlock()
 
-	entry := &poolEntry{id: id, client: &http.Client{Transport: p.newTransport()}, created: time.Now(), lastUsed: time.Now()}
 	err := p.warm(entry.client)
 
 	p.mu.Lock()
-	p.standbyWarming = false
-	if err != nil || p.closed {
+	entry.warming = false
+	if err != nil {
 		p.mu.Unlock()
-		closeIdleEntry(entry)
-		if err != nil {
-			log.DebugContext(context.Background(), "xhttp: pool standby warm failed, entry: ", entry.id, ", err: ", err)
-		}
+		log.DebugContext(context.Background(), "xhttp: pool warm failed, entry: ", entry.id, ", err: ", err)
 		return
 	}
-	p.standby = entry
+	if p.closed || entry.broken {
+		p.mu.Unlock()
+		return
+	}
+	entry.warm = true
+	entry.lastUsed = time.Now()
 	p.mu.Unlock()
-	log.DebugContext(context.Background(), "xhttp: pool standby ready, entry: ", entry.id)
-	go p.reverifyStandby(entry)
+	log.DebugContext(context.Background(), "xhttp: pool entry warmed, entry: ", entry.id)
 }
 
-// reverifyStandby re-probes the standby every standbyReverifyInterval:
-// success keeps it (and refreshes lastUsed), failure drops it and starts
-// a fresh warm. It exits when the standby is promoted or replaced, when
-// the pool is closed, or when the warm function itself is gone. A warm
-// that fails because the Client context was cancelled also ends the
-// goroutine, so a cancelled Client never leaves a ticking reverify
-// behind — at most one more interval elapses after cancellation.
-func (p *transportPool) reverifyStandby(entry *poolEntry) {
-	ticker := time.NewTicker(standbyReverifyInterval)
+// reprobeEntry re-probes an already-warm entry (maintainer): success
+// refreshes lastUsed, failure retires it. Unlike a first warm, a
+// failed re-probe IS evidence the established connection died — the
+// entry was alive, now the probe cannot complete — so it is dropped
+// and a replacement is warmed. A storm can still retire a healthy
+// entry this way, but two warm siblings remain, and the replacement
+// is warmed in the background.
+func (p *transportPool) reprobeEntry(entry *poolEntry) {
+	p.mu.Lock()
+	if p.closed || p.warm == nil || !entry.warm || entry.warming || entry.broken {
+		p.mu.Unlock()
+		return
+	}
+	entry.warming = true
+	p.mu.Unlock()
+
+	err := p.warm(entry.client)
+
+	p.mu.Lock()
+	entry.warming = false
+	if err != nil {
+		entry.broken = true
+		p.mu.Unlock()
+		log.DebugContext(context.Background(), "xhttp: pool entry dropped (reprobe failed), entry: ", entry.id, ", err: ", err)
+		p.topUpAsync()
+		return
+	}
+	if p.closed || entry.broken {
+		p.mu.Unlock()
+		return
+	}
+	entry.lastUsed = time.Now()
+	p.mu.Unlock()
+}
+
+// topUpAsync triggers a maintainer pass in the background (fast recovery
+// after a death: do not wait for the 30 s ticker). At most one pass
+// runs at a time.
+func (p *transportPool) topUpAsync() {
+	p.mu.Lock()
+	if p.closed || p.warm == nil || p.maintainRunning {
+		p.mu.Unlock()
+		return
+	}
+	p.maintainRunning = true
+	p.mu.Unlock()
+	go func() {
+		p.maintainOnce()
+		p.mu.Lock()
+		p.maintainRunning = false
+		p.mu.Unlock()
+	}()
+}
+
+// maintainLoop is the background maintainer: every xmuxMaintainInterval
+// it prunes dead entries, tops the pool back up, re-warms cold entries
+// and re-probes warm ones. It exits on Close.
+func (p *transportPool) maintainLoop() {
+	ticker := time.NewTicker(xmuxMaintainInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -178,37 +275,72 @@ func (p *transportPool) reverifyStandby(entry *poolEntry) {
 			return
 		case <-ticker.C:
 		}
-		if p.warm == nil {
-			return
-		}
-		err := p.warm(entry.client)
 		p.mu.Lock()
-		if p.standby != entry {
-			// Promoted or replaced meanwhile; this goroutine is done.
+		if p.closed || p.maintainRunning {
 			p.mu.Unlock()
-			return
+			continue
 		}
-		if err != nil || time.Since(entry.created) > poolMaxAge {
-			p.standby = nil
-			p.mu.Unlock()
-			closeIdleEntry(entry)
-			log.DebugContext(context.Background(), "xhttp: pool standby dropped, entry: ", entry.id, ", err: ", err)
-			go p.warmStandby()
-			return
-		}
-		entry.lastUsed = time.Now()
+		p.maintainRunning = true
+		p.mu.Unlock()
+		p.maintainOnce()
+		p.mu.Lock()
+		p.maintainRunning = false
 		p.mu.Unlock()
 	}
 }
 
-// pruneLocked drops broken, expired and long-idle entries. The caller must
-// hold p.mu. Closing idle connections of a dropped transport is safe for
-// in-flight requests: CloseIdleConnections only releases connections with
-// no active request.
+// maintainOnce does one maintainer pass: prune, top up to
+// poolMaxEntries, warm cold entries, re-probe warm entries. Warming
+// and probing run in the background (no lock held during I/O).
+func (p *transportPool) maintainOnce() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	p.pruneLocked(now)
+	var cold, warmEntries []*poolEntry
+	for len(p.entries) < poolMaxEntries {
+		e := newPoolEntry(p.nextID, p.newTransport, now)
+		p.nextID++
+		p.entries = append(p.entries, e)
+		cold = append(cold, e)
+	}
+	for _, e := range p.entries {
+		if e.warm {
+			// Re-probe only a warm entry that has been idle for a
+			// whole maintain interval: an entry that served a
+			// request recently is already proven alive, and
+			// re-probing it adds no information — only the risk of
+			// a false retirement if the probe itself hits a blip.
+			// An idle entry needs the probe (keepalive + death
+			// check) because nothing else exercises it.
+			if now.Sub(e.lastUsed) > xmuxMaintainInterval {
+				warmEntries = append(warmEntries, e)
+			}
+		} else {
+			cold = append(cold, e)
+		}
+	}
+	p.mu.Unlock()
+	for _, e := range cold {
+		go p.warmEntry(e)
+	}
+	for _, e := range warmEntries {
+		go p.reprobeEntry(e)
+	}
+}
+
+// pruneLocked drops broken, over-budget, expired and long-idle entries.
+// The caller must hold p.mu. Closing idle connections of a dropped
+// transport is safe for in-flight requests: CloseIdleConnections only
+// releases connections with no active request, so a retired entry's
+// streams finish instead of being cut — graceful retirement.
 func (p *transportPool) pruneLocked(now time.Time) {
 	kept := make([]*poolEntry, 0, len(p.entries))
 	for _, e := range p.entries {
-		if e.broken || now.Sub(e.created) > poolMaxAge || now.Sub(e.lastUsed) > poolMaxIdle {
+		if e.broken || now.After(e.unreusableAt) || now.Sub(e.lastUsed) > poolMaxIdle || e.requests >= e.maxRequests {
 			if c, ok := e.client.Transport.(interface{ CloseIdleConnections() }); ok {
 				c.CloseIdleConnections()
 			}
@@ -219,19 +351,17 @@ func (p *transportPool) pruneLocked(now time.Time) {
 	p.entries = kept
 }
 
-// pickLocked returns a healthy entry, creating one when the pool has room.
-// The caller must hold p.mu. The second return value reports whether the
-// entry was freshly created (vs reused). With a single entry this always
-// returns the same warm transport until it is retired; if pruning emptied
-// the pool a fresh entry is built on demand.
+// pickLocked returns a healthy entry, creating one when the pool is
+// empty. The caller must hold p.mu. The second return value reports
+// whether the entry was freshly created (vs reused).
 //
-// G1 failover: when pruning emptied the pool (the main connection died)
-// a healthy standby is promoted to entries[0] instead of building a cold
-// transport, and a new standby is warmed in the background. A promoted
-// entry reports fresh=false — its connection is already established, which
-// is exactly why the next dial is fast. Spawning warmStandby under p.mu
-// is safe: it blocks on p.mu until pickLocked returns, and it never runs
-// network I/O while holding the mutex.
+// Xmux rotation: requests spread across the pool's warm entries
+// (round-robin), so one dead H2 connection only kills the streams on
+// it. A cold entry is used only when no warm entry is available —
+// this is what keeps DNS dials off cold transports (PR #29: 3 cold
+// transports blew the 5 s DNS deadline). When the pool drops below
+// poolMaxEntries a background top-up is triggered so the next death
+// does not leave the pool short.
 func (p *transportPool) pickLocked() (*poolEntry, bool) {
 	if p.closed {
 		return nil, false
@@ -239,61 +369,73 @@ func (p *transportPool) pickLocked() (*poolEntry, bool) {
 	now := time.Now()
 	p.pruneLocked(now)
 	if len(p.entries) == 0 {
-		// Standby health is guarded by the reverify probe (every 30 s)
-		// plus the 5 s header timeout on first use; there is no broken
-		// flag to check here — a standby whose probe failed is dropped
-		// by reverifyStandby before the next pick. Age is the only
-		// promotion gate.
-		if p.standby != nil && now.Sub(p.standby.created) <= poolMaxAge {
-			e := p.standby
-			p.standby = nil
-			p.entries = append(p.entries, e)
-			log.DebugContext(context.Background(), "xhttp: pool standby promoted, entry: ", e.id)
-			go p.warmStandby()
-			return e, false
-		}
-		if p.standby != nil {
-			// Expired standby: drop it, a fresh one is warmed for
-			// the new main entry below.
-			closeIdleEntry(p.standby)
-			p.standby = nil
-		}
-		e := &poolEntry{id: p.nextID, client: &http.Client{Transport: p.newTransport()}, created: now, lastUsed: now}
+		e := newPoolEntry(p.nextID, p.newTransport, now)
 		p.nextID++
 		p.entries = append(p.entries, e)
-		if p.warm != nil && !p.standbyWarming {
-			go p.warmStandby()
+		e.requests++
+		e.lastUsed = now
+		if p.warm != nil {
+			p.topUpAsyncLocked()
 		}
 		return e, true
 	}
-	if p.warm != nil && p.standby == nil && !p.standbyWarming {
-		// No standby (e.g. the last warm failed): retry on this pick.
-		go p.warmStandby()
+	// Prefer warm entries; fall back to any healthy entry.
+	var candidates []*poolEntry
+	for _, e := range p.entries {
+		if e.warm {
+			candidates = append(candidates, e)
+		}
 	}
-	e := p.entries[p.next%len(p.entries)]
+	if len(candidates) == 0 {
+		candidates = p.entries
+	}
+	e := candidates[p.next%len(candidates)]
 	p.next++
+	e.requests++
+	e.lastUsed = now
+	if p.warm != nil && len(p.entries) < poolMaxEntries {
+		p.topUpAsyncLocked()
+	}
 	return e, false
 }
 
-// markBrokenLocked retires an entry so it is never handed out again. The
-// caller must hold p.mu.
-func (p *transportPool) markBrokenLocked(entry *poolEntry) {
-	entry.broken = true
+// topUpAsyncLocked triggers a background maintainer pass. The caller
+// must hold p.mu. It is split from topUpAsync so pickLocked (which
+// already holds the mutex) can trigger it without deadlocking.
+func (p *transportPool) topUpAsyncLocked() {
+	if p.closed || p.warm == nil || p.maintainRunning {
+		return
+	}
+	p.maintainRunning = true
+	go func() {
+		p.maintainOnce()
+		p.mu.Lock()
+		p.maintainRunning = false
+		p.mu.Unlock()
+	}()
 }
 
-// markBroken retires every current entry, so the next dial builds a fresh
-// transport. Used by the body-read error callback (conn.go): when a
-// download stream dies on a transport error, the pool learns about it
-// immediately instead of handing the dead entry to the next dial.
-// The standby is deliberately NOT retired here: it is a different H2
-// connection (different local port / NAT mapping), and the point of the
-// standby is to survive exactly this death. If the standby is dead too,
-// its reverify probe (or the header timeout on first use) catches it.
-func (p *transportPool) markBroken() {
+// pickEntry chooses a healthy entry for one request. The caller must
+// pass it to doOn. Returns nil when the pool is closed. The entry is
+// reserved for this request (its request budget is charged at pick, so
+// two concurrent picks never overspend the same entry).
+func (p *transportPool) pickEntry() (*poolEntry, bool) {
 	p.mu.Lock()
-	for _, e := range p.entries {
-		e.broken = true
+	defer p.mu.Unlock()
+	return p.pickLocked()
+}
+
+// markBrokenEntry retires ONE entry so it is never handed out again.
+// This is the Xmux-safe replacement for the old markBroken() (which
+// retired every entry): one H2 connection dying must not retire its
+// two healthy siblings, or a single death would burn the whole pool
+// and force three cold handshakes.
+func (p *transportPool) markBrokenEntry(entry *poolEntry) {
+	if entry == nil {
+		return
 	}
+	p.mu.Lock()
+	entry.broken = true
 	p.mu.Unlock()
 }
 
@@ -310,28 +452,19 @@ func (b *cancelOnCloseBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// Do sends the request through a pooled transport. A transport error retires
-// that entry (a broken transport is never retried); the next dial then
-// builds or picks a fresh one. Errors caused by our own context
-// (cancellation, deadline) do not retire the transport: a slow server must
-// not burn the pool. Each call is logged (entry id, fresh vs reused,
-// duration; a retired entry logs its error) so slow dials can be traced
-// to cold handshakes.
+// doOn sends the request through the given entry. A transport error
+// retires that entry only (a broken transport is never retried); the
+// next dial then picks a healthy sibling. Errors caused by our own
+// context (cancellation, deadline) do not retire the transport: a slow
+// server must not burn the pool.
 //
-// The response-header wait is bounded by poolHeaderTimeout (5 s): Do runs
-// in a goroutine and a timer aborts a hung header wait, retiring the
-// entry. Once Do returns headers, the timeout is disarmed — the body
-// stream is wrapped so closing it cancels the timeout context, and the
-// timeout never fires against an established stream.
-func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
-	p.mu.Lock()
-	entry, fresh := p.pickLocked()
-	p.mu.Unlock()
-	if entry == nil {
-		return nil, E.New("xhttp: transport pool closed or exhausted")
-	}
+// The response-header wait is bounded by poolHeaderTimeout (5 s): doOn
+// runs in a goroutine and a timer aborts a hung header wait, retiring
+// the entry. Once doOn returns headers, the timeout is disarmed — the
+// body stream is wrapped so closing it cancels the timeout context,
+// and the timeout never fires against an established stream.
+func (p *transportPool) doOn(entry *poolEntry, req *http.Request) (*http.Response, error) {
 	start := time.Now()
-	log.DebugContext(req.Context(), "xhttp: pool Do start, entry: ", entry.id, ", fresh: ", fresh)
 	doCtx, cancel := context.WithCancel(req.Context())
 	type doResult struct {
 		resp *http.Response
@@ -355,14 +488,19 @@ func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
 		result = <-done
 		if result.err == nil {
 			result.resp.Body.Close()
-			result.err = E.New("xhttp: pool header timeout")
 		}
 		duration := time.Since(start)
 		if req.Context().Err() == nil {
+			// The header wait timed out on our side, not a caller
+			// cancellation: report it as a header timeout, not as the
+			// context.Canceled the in-flight Do returns after we
+			// cancel it. DialContext retries when the dial context is
+			// still alive, so this is retried once on a fresh entry.
 			p.mu.Lock()
 			p.markBrokenLocked(entry)
 			p.mu.Unlock()
 			log.DebugContext(req.Context(), "xhttp: pool entry broken (header timeout), entry: ", entry.id, ", duration: ", duration)
+			return nil, E.New("xhttp: pool header timeout")
 		}
 		return nil, result.err
 	}
@@ -379,20 +517,38 @@ func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
 	}
 	p.mu.Lock()
 	entry.lastUsed = time.Now()
+	entry.warm = true
 	p.mu.Unlock()
 	log.DebugContext(req.Context(), "xhttp: pool Do finish, entry: ", entry.id, ", duration: ", duration)
 	result.resp.Body = &cancelOnCloseBody{ReadCloser: result.resp.Body, cancel: cancel}
 	return result.resp, nil
 }
 
-// CloseIdleConnections releases idle connections on every pooled transport,
-// including the standby.
+// markBrokenLocked retires an entry so it is never handed out again. The
+// caller must hold p.mu.
+func (p *transportPool) markBrokenLocked(entry *poolEntry) {
+	entry.broken = true
+}
+
+// Do sends the request through a pooled transport and returns the entry
+// it used, so the caller can retire exactly that entry when a body read
+// later fails (see conn.go onTransportError). The entry is non-nil
+// whenever a transport was picked, even when Do itself failed; it is
+// nil only when the pool is closed or exhausted.
+func (p *transportPool) Do(req *http.Request) (*http.Response, *poolEntry, error) {
+	entry, fresh := p.pickEntry()
+	if entry == nil {
+		return nil, nil, E.New("xhttp: transport pool closed or exhausted")
+	}
+	log.DebugContext(req.Context(), "xhttp: pool Do start, entry: ", entry.id, ", fresh: ", fresh)
+	resp, err := p.doOn(entry, req)
+	return resp, entry, err
+}
+
+// CloseIdleConnections releases idle connections on every pooled transport.
 func (p *transportPool) CloseIdleConnections() {
 	p.mu.Lock()
 	entries := append([]*poolEntry(nil), p.entries...)
-	if p.standby != nil {
-		entries = append(entries, p.standby)
-	}
 	p.mu.Unlock()
 	for _, e := range entries {
 		closeIdleEntry(e)
@@ -400,8 +556,8 @@ func (p *transportPool) CloseIdleConnections() {
 }
 
 // Close marks the pool closed and releases all pooled transports. It also
-// stops the standby reverify goroutine (stopOnce: Close is safe to call
-// more than once). Note Client.Close() deliberately does NOT call this:
+// stops the maintainer goroutine (stopOnce: Close is safe to call more
+// than once). Note Client.Close() deliberately does NOT call this:
 // sing-box calls transport Close() on every network switch and keeps
 // dialing on the same Client afterwards (see Client.Close).
 func (p *transportPool) Close() {
@@ -410,13 +566,8 @@ func (p *transportPool) Close() {
 	p.closed = true
 	entries := p.entries
 	p.entries = nil
-	standby := p.standby
-	p.standby = nil
 	p.mu.Unlock()
 	for _, e := range entries {
 		closeIdleEntry(e)
-	}
-	if standby != nil {
-		closeIdleEntry(standby)
 	}
 }
