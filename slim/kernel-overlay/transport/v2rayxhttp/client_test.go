@@ -54,8 +54,8 @@ func TestEffectiveMode(t *testing.T) {
 		{"explicit stream-down wins", "stream-down", true, true, "stream-down"},
 		{"empty no reality", "", false, false, "packet-up"},
 		{"auto no reality", "auto", false, false, "packet-up"},
-		{"auto reality no download", "auto", true, false, "stream-one"},
-		{"empty reality no download", "", true, false, "stream-one"},
+		{"auto reality no download", "auto", true, false, "packet-up"},
+		{"empty reality no download", "", true, false, "packet-up"},
 		{"auto reality with download", "auto", true, true, "stream-up"},
 	}
 	for _, tc := range cases {

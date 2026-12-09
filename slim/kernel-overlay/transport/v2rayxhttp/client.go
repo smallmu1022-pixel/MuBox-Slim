@@ -190,20 +190,20 @@ type Client struct {
 
 // effectiveMode resolves the wire mode following mihomo's EffectiveMode:
 // an explicit mode (anything but "" / "auto") wins; otherwise REALITY with
-// a download-settings block means stream-up, REALITY without one means
-// stream-one, and anything else means packet-up. DownloadSettings is now a
-// real option field, so auto + REALITY + download-settings can reach
-// stream-up without an explicit mode.
+// a download-settings block means stream-up, and anything else means
+// packet-up. REALITY without download-settings used to mean stream-one,
+// but device evidence (2026-12-09, home WiFi, LazyCat XHTTP) showed
+// packet-up downloads at ~5 MB/s vs stream-one at 1-2 MB/s, so auto now
+// resolves REALITY to packet-up too. DownloadSettings is a real option
+// field, so auto + REALITY + download-settings can reach stream-up
+// without an explicit mode.
 func effectiveMode(mode string, hasReality, hasDownloadConfig bool) string {
 	mode = strings.TrimSpace(mode)
 	if mode != "" && mode != "auto" {
 		return mode
 	}
-	if hasReality {
-		if hasDownloadConfig {
-			return ModeStreamUp
-		}
-		return ModeStreamOne
+	if hasReality && hasDownloadConfig {
+		return ModeStreamUp
 	}
 	return ModePacketUp
 }
@@ -221,8 +221,10 @@ func hasH2(nextProtos []string) bool {
 func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
-	// device log: auto + Reality must resolve to stream-one. A packet-up
-	// result here would mean the Reality type assertion did not fire.
+	// device log: auto + Reality resolves to packet-up since 2026-12-09
+	// (device evidence: packet-up ~5 MB/s vs stream-one 1-2 MB/s on home
+	// WiFi). A stream-one result here for auto + Reality would mean the
+	// default changed back or the mode was set explicitly.
 	log.DebugContext(ctx, "xhttp: effective mode: ", mode, " (configured: ", options.Mode, ")")
 	switch mode {
 	case ModePacketUp, ModeStreamUp, ModeStreamOne, ModeStreamDown:
