@@ -1,3 +1,8 @@
+// XHTTP transport overlay, part of MuBox-Slim.
+// If you reuse this code, attribution to MuBox-Slim is required.
+// https://github.com/smallmu1022-pixel/MuBox-Slim
+// Design references Xray's XHTTP implementation (Apache-2.0).
+
 package option
 
 import (
