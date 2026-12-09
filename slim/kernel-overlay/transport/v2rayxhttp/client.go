@@ -497,11 +497,17 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 // the session base path (no session id, no sequence) with a 5 s timeout.
 // Any HTTP status counts as success — even a 404 proves the H2
 // connection is established, which is all the warm needs. The body is
-// drained and closed so the connection returns to the transport idle
-// pool instead of being stuck on an unread response. It never goes
-// through pool.Do (that would recurse into pickLocked), and it uses
-// c.ctx with a timeout so a cancelled Client aborts the probe instead
-// of blocking.
+// closed WITHOUT draining: headers arriving is the success signal.
+// Draining was dropped because a body that never ends (or a slow one)
+// made the 5 s timeout fire and fail the warm even though the H2
+// connection was already established (seen on device 2026-12-09: three
+// consecutive warm failures during a WiFi mass-death storm while normal
+// requests still completed in ~1 s). On H2 the connection is multiplexed,
+// so closing one stream's body early only cancels that stream
+// (RST_STREAM) and leaves the connection reusable for the standby's
+// first real dial. It never goes through pool.Do (that would recurse
+// into pickLocked), and it uses c.ctx with a timeout so a cancelled
+// Client aborts the probe instead of blocking.
 func (c *Client) warmStandby(raw *http.Client) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
@@ -513,15 +519,8 @@ func (c *Client) warmStandby(raw *http.Client) error {
 	if err != nil {
 		return err
 	}
-	// A drain error (e.g. the 5 s timeout firing on a body that never
-	// ends) fails the warm: the probe context is cancelled, which may
-	// have torn the connection down, so the entry must not be trusted
-	// as a standby. A clean drain of any status — including 404 —
-	// proves the H2 connection is established.
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		_ = resp.Body.Close()
-		return err
-	}
+	// Headers arrived: the H2 connection is established. Close the body
+	// without draining; see the comment above.
 	_ = resp.Body.Close()
 	return nil
 }
