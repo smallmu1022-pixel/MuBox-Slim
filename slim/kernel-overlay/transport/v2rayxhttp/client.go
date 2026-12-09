@@ -152,13 +152,13 @@ type Client struct {
 	// default), validated in NewClient.
 	uplinkMethod string
 	padding      intRange
-	// httpClient is the pooled upload/main transport (XMUX-lite, pool.go):
-	// a single transport, retired on failure, so a transport broken by a
-	// network switch is never retried and the next dial gets a fresh one.
-	// One entry only, mirroring Xray's single warm connection: with 3
-	// entries DNS dials round-robined onto cold transports and paid a
-	// ~2.5-6 s Reality+TLS handshake each, blowing the 5 s DNS deadline
-	// on home WiFi (verified on device 2026-12-09).
+	// httpClient is the pooled upload/main transport (full Xmux, pool.go):
+	// up to 3 H2 connections, retired per-entry on failure, so a transport
+	// broken by a network switch is never retried and the next dial gets a
+	// fresh sibling. Picks prefer warm entries: with 3 entries DNS dials
+	// round-robined onto cold transports paid a ~2.5-6 s Reality+TLS
+	// handshake each, blowing the 5 s DNS deadline on home WiFi (verified
+	// on device 2026-12-09).
 	httpClient *transportPool
 	// downloadPool / downloadPath / downloadHeaders serve the stream-up
 	// download side when DownloadSettings is present; nil/empty means the
