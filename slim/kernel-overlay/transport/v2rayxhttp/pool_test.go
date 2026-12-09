@@ -486,3 +486,121 @@ func TestWarmDownloadStandbyProbesDownloadURL(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// chromeMajorVersionAt is the deterministic core of the dynamic Chrome
+// version formula (browser.go): the version for a given calendar day and
+// random lag. These tests pin the anchor, the 14-day cadence, the floor
+// and the cap. Chrome moved to a two-week major release cycle in
+// September 2026 (159 shipped to Stable 2026-12-08, 160 due 2027-01-05);
+// the old 23-day formula still computed 158 on 2026-12-10, already one
+// version behind reality.
+
+func TestChromeMajorVersionAtAnchor(t *testing.T) {
+	anchor := time.Date(2026, time.December, 8, 0, 0, 0, 0, time.UTC)
+	// On the anchor day the version is 159 with no lag...
+	if got := chromeMajorVersionAt(anchor, 0); got != 159 {
+		t.Fatalf("anchor day, lag 0 = %d, want 159", got)
+	}
+	// ...and still 159 with the maximum lag: the lag would dip one
+	// version below the anchor (diff -14 / 14 = -1), but the floor
+	// clamps it back to 159.
+	if got := chromeMajorVersionAt(anchor, 14); got != 159 {
+		t.Fatalf("anchor day, lag 14 = %d, want 159", got)
+	}
+}
+
+func TestChromeMajorVersionFourteenDaysLater(t *testing.T) {
+	day := time.Date(2026, time.December, 22, 0, 0, 0, 0, time.UTC)
+	// 14 days after the anchor is exactly one version: 160 with no lag.
+	if got := chromeMajorVersionAt(day, 0); got != 160 {
+		t.Fatalf("2026-12-22, lag 0 = %d, want 160", got)
+	}
+	// With the maximum lag the day behaves like the anchor day: 159.
+	if got := chromeMajorVersionAt(day, 14); got != 159 {
+		t.Fatalf("2026-12-22, lag 14 = %d, want 159", got)
+	}
+	// One day short of a full version step: still 159 even with no lag.
+	dayBefore := time.Date(2026, time.December, 21, 0, 0, 0, 0, time.UTC)
+	if got := chromeMajorVersionAt(dayBefore, 0); got != 159 {
+		t.Fatalf("2026-12-21, lag 0 = %d, want 159", got)
+	}
+}
+
+func TestChromeMajorVersionTwentyEightDaysLater(t *testing.T) {
+	day := time.Date(2027, time.January, 5, 0, 0, 0, 0, time.UTC)
+	// 28 days after the anchor is two versions: 161 with no lag, which
+	// is also the due date of Chrome 160's successor in the two-week
+	// cycle (160 itself shipped 2026-12-08 + 28 days).
+	if got := chromeMajorVersionAt(day, 0); got != 161 {
+		t.Fatalf("2027-01-05, lag 0 = %d, want 161", got)
+	}
+	// With the maximum lag only one version step is visible: 160.
+	if got := chromeMajorVersionAt(day, 14); got != 160 {
+		t.Fatalf("2027-01-05, lag 14 = %d, want 160", got)
+	}
+}
+
+func TestChromeMajorVersionNeverBelowAnchor(t *testing.T) {
+	// Any date before the anchor must still report 159, never less:
+	// the formula is a forward-looking calendar, not a history.
+	for _, day := range []time.Time{
+		time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, time.December, 7, 0, 0, 0, 0, time.UTC),
+		time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		for _, lag := range []int{0, 7, 14} {
+			if got := chromeMajorVersionAt(day, lag); got != 159 {
+				t.Fatalf("before anchor %v, lag %d = %d, want 159", day.Format("2006-01-02"), lag, got)
+			}
+		}
+	}
+}
+
+func TestChromeMajorVersionCap(t *testing.T) {
+	// Far in the future the raw computation passes 300 and must be
+	// clamped: 2040-01-01 is ~4772 days past the anchor, ~340 versions.
+	future := time.Date(2040, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if got := chromeMajorVersionAt(future, 0); got != 300 {
+		t.Fatalf("2040-01-01, lag 0 = %d, want 300 (cap)", got)
+	}
+	if got := chromeMajorVersionAt(future, 14); got != 300 {
+		t.Fatalf("2040-01-01, lag 14 = %d, want 300 (cap)", got)
+	}
+}
+
+func TestChromeMajorVersionRangeAndMonotonic(t *testing.T) {
+	// Sweep monthly from the anchor to 2030 with three lags: the
+	// version must stay inside [159, 300] and never decrease as the
+	// date advances for a fixed lag.
+	lags := []int{0, 7, 14}
+	prev := map[int]int{}
+	for y := 2026; y <= 2030; y++ {
+		for m := time.January; m <= time.December; m++ {
+			if y == 2026 && m < time.December {
+				continue
+			}
+			day := time.Date(y, m, 8, 0, 0, 0, 0, time.UTC)
+			for _, lag := range lags {
+				got := chromeMajorVersionAt(day, lag)
+				if got < 159 || got > 300 {
+					t.Fatalf("%v, lag %d = %d, want in [159, 300]", day.Format("2006-01-02"), lag, got)
+				}
+				if p, ok := prev[lag]; ok && got < p {
+					t.Fatalf("%v, lag %d = %d, decreased from %d", day.Format("2006-01-02"), lag, got, p)
+				}
+				prev[lag] = got
+			}
+		}
+	}
+}
+
+func TestChromeMajorVersionLiveRange(t *testing.T) {
+	// chromeMajorVersion() itself is non-deterministic (time.Now() plus
+	// a crypto/rand lag), so only its range is pinned here: it must
+	// never report below the 159 anchor or above the 300 cap. The exact
+	// values are covered by the chromeMajorVersionAt tests above.
+	got := chromeMajorVersion()
+	if got < 159 || got > 300 {
+		t.Fatalf("chromeMajorVersion() = %d, want in [159, 300]", got)
+	}
+}

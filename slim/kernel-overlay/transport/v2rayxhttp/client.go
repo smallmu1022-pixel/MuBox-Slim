@@ -59,10 +59,9 @@ var _ adapter.V2RayClientTransport = (*Client)(nil)
 
 // XHTTP session modes supported by this client.
 const (
-	ModePacketUp   = "packet-up"
-	ModeStreamUp   = "stream-up"
-	ModeStreamOne  = "stream-one"
-	ModeStreamDown = "stream-down"
+	ModePacketUp  = "packet-up"
+	ModeStreamUp  = "stream-up"
+	ModeStreamOne = "stream-one"
 )
 
 // Placement values (Xray transport/internet/splithttp/common.go).
@@ -227,7 +226,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// default changed back or the mode was set explicitly.
 	log.DebugContext(ctx, "xhttp: effective mode: ", mode, " (configured: ", options.Mode, ")")
 	switch mode {
-	case ModePacketUp, ModeStreamUp, ModeStreamOne, ModeStreamDown:
+	case ModePacketUp, ModeStreamUp, ModeStreamOne:
 	default:
 		return nil, E.New("xhttp: unsupported mode: " + mode)
 	}
@@ -661,9 +660,9 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		case ModeStreamUp:
 			conn, dialErr = c.dialStreamUp(ctx, sessionID)
 		default:
-			// ModePacketUp and ModeStreamDown both open the download stream first;
-			// packet-up additionally runs the chunked upload loop.
-			conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+			// Only packet-up reaches here: it opens the download stream first
+			// and runs the chunked upload loop.
+			conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID)
 		}
 		if dialErr == nil || ctx.Err() != nil {
 			break

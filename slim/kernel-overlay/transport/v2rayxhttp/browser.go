@@ -26,20 +26,34 @@ import (
 // date. Unlike Xray's formula (Chrome 144 anchored 2026-01-13, ~35 days
 // per version plus a 35-day offset and up to 105 days random lag, which
 // now lags reality by 6-7 versions — Chrome actually shipped about every
-// 24 days in 2026, 144 in Jan to 158 in Dec), this anchors Chrome 158 on
-// 2026-12-01 at 23 days per version, minus a small random lag (real users
-// trail the newest release). The result never drops below 158.
+// 24 days in 2026, 144 in Jan to 158 in Dec), this anchors Chrome 159 on
+// 2026-12-08 at 14 days per version, minus a small random lag (real users
+// trail the newest release). The result never drops below 159.
+// Chrome moved to a two-week major release cycle in September 2026:
+// 159 shipped to Stable on 2026-12-08 and 160 is due 2027-01-05. The
+// previous 23-day cadence already lagged by one version within two days
+// of 159's release (it still computed 158 on 2026-12-10), and would have
+// fallen ~5-6 versions behind within six months, so the cadence and the
+// anchor are corrected together here.
 // The random lag uses crypto/rand.
 func chromeMajorVersion() int {
-	const startVersion = 158
-	const daysPerVersion = 23
-	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC).Unix() / 86400
-	now := time.Now().Unix() / 86400
-	lag := randomSquaredLag(15)
-	diff := int(now-start) - lag
+	return chromeMajorVersionAt(time.Now(), randomSquaredLag(15))
+}
+
+// chromeMajorVersionAt is the testable core of chromeMajorVersion: the
+// Chrome major version for a given calendar day and random lag (in days).
+// now is taken as a UTC day number; lag subtracts up to 15 days so the
+// headers look like a real, slightly-behind Chrome install. The version
+// never drops below the 159 anchor and never exceeds 300.
+func chromeMajorVersionAt(now time.Time, lag int) int {
+	const startVersion = 159
+	const daysPerVersion = 14
+	start := time.Date(2026, time.December, 8, 0, 0, 0, 0, time.UTC).Unix() / 86400
+	day := now.Unix() / 86400
+	diff := int(day-start) - lag
 	version := startVersion + diff/daysPerVersion
-	if version < 158 {
-		return 158
+	if version < 159 {
+		return 159
 	}
 	if version > 300 {
 		return 300

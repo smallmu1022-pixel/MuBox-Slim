@@ -51,7 +51,6 @@ func TestEffectiveMode(t *testing.T) {
 		{"explicit stream-one wins", "stream-one", false, false, "stream-one"},
 		{"explicit packet-up wins over reality", "packet-up", true, false, "packet-up"},
 		{"explicit stream-up wins", "stream-up", false, false, "stream-up"},
-		{"explicit stream-down wins", "stream-down", true, true, "stream-down"},
 		{"empty no reality", "", false, false, "packet-up"},
 		{"auto no reality", "auto", false, false, "packet-up"},
 		{"auto reality no download", "auto", true, false, "packet-up"},
@@ -475,6 +474,10 @@ func TestNewClientOptionValidation(t *testing.T) {
 	addr := M.ParseSocksaddr("example.com:443")
 	ctx := context.Background()
 
+	// stream-down was removed (2026-12-10): it is no longer a supported mode.
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "stream-down"}, nil); err == nil {
+		t.Fatal("stream-down must be rejected as an unsupported mode")
+	}
 	// GET with stream-one must be rejected (GET is packet-up only).
 	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "stream-one", UplinkHTTPMethod: "GET"}, nil); err == nil {
 		t.Fatal("GET with stream-one must be rejected")
