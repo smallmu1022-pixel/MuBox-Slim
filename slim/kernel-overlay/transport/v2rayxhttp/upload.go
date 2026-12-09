@@ -290,6 +290,10 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 	conn := newXHTTPConn(c.serverAddr, rr, uploadWriter, func() {
 		reqCancel()
 	})
+	// Body-read transport errors retire the pool entry: the download
+	// stream runs on the main pool, and Do already returned, so without
+	// this the pool never learns the connection died (see conn.go).
+	conn.onTransportError = func() { c.httpClient.markBroken() }
 	// connected fires when the upload transport is established (GotConn)
 	// or the upload fails (rr.fail); the dial waits for it below.
 	connected := make(chan struct{})
@@ -358,6 +362,13 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 	conn := newXHTTPConn(c.serverAddr, download, uploadWriter, func() {
 		reqCancel()
 	})
+	// The download side uses the download pool when present, else the
+	// main pool (same selection as openDownload).
+	downloadPool := c.httpClient
+	if c.downloadPool != nil {
+		downloadPool = c.downloadPool
+	}
+	conn.onTransportError = func() { downloadPool.markBroken() }
 	go func() {
 		request, err := c.buildRequest(http.MethodPost, c.sessionURL(sessionID, 0, false), uploadReader, false)
 		if err != nil {
@@ -390,7 +401,13 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		return nil, err
 	}
 	if !packetUp {
-		return newXHTTPConn(c.serverAddr, download, nil, nil), nil
+		conn := newXHTTPConn(c.serverAddr, download, nil, nil)
+		downloadPool := c.httpClient
+		if c.downloadPool != nil {
+			downloadPool = c.downloadPool
+		}
+		conn.onTransportError = func() { downloadPool.markBroken() }
+		return conn, nil
 	}
 	maxPost := int(c.options.SCMaxEachPostBytes)
 	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
@@ -406,6 +423,11 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		// bounds each POST attempt, so this cannot hang indefinitely.
 		_ = writer.Close()
 	})
+	downloadPool := c.httpClient
+	if c.downloadPool != nil {
+		downloadPool = c.downloadPool
+	}
+	conn.onTransportError = func() { downloadPool.markBroken() }
 	return conn, nil
 }
 

@@ -356,15 +356,28 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	log.DebugContext(ctx, "xhttp: dial start, effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
 	var conn net.Conn
 	var dialErr error
-	switch c.mode {
-	case ModeStreamOne:
-		conn, dialErr = c.dialStreamOne(ctx)
-	case ModeStreamUp:
-		conn, dialErr = c.dialStreamUp(ctx, sessionID)
-	default:
-		// ModePacketUp and ModeStreamDown both open the download stream first;
-		// packet-up additionally runs the chunked upload loop.
-		conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+	// Retry once on transport errors: a dead H2 connection fails the
+	// first dial fast (pool header timeout, ~5 s), and the retry builds
+	// a fresh transport on the pruned pool. Each attempt creates a new
+	// pipe/request, so there is no body replay issue. Context
+	// cancellation is never retried.
+	for attempt := 0; attempt < 2; attempt++ {
+		switch c.mode {
+		case ModeStreamOne:
+			conn, dialErr = c.dialStreamOne(ctx)
+		case ModeStreamUp:
+			conn, dialErr = c.dialStreamUp(ctx, sessionID)
+		default:
+			// ModePacketUp and ModeStreamDown both open the download stream first;
+			// packet-up additionally runs the chunked upload loop.
+			conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+		}
+		if dialErr == nil || ctx.Err() != nil {
+			break
+		}
+		if attempt == 0 {
+			log.DebugContext(ctx, "xhttp: dial retry, mode: ", c.mode, ", attempt: 1, err: ", dialErr)
+		}
 	}
 	log.DebugContext(ctx, "xhttp: dial finish, mode: ", c.mode, ", duration: ", time.Since(start), ", err: ", dialErr)
 	return conn, dialErr

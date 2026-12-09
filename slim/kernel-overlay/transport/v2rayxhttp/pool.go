@@ -6,6 +6,8 @@
 package v2rayxhttp
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -45,6 +47,16 @@ const (
 	// poolMaxIdle drops a transport that has not served a request for
 	// 5 minutes, so a stale post-switch connection is not reused.
 	poolMaxIdle = 5 * time.Minute
+	// poolHeaderTimeout bounds the response-header wait in Do. A dead H2
+	// connection (WiFi NAT silently dropping the mapping, no RST) leaves
+	// new requests hanging 8.5-10 s before the TCP timeout or the DNS
+	// 10 s deadline fires (verified on device 2026-12-09: pool Do p90
+	// 8.70 s, DNS failures 9-23 per 2 min). 5 s leaves ~2x headroom over
+	// a normal cold Reality+TLS handshake (1.8-2.5 s) and leaves room
+	// for one dial retry inside the DNS deadline. The timeout only
+	// bounds the header wait: once Do returns, it is disarmed and the
+	// established body stream is unaffected.
+	poolHeaderTimeout = 5 * time.Second
 )
 
 type poolEntry struct {
@@ -125,6 +137,31 @@ func (p *transportPool) markBrokenLocked(entry *poolEntry) {
 	entry.broken = true
 }
 
+// markBroken retires every current entry, so the next dial builds a fresh
+// transport. Used by the body-read error callback (conn.go): when a
+// download stream dies on a transport error, the pool learns about it
+// immediately instead of handing the dead entry to the next dial.
+func (p *transportPool) markBroken() {
+	p.mu.Lock()
+	for _, e := range p.entries {
+		e.broken = true
+	}
+	p.mu.Unlock()
+}
+
+// cancelOnCloseBody cancels the Do request context when the response body
+// is closed, so the header-timeout context created in Do does not leak
+// past the stream's lifetime.
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
 // Do sends the request through a pooled transport. A transport error retires
 // that entry (a broken transport is never retried); the next dial then
 // builds or picks a fresh one. Errors caused by our own context
@@ -132,6 +169,12 @@ func (p *transportPool) markBrokenLocked(entry *poolEntry) {
 // not burn the pool. Each call is logged (entry id, fresh vs reused,
 // duration; a retired entry logs its error) so slow dials can be traced
 // to cold handshakes.
+//
+// The response-header wait is bounded by poolHeaderTimeout (5 s): Do runs
+// in a goroutine and a timer aborts a hung header wait, retiring the
+// entry. Once Do returns headers, the timeout is disarmed — the body
+// stream is wrapped so closing it cancels the timeout context, and the
+// timeout never fires against an established stream.
 func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
 	p.mu.Lock()
 	entry, fresh := p.pickLocked()
@@ -141,22 +184,57 @@ func (p *transportPool) Do(req *http.Request) (*http.Response, error) {
 	}
 	start := time.Now()
 	log.DebugContext(req.Context(), "xhttp: pool Do start, entry: ", entry.id, ", fresh: ", fresh)
-	resp, err := entry.client.Do(req)
-	duration := time.Since(start)
-	if err != nil {
+	doCtx, cancel := context.WithCancel(req.Context())
+	type doResult struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan doResult, 1)
+	go func() {
+		resp, err := entry.client.Do(req.WithContext(doCtx))
+		done <- doResult{resp, err}
+	}()
+	var result doResult
+	select {
+	case result = <-done:
+		// Headers arrived (or Do failed fast). The timeout is disarmed
+		// by wrapping the body: closing it cancels doCtx. doCtx is a
+		// child of req.Context() and is also cancelled when the caller
+		// cancels, so nothing leaks past the request's lifetime.
+	case <-time.After(poolHeaderTimeout):
+		// Header timeout: abort the hung Do and retire the entry.
+		cancel()
+		result = <-done
+		if result.err == nil {
+			result.resp.Body.Close()
+			result.err = E.New("xhttp: pool header timeout")
+		}
+		duration := time.Since(start)
 		if req.Context().Err() == nil {
 			p.mu.Lock()
 			p.markBrokenLocked(entry)
 			p.mu.Unlock()
-			log.DebugContext(req.Context(), "xhttp: pool entry broken, entry: ", entry.id, ", duration: ", duration, ", err: ", err)
+			log.DebugContext(req.Context(), "xhttp: pool entry broken (header timeout), entry: ", entry.id, ", duration: ", duration)
 		}
-		return nil, err
+		return nil, result.err
+	}
+	duration := time.Since(start)
+	if result.err != nil {
+		cancel() // Do failed; no body to protect.
+		if req.Context().Err() == nil {
+			p.mu.Lock()
+			p.markBrokenLocked(entry)
+			p.mu.Unlock()
+			log.DebugContext(req.Context(), "xhttp: pool entry broken, entry: ", entry.id, ", duration: ", duration, ", err: ", result.err)
+		}
+		return nil, result.err
 	}
 	p.mu.Lock()
 	entry.lastUsed = time.Now()
 	p.mu.Unlock()
 	log.DebugContext(req.Context(), "xhttp: pool Do finish, entry: ", entry.id, ", duration: ", duration)
-	return resp, nil
+	result.resp.Body = &cancelOnCloseBody{ReadCloser: result.resp.Body, cancel: cancel}
+	return result.resp, nil
 }
 
 // CloseIdleConnections releases idle connections on every pooled transport.

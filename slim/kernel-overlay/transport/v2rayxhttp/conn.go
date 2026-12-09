@@ -6,6 +6,7 @@
 package v2rayxhttp
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -40,6 +41,14 @@ type xhttpConn struct {
 	closeOnce sync.Once
 	closed    atomic.Bool
 	onClose   func()
+	// onTransportError is called once per transport error on the download
+	// side (not EOF, not a deadline). The dialer sets it to retire the
+	// pool entry the stream used, so a dead H2 connection is not handed
+	// out to the next dial. Without it the pool never learns a connection
+	// died in the body phase: Do already returned, so no Do error ever
+	// marks the entry broken (verified on device 2026-12-09: 0 pool entry
+	// broken vs 54 response body closed in 2 min).
+	onTransportError func()
 }
 
 func newXHTTPConn(remoteAddr M.Socksaddr, download io.ReadCloser, upload io.WriteCloser, onClose func()) *xhttpConn {
@@ -81,6 +90,13 @@ func (c *xhttpConn) Read(p []byte) (int, error) {
 	if err != nil {
 		if stored := c.loadErr(); stored != nil {
 			return n, stored
+		}
+		// A transport error on the download side (e.g. "http2: response
+		// body closed" after the H2 connection died) retires the pool
+		// entry the stream used. EOF is a clean end and a deadline is
+		// caller-initiated, so neither reports.
+		if err != io.EOF && !errors.Is(err, os.ErrDeadlineExceeded) && c.onTransportError != nil {
+			c.onTransportError()
 		}
 	}
 	return n, err
