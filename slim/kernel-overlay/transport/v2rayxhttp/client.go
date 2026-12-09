@@ -29,6 +29,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -46,6 +48,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
@@ -60,6 +63,17 @@ const (
 	ModeStreamUp   = "stream-up"
 	ModeStreamOne  = "stream-one"
 	ModeStreamDown = "stream-down"
+)
+
+// Placement values (Xray transport/internet/splithttp/common.go).
+const (
+	placementPath          = "path"
+	placementQuery         = "query"
+	placementHeader        = "header"
+	placementCookie        = "cookie"
+	placementBody          = "body"
+	placementAuto          = "auto"
+	placementQueryInHeader = "queryInHeader"
 )
 
 // paddingAlphabet is the character set used for the x_padding value.
@@ -134,7 +148,10 @@ type Client struct {
 	headers    http.Header
 	mode       string
 	options    option.V2RayXHTTPOptions
-	padding    intRange
+	// uplinkMethod is the normalized upload HTTP method (POST by
+	// default), validated in NewClient.
+	uplinkMethod string
+	padding      intRange
 	// httpClient is the pooled upload/main transport (XMUX-lite, pool.go):
 	// a single transport, retired on failure, so a transport broken by a
 	// network switch is never retried and the next dial gets a fresh one.
@@ -145,10 +162,16 @@ type Client struct {
 	httpClient *transportPool
 	// downloadPool / downloadPath / downloadHeaders serve the stream-up
 	// download side when DownloadSettings is present; nil/empty means the
-	// download shares the main client, path and headers.
+	// download shares the main client, path and headers. downloadURL /
+	// downloadHost are the download side's base URL and Host header:
+	// the main requestURL / host when no separate download server is
+	// configured, otherwise the download server's address (and its TLS
+	// server name when one is configured).
 	downloadPool    *transportPool
 	downloadPath    string
 	downloadHeaders http.Header
+	downloadURL     url.URL
+	downloadHost    string
 	// streamUpServerSecs is the server-side stream-up keepalive interval
 	// range (Xray default "20-80"); recorded for parity, the server
 	// performs the keepalive.
@@ -211,6 +234,21 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if err != nil {
 		return nil, E.Cause(err, "parse x_padding_bytes")
 	}
+	// Xray: x_padding_bytes, once configured, must be > 0 — it cannot
+	// be used to disable padding (a zero To falls back to the default
+	// range there). An explicit zero range is rejected here instead of
+	// silently turning padding off.
+	if strings.TrimSpace(options.XPaddingBytes) != "" && padding.max <= 0 {
+		return nil, E.New("xhttp: x_padding_bytes must be > 0")
+	}
+
+	// Placement / obfs options (Xray config.go GetNormalized*Placement):
+	// an unknown placement, a missing key where Xray defines no default,
+	// or an unknown padding method is rejected instead of silently
+	// falling back to the defaults and dropping the configuration.
+	if err := validatePlacements(options); err != nil {
+		return nil, err
+	}
 
 	// sc_stream_up_server_secs is server-only (the Xray server sends the
 	// keepalive padding); the client only validates the range so a bad
@@ -218,6 +256,34 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	streamUpServerSecs, err := parseIntRange(options.SCStreamUpServerSecs, defaultStreamUpServerSecs)
 	if err != nil {
 		return nil, E.Cause(err, "parse sc_stream_up_server_secs")
+	}
+
+	// uplink_http_method (Xray GetNormalizedUplinkHTTPMethod): empty
+	// means POST. Xray allows GET only in packet-up mode; any non-POST
+	// method with another mode is rejected here so a misconfigured mode
+	// fails fast instead of sending an upload the server rejects.
+	uplinkMethod, err := normalizedUplinkHTTPMethod(options.UplinkHTTPMethod)
+	if err != nil {
+		return nil, err
+	}
+	if uplinkMethod != http.MethodPost && mode != ModePacketUp {
+		return nil, E.New("xhttp: uplink_http_method " + uplinkMethod + " requires packet-up mode")
+	}
+
+	// session_id_table / session_id_length (Xray GenerateSessionID):
+	// both empty means the default UUID v4 session id. A table without a
+	// length (or vice versa) cannot produce an id, and an unknown table
+	// name cannot be resolved, so both are rejected here instead of
+	// silently falling back to UUID and dropping the configuration.
+	if options.SessionIDTable != "" {
+		if _, ok := sessionIDTables[options.SessionIDTable]; !ok {
+			return nil, E.New("xhttp: unknown session_id_table: " + options.SessionIDTable)
+		}
+		if options.SessionIDLength <= 0 {
+			return nil, E.New("xhttp: session_id_length must be > 0 when session_id_table is set")
+		}
+	} else if options.SessionIDLength != 0 {
+		return nil, E.New("xhttp: session_id_table must be set when session_id_length is set")
 	}
 
 	var requestURL url.URL
@@ -256,68 +322,146 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// The construction is a factory, not a single instance: the transport
 	// pool (pool.go) builds a fresh transport per pooled entry, and the
 	// stream-up download side gets its own pool from the same factory when
-	// DownloadSettings is present.
-	if tlsConfig != nil && len(tlsConfig.NextProtos()) == 0 {
-		tlsConfig.SetNextProtos([]string{http2.NextProtoTLS})
-	}
-	newRoundTripper := func() http.RoundTripper {
-		if tlsConfig == nil {
+	// DownloadSettings is present — with its own TLS config when the
+	// download points at another server (newRoundTripperFor takes the
+	// TLS config, so the download side is not tied to the main one).
+	newRoundTripperFor := func(tlsCfg tls.Config) func() http.RoundTripper {
+		if tlsCfg != nil && len(tlsCfg.NextProtos()) == 0 {
+			tlsCfg.SetNextProtos([]string{http2.NextProtoTLS})
+		}
+		return func() http.RoundTripper {
+			if tlsCfg == nil {
+				return &http.Transport{
+					DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+						return dialer.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
+					},
+					IdleConnTimeout:     90 * time.Second,
+					MaxIdleConns:        16,
+					MaxIdleConnsPerHost: 4,
+				}
+			}
+			tlsDialer := tls.NewDialer(dialer, tlsCfg)
+			if hasH2(tlsCfg.NextProtos()) {
+				// The initial flow-control window is Go's http2 default
+				// (4 MiB per stream, 1 GiB per connection): x/net/http2 does
+				// not expose initial SETTINGS as a settable field, and the
+				// default was already ruled out as a bottleneck (4 MiB at
+				// 250 ms RTT admits ~16 MB/s, far above the 27 kB/s observed
+				// on device). ReadIdleTimeout is the part that matters here:
+				// it makes the transport ping an idle connection and close
+				// it when the peer is gone, so a download stream killed by
+				// a network switch surfaces as an error and the outbound
+				// redials instead of sitting "connected" with no traffic
+				// (the fake-death seen on device 2026-12-08). The timeouts
+				// match Xray's (ChromeH2KeepAlivePeriod 45 s,
+				// ConnIdleTimeout 300 s): 30 s killed stalled connections
+				// before they could recover on slow WiFi.
+				//
+				// HKeepAlivePeriod (Xray xmux.h_keep_alive_period,
+				// seconds) tunes the ping interval: 0 keeps the 45 s
+				// default, a negative value disables the ping
+				// (x/net/http2: ReadIdleTimeout 0 means no health-check
+				// ping is sent), and a positive value is used as-is.
+				readIdleTimeout := 45 * time.Second
+				switch {
+				case options.HKeepAlivePeriod < 0:
+					readIdleTimeout = 0
+				case options.HKeepAlivePeriod > 0:
+					readIdleTimeout = time.Duration(options.HKeepAlivePeriod) * time.Second
+				}
+				return &http2.Transport{
+					DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
+						return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
+					},
+					ReadIdleTimeout: readIdleTimeout,
+					IdleConnTimeout: 300 * time.Second,
+				}
+			}
 			return &http.Transport{
-				DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-					return dialer.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
+				DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
 				},
 				IdleConnTimeout:     90 * time.Second,
 				MaxIdleConns:        16,
 				MaxIdleConnsPerHost: 4,
 			}
 		}
-		tlsDialer := tls.NewDialer(dialer, tlsConfig)
-		if hasH2(tlsConfig.NextProtos()) {
-			// The initial flow-control window is Go's http2 default
-			// (4 MiB per stream, 1 GiB per connection): x/net/http2 does
-			// not expose initial SETTINGS as a settable field, and the
-			// default was already ruled out as a bottleneck (4 MiB at
-			// 250 ms RTT admits ~16 MB/s, far above the 27 kB/s observed
-			// on device). ReadIdleTimeout is the part that matters here:
-			// it makes the transport ping an idle connection and close
-			// it when the peer is gone, so a download stream killed by
-			// a network switch surfaces as an error and the outbound
-			// redials instead of sitting "connected" with no traffic
-			// (the fake-death seen on device 2026-12-08). The timeouts
-			// match Xray's (ChromeH2KeepAlivePeriod 45 s,
-			// ConnIdleTimeout 300 s): 30 s killed stalled connections
-			// before they could recover on slow WiFi.
-			return &http2.Transport{
-				DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
-					return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
-				},
-				ReadIdleTimeout: 45 * time.Second,
-				IdleConnTimeout: 300 * time.Second,
-			}
-		}
-		return &http.Transport{
-			DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				return tlsDialer.DialTLSContext(dialCtx, M.ParseSocksaddr(addr))
-			},
-			IdleConnTimeout:     90 * time.Second,
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 4,
-		}
 	}
+	newRoundTripper := newRoundTripperFor(tlsConfig)
 
 	// DownloadSettings: a separate download pool when present, so the
 	// stream-up download stream runs on its own transport (Xray
-	// downloadSettings). Absent, the download shares the main pool.
+	// downloadSettings: an independent dest / TLS / Reality, dialer.go
+	// DownloadSettings branch). Absent, the download shares the main
+	// pool. With only path / headers set the download still targets
+	// the main server with the main TLS identity; with Server set it
+	// targets another server, and with TLS set it uses its own TLS /
+	// Reality config built here (tls.NewClient, the same call the
+	// sing-box sip003 transport uses to build a second client config).
 	var downloadPool *transportPool
 	downloadPath := ""
 	var downloadHeaders http.Header
+	downloadURL := requestURL
+	downloadHost := host
 	if options.DownloadSettings != nil {
-		downloadPool = newTransportPool(newRoundTripper)
-		downloadPath = options.DownloadSettings.Path
-		downloadHeaders = options.DownloadSettings.Headers.Build()
+		ds := options.DownloadSettings
+		downloadPath = ds.Path
+		downloadHeaders = ds.Headers.Build()
+		downloadTLSConfig := tlsConfig
+		if strings.TrimSpace(ds.Server) != "" {
+			// Whether the download leg is TLS: the download TLS
+			// block decides when present, otherwise the main leg's.
+			downloadIsTLS := tlsConfig != nil
+			if ds.TLS != nil {
+				downloadIsTLS = ds.TLS.Enabled
+			}
+			downloadAddr, err := parseDownloadServerAddr(ds.Server, ds.ServerPort, downloadIsTLS)
+			if err != nil {
+				return nil, E.Cause(err, "parse download_settings server")
+			}
+			if ds.TLS == nil && tlsConfig != nil {
+				// The download leg targets another server but carries
+				// no tls block: inheriting the main leg's TLS identity
+				// (SNI / Reality keys belong to the main host) would
+				// handshake against the wrong host. Require an explicit
+				// tls block up front instead of failing the first dial.
+				return nil, E.New("download_settings server requires a tls block when the main leg uses TLS")
+			}
+			downloadURL = requestURL
+			if downloadIsTLS {
+				downloadURL.Scheme = "https"
+			} else {
+				downloadURL.Scheme = "http"
+			}
+			downloadURL.Host = downloadAddr.String()
+			downloadHost = downloadAddr.String()
+			if ds.TLS != nil {
+				if !ds.TLS.Enabled {
+					downloadTLSConfig = nil
+				} else {
+					if ds.TLS.ServerName != "" {
+						downloadHost = ds.TLS.ServerName
+					}
+					tlsOpts := *ds.TLS
+					// Reality requires uTLS (sing-box rejects a
+					// Reality config without it); default to the
+					// chrome fingerprint instead of failing a
+					// download leg that only carries Reality keys.
+					if tlsOpts.Reality != nil && tlsOpts.Reality.Enabled &&
+						(tlsOpts.UTLS == nil || !tlsOpts.UTLS.Enabled) {
+						tlsOpts.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome"}
+					}
+					downloadTLSConfig, err = tls.NewClient(ctx, logger.NOP(), downloadAddr.AddrString(), tlsOpts)
+					if err != nil {
+						return nil, E.Cause(err, "build download_settings tls config")
+					}
+				}
+			}
+		}
+		downloadPool = newTransportPool(newRoundTripperFor(downloadTLSConfig), nil)
 	}
 
-	return &Client{
+	client := &Client{
 		ctx:                ctx,
 		dialer:             dialer,
 		serverAddr:         serverAddr,
@@ -326,25 +470,124 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		headers:            options.Headers.Build(),
 		mode:               mode,
 		options:            options,
+		uplinkMethod:       uplinkMethod,
 		padding:            padding,
-		httpClient:         newTransportPool(newRoundTripper),
 		downloadPool:       downloadPool,
 		downloadPath:       downloadPath,
 		downloadHeaders:    downloadHeaders,
+		downloadURL:        downloadURL,
+		downloadHost:       downloadHost,
 		streamUpServerSecs: streamUpServerSecs,
-	}, nil
+	}
+	// The main pool gets a standby (G1); the download pool does not, to
+	// keep it simple. Built after the struct so the warm function can
+	// use the finished Client (session URL, headers, context). Tests
+	// build clients with a nil dialer; a warm probe would panic dialing
+	// through it, so only attach the warmer when a real dialer exists.
+	// Production always passes a dialer.
+	warm := client.warmStandby
+	if dialer == nil {
+		warm = nil
+	}
+	client.httpClient = newTransportPool(newRoundTripper, warm)
+	return client, nil
+}
+
+// warmStandby warms one raw client for the pool standby: a light GET to
+// the session base path (no session id, no sequence) with a 5 s timeout.
+// Any HTTP status counts as success — even a 404 proves the H2
+// connection is established, which is all the warm needs. The body is
+// drained and closed so the connection returns to the transport idle
+// pool instead of being stuck on an unread response. It never goes
+// through pool.Do (that would recurse into pickLocked), and it uses
+// c.ctx with a timeout so a cancelled Client aborts the probe instead
+// of blocking.
+func (c *Client) warmStandby(raw *http.Client) error {
+	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+	defer cancel()
+	request, err := c.buildRequest(http.MethodGet, c.sessionURL("", 0, false), nil, false)
+	if err != nil {
+		return err
+	}
+	resp, err := raw.Do(request.WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	// A drain error (e.g. the 5 s timeout firing on a body that never
+	// ends) fails the warm: the probe context is cancelled, which may
+	// have torn the connection down, so the entry must not be trusted
+	// as a standby. A clean drain of any status — including 404 —
+	// proves the H2 connection is established.
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		_ = resp.Body.Close()
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// parseDownloadServerAddr resolves a download_settings server value
+// ("host", "host:port", "[::1]:port") to a dialable address. A port in
+// Server wins; otherwise ServerPort applies; otherwise 443 for a TLS
+// download and 80 for a plain one. An empty host or an out-of-range
+// port is an error.
+func parseDownloadServerAddr(server string, port int, useTLS bool) (M.Socksaddr, error) {
+	addr := strings.TrimSpace(server)
+	if addr == "" {
+		return M.Socksaddr{}, E.New("empty download_settings server")
+	}
+	if port != 0 && (port < 1 || port > 65535) {
+		return M.Socksaddr{}, E.New("invalid download_settings server_port: ", port)
+	}
+	_, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		if strings.Contains(err.Error(), "missing port") {
+			defaultPort := 80
+			if useTLS {
+				defaultPort = 443
+			}
+			if port != 0 {
+				defaultPort = port
+			}
+			addr = net.JoinHostPort(addr, strconv.Itoa(defaultPort))
+		} else if strings.Contains(err.Error(), "too many colons") {
+			// Bare IPv6 literal without brackets or port. Anything
+			// else with this many colons (e.g. "host:443:80") is a
+			// malformed address, not an IPv6 literal: reject it
+			// instead of wrapping it into "[host:443:80]:443".
+			if net.ParseIP(addr) == nil {
+				return M.Socksaddr{}, E.New("invalid download_settings server: " + addr)
+			}
+			defaultPort := 80
+			if useTLS {
+				defaultPort = 443
+			}
+			if port != 0 {
+				defaultPort = port
+			}
+			addr = net.JoinHostPort(addr, strconv.Itoa(defaultPort))
+		} else {
+			return M.Socksaddr{}, E.Cause(err, "parse download_settings server")
+		}
+	} else {
+		// A port is already present in Server; it wins over
+		// ServerPort, so there is nothing to add here.
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return M.Socksaddr{}, E.Cause(err, "parse download_settings server")
+	}
+	if strings.TrimSpace(host) == "" {
+		return M.Socksaddr{}, E.New("empty download_settings server host")
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return M.Socksaddr{}, E.New("invalid download_settings server port: " + portStr)
+	}
+	return M.ParseSocksaddr(addr), nil
 }
 
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
-	// A session id belongs to exactly one dial: two concurrent dials that
-	// share one id land in the same server session and corrupt each other's
-	// byte stream (verified on device 2026-12-08: concurrent packet-up dials
-	// produced "tls: bad record MAC"). Generate a fresh id per dial, exactly
-	// like the Xray client does.
-	sessionID, err := newSessionID(c.mode)
-	if err != nil {
-		return nil, err
-	}
 	// The effective-mode log in NewClient fires during core setup, before
 	// core log capture starts, so it never appears in device logs (0
 	// occurrences in all device logs — even a sync.Once repeat on the
@@ -356,31 +599,286 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	log.DebugContext(ctx, "xhttp: dial start, effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
 	var conn net.Conn
 	var dialErr error
-	switch c.mode {
-	case ModeStreamOne:
-		conn, dialErr = c.dialStreamOne(ctx)
-	case ModeStreamUp:
-		conn, dialErr = c.dialStreamUp(ctx, sessionID)
-	default:
-		// ModePacketUp and ModeStreamDown both open the download stream first;
-		// packet-up additionally runs the chunked upload loop.
-		conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+	// Retry once on transport errors: a dead H2 connection fails the
+	// first dial fast (pool header timeout, ~5 s), and the retry builds
+	// a fresh transport on the pruned pool. Each attempt creates a new
+	// pipe/request, so there is no body replay issue. Context
+	// cancellation is never retried.
+	for attempt := 0; attempt < 2; attempt++ {
+		// A session id belongs to exactly one dial attempt: two dials
+		// that share one id land in the same server session and corrupt
+		// each other's byte stream (verified on device 2026-12-08:
+		// concurrent packet-up dials produced "tls: bad record MAC").
+		// A retry after a failed first attempt gets a fresh id, exactly
+		// like the Xray client does per dial.
+		sessionID, err := newSessionID(c.mode, c.options.SessionIDTable, c.options.SessionIDLength)
+		if err != nil {
+			return nil, err
+		}
+		switch c.mode {
+		case ModeStreamOne:
+			conn, dialErr = c.dialStreamOne(ctx)
+		case ModeStreamUp:
+			conn, dialErr = c.dialStreamUp(ctx, sessionID)
+		default:
+			// ModePacketUp and ModeStreamDown both open the download stream first;
+			// packet-up additionally runs the chunked upload loop.
+			conn, dialErr = c.dialDownloadWithUpload(ctx, sessionID, c.mode == ModePacketUp)
+		}
+		if dialErr == nil || ctx.Err() != nil {
+			break
+		}
+		if attempt == 0 {
+			log.DebugContext(ctx, "xhttp: dial retry, mode: ", c.mode, ", attempt: 1, err: ", dialErr)
+		}
 	}
 	log.DebugContext(ctx, "xhttp: dial finish, mode: ", c.mode, ", duration: ", time.Since(start), ", err: ", dialErr)
 	return conn, dialErr
 }
 
+// sessionIDTables are Xray's predefined session-id character tables
+// (transport/internet/splithttp/config.go PredefinedTable). The table
+// name is case-sensitive, exactly as in Xray.
+var sessionIDTables = map[string]string{
+	"ALPHABET": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	"Alphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+	"BASE36":   "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	"Base62":   "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+	"HEX":      "0123456789ABCDEF",
+	"alphabet": "abcdefghijklmnopqrstuvwxyz",
+	"base36":   "0123456789abcdefghijklmnopqrstuvwxyz",
+	"hex":      "0123456789abcdef",
+	"number":   "0123456789",
+}
+
 // newSessionID returns a fresh session id for one dial. stream-one uses no
-// session id.
-func newSessionID(mode string) (string, error) {
+// session id. With no table/length configured it is a UUID v4 (the Xray
+// default); with a predefined table and a positive length it is a random
+// string of that length drawn from the table (Xray GenerateSessionID).
+// An unknown table name is an error; NewClient rejects it up front, this
+// is the backstop for direct callers.
+func newSessionID(mode, table string, length int) (string, error) {
 	if mode == ModeStreamOne {
 		return "", nil
 	}
-	sessionUUID, err := uuid.NewV4()
-	if err != nil {
-		return "", E.Cause(err, "generate xhttp session id")
+	if table == "" || length <= 0 {
+		sessionUUID, err := uuid.NewV4()
+		if err != nil {
+			return "", E.Cause(err, "generate xhttp session id")
+		}
+		return sessionUUID.String(), nil
 	}
-	return sessionUUID.String(), nil
+	chars, ok := sessionIDTables[table]
+	if !ok {
+		return "", E.New("xhttp: unknown session_id_table: " + table)
+	}
+	id := make([]byte, length)
+	for i := range id {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		if err != nil {
+			return "", E.Cause(err, "generate xhttp session id")
+		}
+		id[i] = chars[n.Int64()]
+	}
+	return string(id), nil
+}
+
+// normalizedUplinkHTTPMethod returns the configured upload HTTP method,
+// upper-cased, defaulting to POST when empty (Xray
+// GetNormalizedUplinkHTTPMethod). A method that is not a valid HTTP token
+// is rejected instead of failing later at request construction.
+func normalizedUplinkHTTPMethod(method string) (string, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		return http.MethodPost, nil
+	}
+	if !isHTTPMethodToken(method) {
+		return "", E.New("xhttp: invalid uplink_http_method: " + method)
+	}
+	return method, nil
+}
+
+// Placement normalization (Xray config.go GetNormalized*Placement /
+// GetNormalized*Key). Empty means the Xray default; the helpers below
+// are also used by validatePlacements so a bad value fails in NewClient
+// instead of silently falling back.
+func normalizedSessionPlacement(placement string) string {
+	if strings.TrimSpace(placement) == "" {
+		return placementPath
+	}
+	return strings.TrimSpace(placement)
+}
+
+func normalizedSeqPlacement(placement string) string {
+	if strings.TrimSpace(placement) == "" {
+		return placementPath
+	}
+	return strings.TrimSpace(placement)
+}
+
+func normalizedUplinkDataPlacement(placement string) string {
+	if strings.TrimSpace(placement) == "" {
+		return placementBody
+	}
+	return strings.TrimSpace(placement)
+}
+
+func normalizedSessionKey(placement, key string) string {
+	if strings.TrimSpace(key) != "" {
+		return strings.TrimSpace(key)
+	}
+	switch placement {
+	case placementHeader:
+		return "X-Session"
+	case placementCookie, placementQuery:
+		return "x_session"
+	default:
+		return ""
+	}
+}
+
+func normalizedSeqKey(placement, key string) string {
+	if strings.TrimSpace(key) != "" {
+		return strings.TrimSpace(key)
+	}
+	switch placement {
+	case placementHeader:
+		return "X-Seq"
+	case placementCookie, placementQuery:
+		return "x_seq"
+	default:
+		return ""
+	}
+}
+
+// normalizedXPaddingPlacement returns the obfs-mode padding placement.
+// Empty means "query": unlike Xray (where an empty placement silently
+// drops the padding), the padding is never silently dropped here.
+func normalizedXPaddingPlacement(placement string) string {
+	if strings.TrimSpace(placement) == "" {
+		return placementQuery
+	}
+	return strings.TrimSpace(placement)
+}
+
+// normalizedXPaddingKey returns the obfs-mode padding key, defaulting
+// to the non-obfs key "x_padding".
+func normalizedXPaddingKey(key string) string {
+	if strings.TrimSpace(key) != "" {
+		return strings.TrimSpace(key)
+	}
+	return "x_padding"
+}
+
+func (c *Client) sessionPlacement() string {
+	return normalizedSessionPlacement(c.options.SessionIDPlacement)
+}
+
+func (c *Client) seqPlacement() string {
+	return normalizedSeqPlacement(c.options.SeqPlacement)
+}
+
+func (c *Client) uplinkDataPlacement() string {
+	return normalizedUplinkDataPlacement(c.options.UplinkDataPlacement)
+}
+
+func (c *Client) sessionKey() string {
+	return normalizedSessionKey(c.sessionPlacement(), c.options.SessionIDKey)
+}
+
+func (c *Client) seqKey() string {
+	return normalizedSeqKey(c.seqPlacement(), c.options.SeqKey)
+}
+
+func (c *Client) xPaddingPlacement() string {
+	return normalizedXPaddingPlacement(c.options.XPaddingPlacement)
+}
+
+func (c *Client) xPaddingKey() string {
+	return normalizedXPaddingKey(c.options.XPaddingKey)
+}
+
+// validatePlacements rejects placement / obfs values Xray has no meaning
+// for. Xray defines no default uplink-data key and no default padding
+// header name, so a header / cookie uplink placement without a key and
+// a header / queryInHeader padding placement without a header name are
+// errors rather than requests sent with an empty name.
+func validatePlacements(options option.V2RayXHTTPOptions) error {
+	switch p := normalizedSessionPlacement(options.SessionIDPlacement); p {
+	case placementPath, placementQuery, placementHeader, placementCookie:
+	default:
+		return E.New("xhttp: invalid session_id_placement: " + options.SessionIDPlacement)
+	}
+	switch p := normalizedSeqPlacement(options.SeqPlacement); p {
+	case placementPath, placementQuery, placementHeader, placementCookie:
+	default:
+		return E.New("xhttp: invalid seq_placement: " + options.SeqPlacement)
+	}
+	uplinkPlacement := normalizedUplinkDataPlacement(options.UplinkDataPlacement)
+	switch uplinkPlacement {
+	case placementBody, placementHeader, placementCookie, placementAuto:
+	default:
+		return E.New("xhttp: invalid uplink_data_placement: " + options.UplinkDataPlacement)
+	}
+	if (uplinkPlacement == placementHeader || uplinkPlacement == placementCookie) &&
+		strings.TrimSpace(options.UplinkDataKey) == "" {
+		return E.New("xhttp: uplink_data_key must be set when uplink_data_placement is " + uplinkPlacement)
+	}
+	// A key with spaces or other non-token characters passes NewClient
+	// but is rejected by net/http when the header/cookie is written
+	// out, after the packet writer already retried 3 times. Reject it
+	// up front; the charset is the HTTP token set (RFC 9110).
+	if (uplinkPlacement == placementHeader || uplinkPlacement == placementCookie) &&
+		!isHTTPMethodToken(strings.TrimSpace(options.UplinkDataKey)) {
+		return E.New("xhttp: invalid uplink_data_key (must be an HTTP token): " + options.UplinkDataKey)
+	}
+	if options.XPaddingObfsMode {
+		paddingPlacement := normalizedXPaddingPlacement(options.XPaddingPlacement)
+		switch paddingPlacement {
+		case placementQuery, placementHeader, placementCookie, placementQueryInHeader:
+		default:
+			return E.New("xhttp: invalid x_padding_placement: " + options.XPaddingPlacement)
+		}
+		if (paddingPlacement == placementHeader || paddingPlacement == placementQueryInHeader) &&
+			strings.TrimSpace(options.XPaddingHeader) == "" {
+			return E.New("xhttp: x_padding_header must be set when x_padding_placement is " + paddingPlacement)
+		}
+		switch m := strings.TrimSpace(options.XPaddingMethod); m {
+		case "", paddingMethodRepeatX, paddingMethodTokenish:
+		default:
+			return E.New("xhttp: invalid x_padding_method: " + options.XPaddingMethod)
+		}
+	}
+	return nil
+}
+
+// isHTTPMethodToken reports whether s is a valid HTTP method token
+// (RFC 9110 section 5.1: only tchar characters).
+func isHTTPMethodToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' ||
+			c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' ||
+			c == '`' || c == '|' || c == '~' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// uplinkHTTPMethod returns the upload HTTP method for this client: the
+// configured method (normalized and validated in NewClient), or POST for
+// a zero-value Client built directly in tests.
+func (c *Client) uplinkHTTPMethod() string {
+	if c.uplinkMethod == "" {
+		return http.MethodPost
+	}
+	return c.uplinkMethod
 }
 
 // Close releases idle connections. It must NOT be terminal: sing-box
@@ -415,28 +913,82 @@ func (c *Client) Close() error {
 // Without it the server rejects every request with
 // "failed to validate path, request:/mubox, config:/mubox/" and the
 // connection never reaches VLESS (verified on device 2026-12-08).
+//
+// Only the path placement appends values to the URL here (Xray
+// ApplyMetaToRequest): a session / seq carried in query, header or
+// cookie is applied to the built request by applySessionMeta instead.
+// When neither value is path-placed the base path is left exactly as
+// configured — Xray's GetNormalizedPath only adds a trailing slash
+// when a value is path-placed, so "/stream" stays "/stream" when both
+// placements are off path (config_test.go).
 func (c *Client) sessionURL(sessionID string, seq int64, withSeq bool) string {
-	return c.sessionURLWithPath(c.requestURL.Path, sessionID, seq, withSeq)
+	return c.sessionURLOn(c.requestURL, c.requestURL.Path, sessionID, seq, withSeq)
 }
 
-// sessionURLWithPath is sessionURL with an explicit base path, so the
-// stream-up download side can use DownloadSettings.Path when present.
-func (c *Client) sessionURLWithPath(basePath, sessionID string, seq int64, withSeq bool) string {
-	parts := []string{strings.TrimSuffix(basePath, "/")}
-	if sessionID != "" {
-		parts = append(parts, sessionID)
+// downloadSessionURL is sessionURLOn over the download side's base URL,
+// so a separate download server gets its own session URL.
+func (c *Client) downloadSessionURL(basePath, sessionID string, seq int64, withSeq bool) string {
+	return c.sessionURLOn(c.downloadURL, basePath, sessionID, seq, withSeq)
+}
+
+func (c *Client) sessionURLOn(base url.URL, basePath, sessionID string, seq int64, withSeq bool) string {
+	path := basePath
+	if sessionID != "" && c.sessionPlacement() == placementPath {
+		path = appendToPath(path, sessionID)
 	}
-	if withSeq {
-		parts = append(parts, formatSeq(seq))
+	if withSeq && c.seqPlacement() == placementPath {
+		path = appendToPath(path, formatSeq(seq))
 	}
-	path := strings.Join(parts, "/")
-	if sessionID == "" && !withSeq {
+	if sessionID == "" && !withSeq && !strings.HasSuffix(path, "/") {
 		// stream-one: no session id / sequence, keep the trailing slash.
 		path += "/"
 	}
-	u := c.requestURL
+	u := base
 	u.Path = path
 	return u.String()
+}
+
+// appendToPath appends value to path as one more segment (Xray
+// config.go appendToPath).
+func appendToPath(path, value string) string {
+	if strings.HasSuffix(path, "/") {
+		return path + value
+	}
+	return path + "/" + value
+}
+
+// applySessionMeta carries the session id and sequence number in the
+// query / header / cookie placements (Xray ApplyMetaToRequest). It runs
+// after applyPadding in buildRequestWithMeta, matching Xray's order
+// (FillStreamRequest / FillPacketRequest pad first, then apply meta),
+// so a queryInHeader Referer never picks up the session values. The
+// path placement is already in the URL (sessionURLOn) and is skipped
+// here.
+func (c *Client) applySessionMeta(request *http.Request, sessionID, seqStr string, withSeq bool) {
+	if sessionID != "" {
+		switch c.sessionPlacement() {
+		case placementQuery:
+			q := request.URL.Query()
+			q.Set(c.sessionKey(), sessionID)
+			request.URL.RawQuery = q.Encode()
+		case placementHeader:
+			request.Header.Set(c.sessionKey(), sessionID)
+		case placementCookie:
+			request.AddCookie(&http.Cookie{Name: c.sessionKey(), Value: sessionID})
+		}
+	}
+	if withSeq {
+		switch c.seqPlacement() {
+		case placementQuery:
+			q := request.URL.Query()
+			q.Set(c.seqKey(), seqStr)
+			request.URL.RawQuery = q.Encode()
+		case placementHeader:
+			request.Header.Set(c.seqKey(), seqStr)
+		case placementCookie:
+			request.AddCookie(&http.Cookie{Name: c.seqKey(), Value: seqStr})
+		}
+	}
 }
 
 // randomPaddingString returns a random alphanumeric string of the given
@@ -457,26 +1009,58 @@ func randomPaddingString(length int) string {
 	return string(out)
 }
 
-// applyPadding adds the XHTTP header padding: a Referer header whose value is
-// the request URL with an x_padding query parameter of a random length taken
-// from the configured range (Xray default 100-1000). A user-supplied Referer
-// header is never overwritten.
+// applyPadding adds the XHTTP header padding. Without obfs mode it is
+// the existing behaviour: a Referer header whose value is the request
+// URL with an x_padding query parameter of a random alphanumeric string
+// of a length taken from the configured range (Xray default 100-1000).
+// A user-supplied Referer header is never overwritten.
+//
+// With XPaddingObfsMode on (Xray ApplyXPaddingToRequest) the padding is
+// generated with XPaddingMethod (repeat-x by default, tokenish per
+// xpadding.go) and placed per XPaddingPlacement / XPaddingKey /
+// XPaddingHeader: as a query parameter, a header value, a cookie, or a
+// query parameter embedded in a header URL (queryInHeader, Xray's
+// ApplyXPaddingToHeader: the whole RawQuery is replaced by
+// "key=value", exactly as Xray does).
 func (c *Client) applyPadding(request *http.Request) {
 	if c.padding.max <= 0 {
-		return
-	}
-	if request.Header.Get("Referer") != "" {
 		return
 	}
 	length := c.padding.random()
 	if length <= 0 {
 		return
 	}
-	padded := *request.URL
-	query := padded.Query()
-	query.Set("x_padding", randomPaddingString(length))
-	padded.RawQuery = query.Encode()
-	request.Header.Set("Referer", padded.String())
+	if !c.options.XPaddingObfsMode {
+		if request.Header.Get("Referer") != "" {
+			return
+		}
+		padded := *request.URL
+		query := padded.Query()
+		query.Set("x_padding", randomPaddingString(length))
+		padded.RawQuery = query.Encode()
+		request.Header.Set("Referer", padded.String())
+		return
+	}
+	value := generatePadding(c.options.XPaddingMethod, length)
+	if value == "" {
+		return
+	}
+	placement := c.xPaddingPlacement()
+	key := c.xPaddingKey()
+	switch placement {
+	case placementQuery:
+		q := request.URL.Query()
+		q.Set(key, value)
+		request.URL.RawQuery = q.Encode()
+	case placementHeader:
+		request.Header.Set(c.options.XPaddingHeader, value)
+	case placementCookie:
+		request.AddCookie(&http.Cookie{Name: key, Value: value, Path: "/"})
+	case placementQueryInHeader:
+		padded := *request.URL
+		padded.RawQuery = key + "=" + value
+		request.Header.Set(c.options.XPaddingHeader, padded.String())
+	}
 }
 
 // buildRequest creates an HTTP request with the shared headers and Host set.
@@ -499,6 +1083,15 @@ func (c *Client) buildRequest(method, rawURL string, body io.Reader, isDownload 
 // buildRequestWith is buildRequest with an explicit base header set, so the
 // stream-up download side can use DownloadSettings.Headers when present.
 func (c *Client) buildRequestWith(method, rawURL string, body io.Reader, isDownload bool, baseHeaders http.Header) (*http.Request, error) {
+	return c.buildRequestWithMeta(method, rawURL, body, isDownload, baseHeaders, c.host, "", "", false)
+}
+
+// buildRequestWithMeta is buildRequestWith plus the session meta: the
+// Host header (the download side uses its own host) and the session id
+// / sequence number for the query / header / cookie placements
+// (applySessionMeta; the path placement is already in rawURL). Padding
+// runs before the meta, matching Xray's Fill*Request order.
+func (c *Client) buildRequestWithMeta(method, rawURL string, body io.Reader, isDownload bool, baseHeaders http.Header, host, sessionID, seqStr string, withSeq bool) (*http.Request, error) {
 	// http.NewRequest is used (instead of a literal &http.Request) so
 	// ContentLength is set correctly for sized bodies such as the
 	// *bytes.Reader used by packet-up POSTs; a streaming body (io.Pipe)
@@ -508,7 +1101,7 @@ func (c *Client) buildRequestWith(method, rawURL string, body io.Reader, isDownl
 		return nil, E.Cause(err, "parse xhttp session url")
 	}
 	request.Header = baseHeaders.Clone()
-	request.Host = c.host
+	request.Host = host
 	if body != nil {
 		if !c.options.NoGRPCHeader && request.Header.Get("Content-Type") == "" {
 			request.Header.Set("Content-Type", "application/grpc")
@@ -519,6 +1112,7 @@ func (c *Client) buildRequestWith(method, rawURL string, body io.Reader, isDownl
 	}
 	c.applyDefaultBrowserHeaders(request)
 	c.applyPadding(request)
+	c.applySessionMeta(request, sessionID, seqStr, withSeq)
 	return request, nil
 }
 
@@ -560,12 +1154,29 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 // is returned so the packet writer can retry instead of dropping the packet.
 // Each attempt is bounded by a 30s timeout so a hung server cannot stall the
 // writer's graceful close indefinitely.
+//
+// The payload placement follows Xray's FillPacketRequest: "body" (and
+// "auto", which Xray treats as body) sends the payload as the request
+// body; "header" / "cookie" send it base64url-encoded in chunked
+// headers "<key>-<i>" / cookies "<key>_<i>" with no request body
+// (Xray GetRequestHeaderWithPayload / GetRequestCookiesWithPayload;
+// chunk sizes are Xray's defaults, 3-4 KB per header, 2-3 KB per
+// cookie). Header / cookie placement only exists for packet-up, and
+// postPacket is only called from the packet-up path.
 func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, payload []byte) error {
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := c.buildRequest(http.MethodPost, c.sessionURL(sessionID, seq, true), bytes.NewReader(payload), false)
+	placement := c.uplinkDataPlacement()
+	var body io.Reader = bytes.NewReader(payload)
+	if placement == placementHeader || placement == placementCookie {
+		body = nil
+	}
+	request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, seq, true), body, false, c.headers, c.host, sessionID, formatSeq(seq), true)
 	if err != nil {
 		return err
+	}
+	if placement == placementHeader || placement == placementCookie {
+		c.applyUplinkPayload(request, payload, placement)
 	}
 	request = request.WithContext(reqCtx)
 	resp, err := c.httpClient.Do(request)
@@ -578,5 +1189,38 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 		return E.New("xhttp: unexpected upload packet status: ", resp.Status)
 	}
 	return nil
+}
+
+// applyUplinkPayload carries a packet-up payload in chunked headers or
+// cookies (Xray GetRequestHeaderWithPayload /
+// GetRequestCookiesWithPayload). The payload is base64url-encoded
+// without padding and split into chunks; the header names are
+// "<key>-<i>", the cookie names "<key>_<i>".
+func (c *Client) applyUplinkPayload(request *http.Request, payload []byte, placement string) {
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	key := strings.TrimSpace(c.options.UplinkDataKey)
+	if key == "" || encoded == "" {
+		return
+	}
+	switch placement {
+	case placementHeader:
+		for i := 0; len(encoded) > 0; i++ {
+			chunkSize := intRange{3000, 4000}.random()
+			if chunkSize > len(encoded) {
+				chunkSize = len(encoded)
+			}
+			request.Header.Set(fmt.Sprintf("%s-%d", key, i), encoded[:chunkSize])
+			encoded = encoded[chunkSize:]
+		}
+	case placementCookie:
+		for i := 0; len(encoded) > 0; i++ {
+			chunkSize := intRange{2048, 3072}.random()
+			if chunkSize > len(encoded) {
+				chunkSize = len(encoded)
+			}
+			request.AddCookie(&http.Cookie{Name: fmt.Sprintf("%s_%d", key, i), Value: encoded[:chunkSize]})
+			encoded = encoded[chunkSize:]
+		}
+	}
 }
 

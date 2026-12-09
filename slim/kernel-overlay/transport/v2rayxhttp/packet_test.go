@@ -3,6 +3,7 @@ package v2rayxhttp
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -130,19 +131,20 @@ func TestPacketWriterFlushTimer(t *testing.T) {
 
 func TestPacketWriterBackpressure(t *testing.T) {
 	ctx := context.Background()
-	// Block the sender so the flusher cannot drain; the buffer then fills
-	// to the cap and the next Write must block.
+	// Block the sender so the flusher cannot drain; buffered + in-flight
+	// bytes then fill the cap and the next Write must block.
 	blockCh := make(chan struct{})
 	sender := &fakeSender{failSeq: -1, blockCh: blockCh}
-	// maxPost 4, maxBufferedPosts 2 -> byte cap 8.
-	w := newPacketWriter(sender.send, ctx, 4, time.Millisecond, 2)
-	// The flusher takes "abcd" and blocks inside send; buf is empty.
+	// maxPost 4, maxBufferedPosts 3 -> byte cap 12, shared by the buffer
+	// and the in-flight packets (3 posts in the system at most).
+	w := newPacketWriter(sender.send, ctx, 4, time.Millisecond, 3)
+	// The flusher dispatches "abcd" (and then "efgh") and blocks inside
+	// send; "ijkl" accumulates in the buffer, bringing buffered +
+	// in-flight to the 12-byte cap.
 	if _, err := w.Write([]byte("abcd")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	// "efgh" and "ijkl" accumulate (buf 4, then 8 = cap) while the flusher
-	// is still blocked on the first packet.
 	if _, err := w.Write([]byte("efgh")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -178,6 +180,9 @@ func TestPacketWriterBackpressure(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("packets = %v, want 4", got)
 	}
+	// Overlapping sends complete out of order; the delivery contract is
+	// seq order, so sort before asserting payloads.
+	sort.Slice(got, func(i, j int) bool { return got[i].seq < got[j].seq })
 	for i, want := range []string{"abcd", "efgh", "ijkl", "mnop"} {
 		if got[i].seq != int64(i) || got[i].payload != want {
 			t.Fatalf("packet %d = %+v, want seq %d payload %q", i, got[i], i, want)
@@ -221,5 +226,130 @@ func TestPacketWriterContextCancel(t *testing.T) {
 	err := w.Close()
 	if err == nil {
 		t.Fatal("Close after cancel must return an error")
+	}
+}
+
+// overlapSender blocks the first packet (seq 0) until release0 is closed,
+// while recording the order in which senders are entered and the payloads
+// delivered. It proves a later packet is dispatched before an earlier one
+// completes, without any real network.
+type overlapSender struct {
+	mu        sync.Mutex
+	entered   []int64
+	packets   []recordedPacket
+	enteredCh chan int64
+	release0  chan struct{}
+}
+
+func (s *overlapSender) send(ctx context.Context, seq int64, payload []byte) error {
+	s.mu.Lock()
+	s.entered = append(s.entered, seq)
+	s.packets = append(s.packets, recordedPacket{seq, string(payload)})
+	s.mu.Unlock()
+	s.enteredCh <- seq
+	if seq == 0 {
+		select {
+		case <-s.release0:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestPacketWriterOverlappingPosts(t *testing.T) {
+	ctx := context.Background()
+	sender := &overlapSender{
+		enteredCh: make(chan int64, 16),
+		release0:  make(chan struct{}),
+	}
+	w := newPacketWriter(sender.send, ctx, 4, time.Millisecond, 16)
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if _, err := w.Write([]byte("efgh")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	// Packet 1 must enter its sender while packet 0 is still blocked:
+	// that is the overlap. Packet 0 can only return after release0 is
+	// closed, which this test has not done yet.
+	timeout := time.After(2 * time.Second)
+	entered1 := false
+	for !entered1 {
+		select {
+		case seq := <-sender.enteredCh:
+			if seq == 1 {
+				entered1 = true
+			}
+		case <-timeout:
+			t.Fatal("packet 1 was not dispatched while packet 0 was still in flight (no overlap)")
+		}
+	}
+	select {
+	case <-sender.release0:
+		t.Fatal("packet 0 was released prematurely")
+	default:
+	}
+	close(sender.release0)
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	// Sender entry order is not guaranteed: sendPacket signals start
+	// before calling send, so packet 1's goroutine may enter first.
+	// The overlap is already proven above (packet 1 entered while
+	// packet 0 was blocked); here only both packets must have entered.
+	entered := map[int64]bool{}
+	for _, seq := range sender.entered {
+		entered[seq] = true
+	}
+	if len(sender.entered) != 2 || !entered[0] || !entered[1] {
+		t.Fatalf("sender entries = %v, want {0 1} in any order", sender.entered)
+	}
+	sort.Slice(sender.packets, func(i, j int) bool { return sender.packets[i].seq < sender.packets[j].seq })
+	if len(sender.packets) != 2 || sender.packets[0].payload != "abcd" || sender.packets[1].payload != "efgh" {
+		t.Fatalf("packets = %v, want abcd/efgh in seq order", sender.packets)
+	}
+}
+
+func TestPacketWriterCloseWaitsForInflight(t *testing.T) {
+	ctx := context.Background()
+	sender := &overlapSender{
+		enteredCh: make(chan int64, 16),
+		release0:  make(chan struct{}),
+	}
+	w := newPacketWriter(sender.send, ctx, 4, time.Millisecond, 16)
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	// Wait until packet 0 has entered its sender (and is blocked there).
+	select {
+	case <-sender.enteredCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("packet 0 was never dispatched")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned early while a packet was still in flight, err=%v", err)
+	case <-time.After(200 * time.Millisecond):
+		// Still waiting: Close must not return before the in-flight
+		// packet finishes.
+	}
+	close(sender.release0)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close err = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the in-flight packet completed")
+	}
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if len(sender.packets) != 1 || sender.packets[0].payload != "abcd" {
+		t.Fatalf("packets = %v, want the single in-flight packet delivered", sender.packets)
 	}
 }

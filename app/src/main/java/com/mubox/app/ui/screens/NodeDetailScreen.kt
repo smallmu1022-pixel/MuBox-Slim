@@ -63,8 +63,11 @@ import com.google.gson.Gson
 import com.mubox.app.model.EchConfig
 import com.mubox.app.model.MultiplexConfig
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.RealityConfig
 import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
+import com.mubox.app.model.UtlsConfig
+import com.mubox.app.model.XHTTPDownloadSettings
 import com.mubox.app.model.allHeaderValues
 import com.mubox.app.model.asHttpHeaderMap
 import com.mubox.app.repository.*
@@ -98,6 +101,56 @@ internal fun resolveWebSocketHostTextForEditor(transport: TransportConfig): Stri
         ?: transport.headers?.get("host")
         ?: transport.host?.firstOrNull { it.isNotBlank() }
         ?: ""
+}
+
+// XHTTP downloadSettings headers are edited as one "Name: value" line
+// per header, the same plain-text style the TLS cert fields use
+// (joinToString("\n")). A line without a colon is ignored on parse.
+internal fun formatHeadersForEditor(headers: Map<String, String>?): String {
+    return headers?.entries?.joinToString("\n") { (name, value) -> "$name: $value" } ?: ""
+}
+
+internal fun parseHeadersFromEditor(text: String): Map<String, String>? {
+    val values = text.lines().mapNotNull { line ->
+        val idx = line.indexOf(':')
+        if (idx <= 0) return@mapNotNull null
+        val name = line.substring(0, idx).trim()
+        val value = line.substring(idx + 1).trim()
+        if (name.isEmpty()) null else name to value
+    }.toMap()
+    return values.takeIf { it.isNotEmpty() }
+        ?.mapValues { (_, value) -> listOf(value) }
+        ?.asHttpHeaderMap()
+}
+
+// Applies update to the XHTTP downloadSettings block, creating it when
+// needed and dropping it entirely when every field ends up empty, so a
+// node without download settings stays clean (auto + Reality then
+// resolves to stream-one, not stream-up).
+internal fun updateDownloadSettings(
+    current: XHTTPDownloadSettings?,
+    update: (XHTTPDownloadSettings) -> XHTTPDownloadSettings
+): XHTTPDownloadSettings? {
+    val updated = update(current ?: XHTTPDownloadSettings())
+    return if (updated.path == null && updated.headers == null && updated.server == null &&
+        updated.serverPort == null && updated.tls == null
+    ) {
+        null
+    } else {
+        updated
+    }
+}
+
+// Applies update to the download side's TLS block. Clearing the server
+// also clears the TLS block (see the server field below): without a
+// separate download server there is no independent TLS identity.
+internal fun updateDownloadTls(
+    current: XHTTPDownloadSettings?,
+    update: (TlsConfig) -> TlsConfig
+): XHTTPDownloadSettings? {
+    val settings = current ?: XHTTPDownloadSettings()
+    val updatedTls = update(settings.tls ?: TlsConfig(enabled = true))
+    return updateDownloadSettings(settings) { it.copy(tls = updatedTls) }
 }
 
 internal fun updateTransportTypeForEditor(transport: TransportConfig, newType: String): TransportConfig {
@@ -492,7 +545,7 @@ fun NodeDetailScreen(
                                 EditableSelectionItem(
                                     title = stringResource(R.string.node_detail_xhttp_mode),
                                     value = transport.mode ?: "auto",
-                                    options = listOf("auto", "stream-one", "packet-up"),
+                                    options = listOf("auto", "stream-one", "packet-up", "stream-up", "stream-down"),
                                     icon = Icons.Rounded.Tune,
                                     onValueChange = {
                                         editingOutbound = outbound.copy(transport = transport.copy(mode = it))
@@ -573,6 +626,261 @@ fun NodeDetailScreen(
                                             editingOutbound = outbound.copy(transport = transport.copy(noSSEHeader = it))
                                         }
                                     )
+                                    // G4/G5 downloadSettings：配上 path / headers
+                                    // 后 auto + Reality 走 stream-up；再配 server
+                                    // 就能把下载指到另一台服务器（带独立 TLS /
+                                    // Reality）。留空 = 没有下载设置。
+                                    val downloadSettings = transport.downloadSettings
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_download_path),
+                                        value = downloadSettings?.path ?: "",
+                                        icon = Icons.Rounded.Route,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(
+                                                    downloadSettings = updateDownloadSettings(downloadSettings) { settings ->
+                                                        settings.copy(path = it.ifBlank { null })
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_download_headers),
+                                        value = formatHeadersForEditor(downloadSettings?.headers),
+                                        icon = Icons.Rounded.Title,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(
+                                                    downloadSettings = updateDownloadSettings(downloadSettings) { settings ->
+                                                        settings.copy(headers = parseHeadersFromEditor(it))
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_download_server),
+                                        value = downloadSettings?.server ?: "",
+                                        icon = Icons.Rounded.Language,
+                                        onValueChange = { server ->
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(
+                                                    downloadSettings = updateDownloadSettings(downloadSettings) { settings ->
+                                                        if (server.isBlank()) {
+                                                            // 清掉服务器时一并清掉端口与独立
+                                                            // TLS：没有另一台服务器就没有
+                                                            // 独立的 TLS 身份。
+                                                            settings.copy(server = null, serverPort = null, tls = null)
+                                                        } else {
+                                                            settings.copy(server = server.trim())
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    )
+                                    if (!downloadSettings?.server.isNullOrBlank()) {
+                                        EditableTextItem(
+                                            title = stringResource(R.string.node_detail_xhttp_download_server_port),
+                                            value = downloadSettings?.serverPort?.toString() ?: "",
+                                            icon = Icons.Rounded.Numbers,
+                                            onValueChange = {
+                                                editingOutbound = outbound.copy(
+                                                    transport = transport.copy(
+                                                        downloadSettings = updateDownloadSettings(downloadSettings) { settings ->
+                                                            settings.copy(serverPort = it.toIntOrNull())
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        )
+                                        SettingSwitchItem(
+                                            title = stringResource(R.string.node_detail_xhttp_download_tls),
+                                            checked = downloadSettings?.tls?.enabled == true,
+                                            icon = Icons.Rounded.Lock,
+                                            onCheckedChange = { enabled ->
+                                                editingOutbound = outbound.copy(
+                                                    transport = transport.copy(
+                                                        downloadSettings = if (enabled) {
+                                                            updateDownloadTls(downloadSettings) { tls ->
+                                                                tls.copy(enabled = true)
+                                                            }
+                                                        } else {
+                                                            updateDownloadSettings(downloadSettings) { settings ->
+                                                                settings.copy(tls = TlsConfig(enabled = false))
+                                                            }
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        )
+                                        if (downloadSettings?.tls?.enabled == true) {
+                                            EditableTextItem(
+                                                title = stringResource(R.string.node_detail_xhttp_download_sni),
+                                                value = downloadSettings?.tls?.serverName ?: "",
+                                                icon = Icons.Rounded.Dns,
+                                                onValueChange = {
+                                                    editingOutbound = outbound.copy(
+                                                        transport = transport.copy(
+                                                            downloadSettings = updateDownloadTls(downloadSettings) { tls ->
+                                                                tls.copy(serverName = it.ifBlank { null })
+                                                            }
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                            EditableTextItem(
+                                                title = stringResource(R.string.node_detail_xhttp_download_reality_public_key),
+                                                value = downloadSettings?.tls?.reality?.publicKey ?: "",
+                                                icon = Icons.Rounded.Key,
+                                                onValueChange = { publicKey ->
+                                                    editingOutbound = outbound.copy(
+                                                        transport = transport.copy(
+                                                            downloadSettings = updateDownloadTls(downloadSettings) { tls ->
+                                                                if (publicKey.isBlank()) {
+                                                                    // 公钥清掉 = 不用 Reality。
+                                                                    tls.copy(reality = null)
+                                                                } else {
+                                                                    // Reality 必须配 uTLS：没有就
+                                                                    // 默认 chrome 指纹，内核不再
+                                                                    // 另外补。
+                                                                    val reality = (tls.reality ?: RealityConfig(enabled = true))
+                                                                        .copy(enabled = true, publicKey = publicKey.trim())
+                                                                    val utls = tls.utls?.takeIf { it.enabled == true }
+                                                                        ?: UtlsConfig(enabled = true, fingerprint = "chrome")
+                                                                    tls.copy(reality = reality, utls = utls)
+                                                                }
+                                                            }
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                            EditableTextItem(
+                                                title = stringResource(R.string.node_detail_xhttp_download_reality_short_id),
+                                                value = downloadSettings?.tls?.reality?.shortId ?: "",
+                                                icon = Icons.Rounded.Key,
+                                                onValueChange = {
+                                                    editingOutbound = outbound.copy(
+                                                        transport = transport.copy(
+                                                            downloadSettings = updateDownloadTls(downloadSettings) { tls ->
+                                                                val reality = (tls.reality ?: RealityConfig(enabled = true))
+                                                                    .copy(shortId = it.ifBlank { null })
+                                                                tls.copy(reality = reality)
+                                                            }
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                    // G6 placement：会话 ID / 序号 / 上行数据的
+                                    // 位置与键名。空 = 默认（path / body，
+                                    // 键名按 Xray 默认）。
+                                    EditableSelectionItem(
+                                        title = stringResource(R.string.node_detail_xhttp_session_placement),
+                                        value = transport.sessionIDPlacement ?: "path",
+                                        options = listOf("path", "query", "header", "cookie"),
+                                        icon = Icons.Rounded.Tune,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(sessionIDPlacement = it))
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_session_key),
+                                        value = transport.sessionIDKey ?: "",
+                                        icon = Icons.Rounded.Title,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(sessionIDKey = it.ifBlank { null }))
+                                        }
+                                    )
+                                    EditableSelectionItem(
+                                        title = stringResource(R.string.node_detail_xhttp_seq_placement),
+                                        value = transport.seqPlacement ?: "path",
+                                        options = listOf("path", "query", "header", "cookie"),
+                                        icon = Icons.Rounded.Tune,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(seqPlacement = it))
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_seq_key),
+                                        value = transport.seqKey ?: "",
+                                        icon = Icons.Rounded.Title,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(seqKey = it.ifBlank { null }))
+                                        }
+                                    )
+                                    EditableSelectionItem(
+                                        title = stringResource(R.string.node_detail_xhttp_uplink_data_placement),
+                                        value = transport.uplinkDataPlacement ?: "body",
+                                        options = listOf("body", "header", "cookie", "auto"),
+                                        icon = Icons.Rounded.Tune,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(uplinkDataPlacement = it))
+                                        }
+                                    )
+                                    EditableTextItem(
+                                        title = stringResource(R.string.node_detail_xhttp_uplink_data_key),
+                                        value = transport.uplinkDataKey ?: "",
+                                        icon = Icons.Rounded.Title,
+                                        onValueChange = {
+                                            editingOutbound = outbound.copy(transport = transport.copy(uplinkDataKey = it.ifBlank { null }))
+                                        }
+                                    )
+                                    // G10 XPadding obfs 模式：打开后按配好的
+                                    // 位置 / 键名 / 请求头生成填充，方法默认
+                                    // repeat-x。关掉 = 现有 Referer 模式。
+                                    SettingSwitchItem(
+                                        title = stringResource(R.string.node_detail_xhttp_padding_obfs_mode),
+                                        checked = transport.xPaddingObfsMode == true,
+                                        icon = Icons.Rounded.Merge,
+                                        onCheckedChange = { enabled ->
+                                            editingOutbound = outbound.copy(
+                                                transport = transport.copy(
+                                                    xPaddingObfsMode = enabled,
+                                                    xPaddingPlacement = if (enabled) transport.xPaddingPlacement ?: "query" else transport.xPaddingPlacement,
+                                                    xPaddingKey = if (enabled) transport.xPaddingKey ?: "x_padding" else transport.xPaddingKey
+                                                )
+                                            )
+                                        }
+                                    )
+                                    if (transport.xPaddingObfsMode == true) {
+                                        EditableSelectionItem(
+                                            title = stringResource(R.string.node_detail_xhttp_padding_method),
+                                            value = transport.xPaddingMethod ?: "repeat-x",
+                                            options = listOf("repeat-x", "tokenish"),
+                                            icon = Icons.Rounded.Tune,
+                                            onValueChange = {
+                                                editingOutbound = outbound.copy(transport = transport.copy(xPaddingMethod = it))
+                                            }
+                                        )
+                                        EditableSelectionItem(
+                                            title = stringResource(R.string.node_detail_xhttp_padding_placement),
+                                            value = transport.xPaddingPlacement ?: "query",
+                                            options = listOf("query", "header", "cookie", "queryInHeader"),
+                                            icon = Icons.Rounded.Tune,
+                                            onValueChange = {
+                                                editingOutbound = outbound.copy(transport = transport.copy(xPaddingPlacement = it))
+                                            }
+                                        )
+                                        EditableTextItem(
+                                            title = stringResource(R.string.node_detail_xhttp_padding_key),
+                                            value = transport.xPaddingKey ?: "",
+                                            icon = Icons.Rounded.Title,
+                                            onValueChange = {
+                                                editingOutbound = outbound.copy(transport = transport.copy(xPaddingKey = it.ifBlank { null }))
+                                            }
+                                        )
+                                        EditableTextItem(
+                                            title = stringResource(R.string.node_detail_xhttp_padding_header),
+                                            value = transport.xPaddingHeader ?: "",
+                                            icon = Icons.Rounded.Title,
+                                            onValueChange = {
+                                                editingOutbound = outbound.copy(transport = transport.copy(xPaddingHeader = it.ifBlank { null }))
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

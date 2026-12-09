@@ -6,9 +6,11 @@ import android.util.Log
 import com.google.gson.Gson
 import com.mubox.app.model.EchConfig
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UInt32JsonAdapter
 import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
+import com.mubox.app.model.XHTTPDownloadSettings
 
 @Suppress("TooManyFunctions", "LargeClass")
 class NodeLinkParser(internal val gson: Gson) {
@@ -111,6 +113,36 @@ class NodeLinkParser(internal val gson: Gson) {
             else -> raw?.toString()?.toLongOrNull()
         }
 
+        // G4/G5 downloadSettings：链接参数名用 Xray 的字段名
+        // downloadSettings，值是 XHTTPDownloadSettings 的 JSON（导出
+        // 时同样写这个参数）。JSON 坏了直接抛错，不静默丢配置。
+        val downloadSettingsRaw = value("downloadSettings")
+        val parsedDownloadSettings = when (downloadSettingsRaw) {
+            null -> null
+            is String -> downloadSettingsRaw.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching {
+                    gson.fromJson(raw, XHTTPDownloadSettings::class.java)
+                }.getOrElse { cause ->
+                    throw IllegalArgumentException("Invalid downloadSettings JSON in xhttp link", cause)
+                }
+            }
+            // 结构化来源（JSON 配置导入）直接给对象时先转 JSON 再解析。
+            else -> runCatching {
+                gson.fromJson(gson.toJson(downloadSettingsRaw), XHTTPDownloadSettings::class.java)
+            }.getOrElse { cause ->
+                throw IllegalArgumentException("Invalid downloadSettings value in xhttp link", cause)
+            }
+        }
+        // 空对象 {} 解析出来 5 个字段全空：Go 侧 options.DownloadSettings
+        // != nil 即判 stream-up，会把 auto+Reality 从 stream-one 误翻成
+        // stream-up；全空的 tls {} 同理会让下载腿走明文。所以这里归一为
+        // null（与导出端的 hasValue 守门对称），只留真正有内容的块。
+        val downloadSettings = parsedDownloadSettings?.takeIf { ds ->
+            !ds.path.isNullOrBlank() || !ds.headers.isNullOrEmpty() ||
+                !ds.server.isNullOrBlank() || ds.serverPort != null ||
+                (ds.tls != null && ds.tls != TlsConfig())
+        }
+
         return TransportConfig(
             type = "xhttp",
             path = path.orEmpty().ifBlank { "/" },
@@ -121,7 +153,22 @@ class NodeLinkParser(internal val gson: Gson) {
             scMinPostsIntervalMs = longValue("scMinPostsIntervalMs"),
             scMaxBufferedPosts = longValue("scMaxBufferedPosts"),
             noGRPCHeader = parseBooleanFlag(value("noGRPCHeader")?.toString()),
-            noSSEHeader = parseBooleanFlag(value("noSSEHeader")?.toString())
+            noSSEHeader = parseBooleanFlag(value("noSSEHeader")?.toString()),
+            downloadSettings = downloadSettings,
+            // G6 placement / G10 obfs：参数名用 Xray config.proto 的
+            // 字段名（camelCase）。值不合规不由这里拦，内核
+            // NewClient 校验时报出来。
+            sessionIDPlacement = value("sessionIDPlacement")?.toString()?.takeIf { it.isNotBlank() },
+            sessionIDKey = value("sessionIDKey")?.toString()?.takeIf { it.isNotBlank() },
+            seqPlacement = value("seqPlacement")?.toString()?.takeIf { it.isNotBlank() },
+            seqKey = value("seqKey")?.toString()?.takeIf { it.isNotBlank() },
+            uplinkDataPlacement = value("uplinkDataPlacement")?.toString()?.takeIf { it.isNotBlank() },
+            uplinkDataKey = value("uplinkDataKey")?.toString()?.takeIf { it.isNotBlank() },
+            xPaddingObfsMode = parseBooleanFlag(value("xPaddingObfsMode")?.toString()),
+            xPaddingPlacement = value("xPaddingPlacement")?.toString()?.takeIf { it.isNotBlank() },
+            xPaddingKey = value("xPaddingKey")?.toString()?.takeIf { it.isNotBlank() },
+            xPaddingHeader = value("xPaddingHeader")?.toString()?.takeIf { it.isNotBlank() },
+            xPaddingMethod = value("xPaddingMethod")?.toString()?.takeIf { it.isNotBlank() }
         )
     }
 
