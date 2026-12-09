@@ -37,7 +37,7 @@ does not conflict with these replacements.
 
 - **Client only.** VLESS / Trojan outbounds dial an XHTTP session; no server
   listener is compiled in.
-- Modes implemented: `packet-up`, `stream-up`, `stream-one`, `stream-down`.
+- Modes implemented: `packet-up`, `stream-up`, `stream-one`.
   `auto` / empty resolves by mihomo EffectiveMode (REALITY without a
   download-settings block means `stream-one`, otherwise `packet-up`); an
   explicit mode always wins. Unknown modes fail fast with a clear error.

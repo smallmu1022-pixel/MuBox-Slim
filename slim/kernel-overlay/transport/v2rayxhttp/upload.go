@@ -415,10 +415,10 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 	return conn, nil
 }
 
-// dialDownloadWithUpload opens the download stream first. When packetUp is
-// true the upload side is a packetWriter that buffers writes and emits
-// ordered POST packets; stream-down mode has no client upload channel.
-func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, packetUp bool) (net.Conn, error) {
+// dialDownloadWithUpload opens the download stream first (packet-up mode).
+// The upload side is a packetWriter that buffers writes and emits ordered
+// POST packets.
+func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (net.Conn, error) {
 	download, entry, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -431,11 +431,6 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string, p
 		downloadPool = c.downloadPool
 	}
 	onTransportError := func() { downloadPool.markBrokenEntry(entry) }
-	if !packetUp {
-		conn := newXHTTPConn(c.serverAddr, download, nil, nil)
-		conn.onTransportError = onTransportError
-		return conn, nil
-	}
 	maxPost := int(c.options.SCMaxEachPostBytes)
 	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
 	buffered := int(c.options.SCMaxBufferedPosts)

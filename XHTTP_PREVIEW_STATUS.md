@@ -27,14 +27,14 @@ CI 固定编译 sing-box `v1.15.0-alpha.16`，上游 `transport/v2ray/transport.
 | `constant/v2ray.go` | 新增 `V2RayTransportTypeXHTTP = "xhttp"` 常量。 |
 | `option/v2ray_transport.go` | 新增 `V2RayXHTTPOptions`，并接入传输 JSON 联合体的序列化、反序列化与 schema 变体。 |
 | `transport/v2ray/transport.go` | 客户端注册表接入 `xhttp`；服务端构造返回明确的不支持错误。 |
-| `transport/v2rayxhttp/` | 客户端传输：会话 URL / Host / 头部解析，`packet-up`、`stream-up`、`stream-one`、`stream-down` 模式，下载流与上传管道的 `net.Conn` 适配，分块上传循环。 |
+| `transport/v2rayxhttp/` | 客户端传输：会话 URL / Host / 头部解析，`packet-up`、`stream-up`、`stream-one` 模式，下载流与上传管道的 `net.Conn` 适配，分块上传循环。 |
 | `transport/v2rayxhttp/packet.go` | packet-up 上传重写：单 flusher goroutine、互斥锁/条件变量串行化与背压、有序 seq、失败重试不丢包。 |
 | `transport/v2rayxhttp/reality.go` / `reality_no_utls.go` | REALITY 判定：对传入的 `tls.Config` 做 `*tls.RealityClientConfig` 类型断言（with_utls 构建；无该 tag 时恒为 false）。 |
 | `transport/v2rayxhttp/*_test.go`、`option/v2ray_transport_xhttp_test.go` | Go 单元测试：EffectiveMode、请求填充、packet writer、conn deadline、options JSON 往返。本地无 Go 1.26.11，未编译运行，需 CI 验证。 |
 
 ### EffectiveMode（模式归一化，mihomo 一致）
 
-- 显式配置 `stream-one` / `stream-up` / `packet-up` / `stream-down` 时以配置为准。
+- 显式配置 `stream-one` / `stream-up` / `packet-up` 时以配置为准。
 - `auto` / 空值时：非 REALITY 且无下载侧独立配置 → `packet-up`；REALITY 且无下载侧配置 → 优先 `stream-one`；REALITY 且有 download-settings → `stream-up`。
 - download-settings 目前不存在，先按“无”处理，`stream-up` 只走显式配置；REALITY 由传入的 `tls.Config` 识别，无需新增 option 字段，Kotlin 侧无需改动。
 - HTTP/2 按 TLS ALPN 协商（TLS 且 ALPN 为空时默认 `h2`；显式 `http/1.1` 时走 HTTP/1.1），不把 NextProtos 写死成 `http/1.1`。
@@ -172,3 +172,13 @@ SNI、uTLS 指纹、HTTP/2 或 HTTP/3 选择、CDN/443 反代、节点 IP 质量
 
 - stream-up 未在真机验证、stream-down 无上行通道（VLESS 代理用不了），
   手动选择只留实际能用的两档：auto、stream-one、packet-up。
+
+## stream-down 删除、stream-up 移出模式下拉（2026-12-10 凌晨，刘要求）
+
+- stream-down 从 Go 代码和 UI 一起删除：`ModeStreamDown` 常量、`NewClient`
+  的模式校验、`DialContext` 的默认分支、`dialDownloadWithUpload` 的
+  `packetUp` 参数及无上行通道分支、`client_test.go` 的对应测试用例全部
+  删除；显式配置 `stream-down` 现在报 `unsupported mode`。
+- stream-up 只从节点详情页的模式下拉删除（用户不能手动选），`effectiveMode`
+  里 auto + Reality + download-settings 走 stream-up 的逻辑保留，
+  `dialStreamUp` 和 downloadSettings 相关代码不动。

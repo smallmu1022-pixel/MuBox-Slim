@@ -134,7 +134,7 @@ type V2RayHTTPUpgradeOptions struct {
 type V2RayXHTTPOptions struct {
 	Host badoption.Listable[string] `json:"host,omitempty"`
 	Path string                     `json:"path,omitempty"`
-	// Mode is one of "packet-up", "stream-up", "stream-one", "stream-down".
+	// Mode is one of "packet-up", "stream-up", "stream-one".
 	// Empty or "auto" is resolved by effectiveMode (mihomo EffectiveMode):
 	// an explicit mode always wins; otherwise REALITY without a
 	// download-settings block means stream-one, REALITY with one means
