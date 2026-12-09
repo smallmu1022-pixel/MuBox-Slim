@@ -136,6 +136,19 @@ object AppUpdateChecker {
             }
 
             if (isNewer) {
+                // 门控：API 兜底只在发布已带 APK 资产时才通知。release-apk.yml
+                // 是先建 release 页、再上传 APK + version.json 的：发布页一上线
+                // API 就能看到新 tag，但 APK 还没传上去，此时 version.json
+                // 404（主通道拿不到）而 API 兜底会误判为有更新——v1.2.4 发布
+                // 时手机就是这样提前弹窗的（很多用户反馈）。没 APK 就说明
+                // 构建还没完成，返回 UpToDate 静默等待，下次检查时
+                // version.json 已就绪会走主通道正常通知。旧发布（v1.0.8 之前
+                // 无 version.json）本来就有 APK 资产，不受影响。
+                val asset = selectAssetForDevice(release.assets)
+                if (asset == null) {
+                    Log.i(TAG, "Release $latestVersion has no APK asset yet, skipping notification until the build is uploaded")
+                    return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                }
                 Log.i(TAG, "New version available: $latestVersion")
                 return@withContext UpdateCheckResult.UpdateAvailable(
                     currentVersion = currentVersion,
@@ -143,7 +156,7 @@ object AppUpdateChecker {
                     latestVersionCode = releaseVersionCode,
                     releaseUrl = release.htmlUrl,
                     releaseNotes = cleanReleaseNotes(release.body),
-                    asset = selectAssetForDevice(release.assets)
+                    asset = asset
                 )
             } else {
                 Log.d(TAG, "Already on latest version")

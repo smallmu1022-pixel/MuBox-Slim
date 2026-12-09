@@ -400,7 +400,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// targets another server, and with TLS set it uses its own TLS /
 	// Reality config built here (tls.NewClient, the same call the
 	// sing-box sip003 transport uses to build a second client config).
-	var downloadPool *transportPool
+	var downloadRoundTripper func() http.RoundTripper
 	downloadPath := ""
 	var downloadHeaders http.Header
 	downloadURL := requestURL
@@ -460,7 +460,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 				}
 			}
 		}
-		downloadPool = newTransportPool(newRoundTripperFor(downloadTLSConfig), nil)
+		downloadRoundTripper = newRoundTripperFor(downloadTLSConfig)
 	}
 
 	client := &Client{
@@ -474,25 +474,52 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		options:            options,
 		uplinkMethod:       uplinkMethod,
 		padding:            padding,
-		downloadPool:       downloadPool,
 		downloadPath:       downloadPath,
 		downloadHeaders:    downloadHeaders,
 		downloadURL:        downloadURL,
 		downloadHost:       downloadHost,
 		streamUpServerSecs: streamUpServerSecs,
 	}
-	// The main pool gets a standby (G1); the download pool does not, to
-	// keep it simple. Built after the struct so the warm function can
-	// use the finished Client (session URL, headers, context). Tests
-	// build clients with a nil dialer; a warm probe would panic dialing
-	// through it, so only attach the warmer when a real dialer exists.
+	// Both pools get Xmux warming (full Xmux, not just the main pool):
+	// the download pool used to be created with a nil warm (v1.2.4),
+	// which left downloads with no standby at all while the main pool
+	// had one. Built after the struct so the warm functions can use
+	// the finished Client (session URL, headers, context). Tests build
+	// clients with a nil dialer; a warm probe would panic dialing
+	// through it, so only attach the warmers when a real dialer exists.
 	// Production always passes a dialer.
 	warm := client.warmStandby
 	if dialer == nil {
 		warm = nil
 	}
 	client.httpClient = newTransportPool(newRoundTripper, warm)
+	if options.DownloadSettings != nil {
+		dlWarm := client.warmDownloadStandby
+		if dialer == nil {
+			dlWarm = nil
+		}
+		client.downloadPool = newTransportPool(downloadRoundTripper, dlWarm)
+	}
 	return client, nil
+}
+
+// warmProbe issues a light GET on a raw client with a 5 s timeout and
+// closes the body without draining. Any HTTP status counts as success —
+// headers arriving proves the H2 connection is established. It never
+// goes through pool.Do (that would recurse into pickLocked), and it
+// uses c.ctx with a timeout so a cancelled Client aborts the probe
+// instead of blocking.
+func (c *Client) warmProbe(raw *http.Client, request *http.Request) error {
+	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+	defer cancel()
+	resp, err := raw.Do(request.WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	// Headers arrived: the H2 connection is established. Close the body
+	// without draining; see the comment above.
+	_ = resp.Body.Close()
+	return nil
 }
 
 // warmStandby warms one raw client for the pool standby: a light GET to
@@ -511,20 +538,32 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 // into pickLocked), and it uses c.ctx with a timeout so a cancelled
 // Client aborts the probe instead of blocking.
 func (c *Client) warmStandby(raw *http.Client) error {
-	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-	defer cancel()
 	request, err := c.buildRequest(http.MethodGet, c.sessionURL("", 0, false), nil, false)
 	if err != nil {
 		return err
 	}
-	resp, err := raw.Do(request.WithContext(ctx))
+	return c.warmProbe(raw, request)
+}
+
+// warmDownloadStandby warms one raw client for the DOWNLOAD pool: a
+// light GET to the download base path, using the download leg's URL,
+// headers and host (which may point at a different server than the
+// main leg). Same 5 s timeout and headers-only success as warmStandby.
+// The download pool used to be created with a nil warm (v1.2.4), which
+// left downloads with no standby at all; full Xmux gives the download
+// pool the same pre-warmed 3-entry rotation as the main pool.
+func (c *Client) warmDownloadStandby(raw *http.Client) error {
+	// Same base path as openDownload: the DownloadSettings path, or
+	// the main XHTTP path when no download path is configured.
+	downloadBasePath := c.downloadPath
+	if downloadBasePath == "" {
+		downloadBasePath = c.requestURL.Path
+	}
+	request, err := c.buildRequestWithMeta(http.MethodGet, c.downloadSessionURL(downloadBasePath, "", 0, false), nil, false, c.downloadHeaders, c.downloadHost, "", "", false)
 	if err != nil {
 		return err
 	}
-	// Headers arrived: the H2 connection is established. Close the body
-	// without draining; see the comment above.
-	_ = resp.Body.Close()
-	return nil
+	return c.warmProbe(raw, request)
 }
 
 // parseDownloadServerAddr resolves a download_settings server value
@@ -1180,7 +1219,9 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 		c.applyUplinkPayload(request, payload, placement)
 	}
 	request = request.WithContext(reqCtx)
-	resp, err := c.httpClient.Do(request)
+	// postPacket is a fire-and-forget upload: no long-lived stream is
+	// kept, so the entry it used needs no per-entry error binding.
+	resp, _, err := c.httpClient.Do(request)
 	if err != nil {
 		return E.Cause(err, "xhttp upload packet")
 	}
