@@ -85,6 +85,13 @@ jobs:
           cd sing-box
           git apply ../slim/kernel-slim.patch
 
+      - name: Run Go overlay tests
+        working-directory: sing-box
+        run: |
+          set -euo pipefail
+          go vet ./transport/v2rayxhttp/ ./option/
+          go test ./transport/v2rayxhttp/ ./option/
+
       - name: Install gomobile
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
