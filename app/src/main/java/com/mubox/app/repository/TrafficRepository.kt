@@ -330,6 +330,26 @@ internal fun isTrafficDateOnOrAfterWeekStart(
     return dateMillis >= weekStartMillis
 }
 
+/**
+ * 自然月清除的保留判断（刘 2026-12-10 决定）：每日记录只保留当月，
+ * 每月 1 号清除上个月及更早的记录。dateKey 是 "YYYY-M-D"
+ *（getTodayKey 生成，不补零）；monthKey 是 "YYYY-M"
+ *（getCurrentMonthKey 生成）。月份用 toIntOrNull 解析后比较，
+ * 所以 "2026-07-11" 这类补零写法也能正确匹配。无法解析的 key
+ * 一律保留（防御性：不删不认识的东西，和旧的 60 天实现一致）。
+ * 时区：两边都用设备本地时区（Calendar.getInstance() 默认时区），
+ * 月边界以本地时间为准。
+ * 注意：本周跨月时，上月那几天会被清掉，本周视图在月初几天会缺失，
+ * 这是自然月清除的已知取舍——只保留当月，不为本周破例。
+ */
+internal fun isTrafficDateInMonth(dateKey: String, monthKey: String): Boolean {
+    val parts = dateKey.split("-")
+    if (parts.size != 3) return true
+    val year = parts[0].toIntOrNull() ?: return true
+    val month = parts[1].toIntOrNull() ?: return true
+    return "$year-$month" == monthKey
+}
+
 /** 统计周期的起始毫秒（本地时区）。ALL_TIME 没有固定起点，调用方自行定窗口。 */
 internal fun trafficPeriodStartMillis(
     period: TrafficPeriod,
@@ -955,18 +975,21 @@ class TrafficRepository private constructor(context: Context) {
         return shouldReset
     }
 
+    /**
+     * 自然月清除（刘 2026-12-10 决定）：每日记录只保留当月，每月 1 号
+     * 删除上个月及更早的记录。触发点不变，仍是快照加载时
+     *（loadSnapshotLocked）和落盘合并后（persistCurrentSnapshot）；
+     * 内存里的记录在月边界后的第一个保存周期（亮屏 30 秒/灭屏 120 秒）
+     * 内即清；磁盘文件在下次 load() 时由 transform != snapshot 的
+     * 写回一并清理（下次启动即缩库）。当月记录、总计（all-time 累计表）、
+     * 月统计归零逻辑（monthKey 门控）都不动；本月汇总只读当月记录，
+     * 保留期覆盖整个本月，无影响。
+     */
     private fun removeExpiredDailyRecords(
         records: Map<String, DailyTrafficRecord>
     ): Map<String, DailyTrafficRecord> {
-        val cutoff = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -60) }.timeInMillis
-        return records.filterKeys { dateKey ->
-            runCatching {
-                val parts = dateKey.split("-")
-                parts.size != 3 || Calendar.getInstance().apply {
-                    set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
-                }.timeInMillis >= cutoff
-            }.getOrDefault(true)
-        }
+        val currentMonthKey = getCurrentMonthKey()
+        return records.filterKeys { dateKey -> isTrafficDateInMonth(dateKey, currentMonthKey) }
     }
 
     fun saveStats() {
@@ -1471,8 +1494,8 @@ class TrafficRepository private constructor(context: Context) {
         // 本月各节点、总计都从按日记录汇总（和本周口径一致），不再读 trafficMap：
         // trafficMap 是月度汇总 map，只在 merge/load 的 monthKey 门控下维护，
         // 旧快照交接时可能被门控丢掉（本月页只剩装新版后 20 分钟的 2.3 MB，
-        // 12 月 1–4 日的历史没了），而按日记录没有 monthKey 门控、保留 60 天，
-        // 覆盖整个自然月，是更可靠的本月来源。只改本月的读路径，:bg 的记录
+        // 12 月 1–4 日的历史没了），而按日记录没有 monthKey 门控、只保留当月
+        //（每月 1 号清除上月及更早记录），覆盖整个本月，是更可靠的本月来源。只改本月的读路径，:bg 的记录
         // 路径（addTraffic / mergeDeltas）不动；汇总口径与原来一致：同一批
         // 连接事件同时写进 trafficMap 与按日记录，所以 daily 求和等于
         // trafficMap 完好时的数。修完后本月页总计会变成真正的 12 月总量
@@ -1539,7 +1562,7 @@ class TrafficRepository private constructor(context: Context) {
 
     /**
      * 指定周期的分应用直连 / 代理汇总。TODAY / WEEK / MONTH 从按日记录里按
-     * 日期聚合（按日记录保留 60 天，覆盖本周、本月）；ALL_TIME 读累计表。
+     * 日期聚合（按日记录只保留当月；本周跨月时上月那几天不计入）；ALL_TIME 读累计表。
      */
     fun getAppTrafficSummary(period: TrafficPeriod): AppTrafficSummary {
         return synchronized(statsLock) {
