@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.DrawerState
@@ -150,11 +149,6 @@ fun AppDrawer(
         DrawerEntry(Screen.TunSettings.route, stringResource(R.string.tun_settings_title), Icons.Rounded.VpnKey, topLevel = false)
     )
 
-    val rulesEntries = listOf(
-        DrawerEntry(Screen.RuleSets.route, stringResource(R.string.rulesets_title), Icons.Rounded.Sync, topLevel = false),
-        DrawerEntry(Screen.CustomRules.route, stringResource(R.string.custom_rules_title), Icons.Rounded.Language, topLevel = false)
-    )
-
     val toolsEntries = listOf(
         DrawerEntry(Screen.ConnectionInfo.route, stringResource(R.string.connection_info_title), Icons.Rounded.SwapVert, topLevel = false),
         DrawerEntry(Screen.Diagnostics.route, stringResource(R.string.diagnostics_title), Icons.Rounded.BugReport, topLevel = false),
@@ -257,17 +251,6 @@ fun AppDrawer(
 
             DrawerSection(title = "网络")
             networkEntries.forEach { entry ->
-                DrawerRow(
-                    entry = entry,
-                    currentRoute = currentRoute,
-                    onClick = { onEntryClick(entry) }
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            DrawerSection(title = "规则")
-            rulesEntries.forEach { entry ->
                 DrawerRow(
                     entry = entry,
                     currentRoute = currentRoute,
