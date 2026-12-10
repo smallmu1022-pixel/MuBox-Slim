@@ -25,6 +25,7 @@ import androidx.navigation.compose.composable
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mubox.app.ui.screens.AddNodeScreen
 import com.mubox.app.ui.screens.AboutScreen
+import com.mubox.app.ui.screens.BackupRestoreScreen
 import com.mubox.app.ui.screens.DashboardScreen
 import com.mubox.app.ui.screens.NodeProtocolSelectScreen
 import com.mubox.app.ui.screens.NodesScreen
@@ -87,6 +88,7 @@ sealed class Screen(val route: String) {
     object TrafficStats : Screen("traffic_stats")
     object ConnectionInfo : Screen("connection_info")
     object About : Screen("about")
+    object BackupRestore : Screen("backup_restore")
 }
 
 const val NAV_ANIMATION_DURATION = 280
@@ -487,5 +489,12 @@ fun AppNavigation(
             popEnterTransition = popEnterTransition,
             popExitTransition = popExitTransition
         ) { AboutScreen(navController) }
+        composable(
+            route = Screen.BackupRestore.route,
+            enterTransition = enterTransition,
+            exitTransition = exitTransition,
+            popEnterTransition = popEnterTransition,
+            popExitTransition = popExitTransition
+        ) { BackupRestoreScreen(navController) }
     }
 }

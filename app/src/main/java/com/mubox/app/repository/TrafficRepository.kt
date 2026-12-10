@@ -191,10 +191,7 @@ data class AppTrafficSummary(
 )
 
 enum class TrafficPeriod {
-    TODAY,
-    THIS_WEEK,
-    THIS_MONTH,
-    ALL_TIME
+    TODAY
 }
 
 data class TrafficSummary(
@@ -292,44 +289,6 @@ private fun nextTrafficGenerationAfter(generation: Long): Long {
     return if (generation == Long.MAX_VALUE) Long.MAX_VALUE else generation + 1L
 }
 
-internal fun trafficWeekStartMillis(
-    nowMillis: Long,
-    timeZone: TimeZone = TimeZone.getDefault(),
-    firstDayOfWeek: Int = Calendar.getInstance(timeZone).firstDayOfWeek
-): Long {
-    require(firstDayOfWeek in Calendar.SUNDAY..Calendar.SATURDAY)
-    val calendar = Calendar.getInstance(timeZone)
-    calendar.firstDayOfWeek = firstDayOfWeek
-    calendar.timeInMillis = nowMillis
-    calendar.set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
-    calendar.set(Calendar.HOUR_OF_DAY, 0)
-    calendar.set(Calendar.MINUTE, 0)
-    calendar.set(Calendar.SECOND, 0)
-    calendar.set(Calendar.MILLISECOND, 0)
-    return calendar.timeInMillis
-}
-
-internal fun isTrafficDateOnOrAfterWeekStart(
-    dateKey: String,
-    weekStartMillis: Long,
-    timeZone: TimeZone = TimeZone.getDefault()
-): Boolean {
-    val parts = dateKey.split("-")
-    if (parts.size != 3) return false
-    val year = parts[0].toIntOrNull() ?: return false
-    val month = parts[1].toIntOrNull() ?: return false
-    val day = parts[2].toIntOrNull() ?: return false
-    val dateMillis = runCatching {
-        Calendar.getInstance(timeZone).apply {
-            clear()
-            isLenient = false
-            set(year, month - 1, day, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-    }.getOrNull() ?: return false
-    return dateMillis >= weekStartMillis
-}
-
 /**
  * 自然月清除的保留判断（刘 2026-12-10 决定）：每日记录只保留当月，
  * 每月 1 号清除上个月及更早的记录。dateKey 是 "YYYY-M-D"
@@ -339,8 +298,8 @@ internal fun isTrafficDateOnOrAfterWeekStart(
  * 一律保留（防御性：不删不认识的东西，和旧的 60 天实现一致）。
  * 时区：两边都用设备本地时区（Calendar.getInstance() 默认时区），
  * 月边界以本地时间为准。
- * 注意：本周跨月时，上月那几天会被清掉，本周视图在月初几天会缺失，
- * 这是自然月清除的已知取舍——只保留当月，不为本周破例。
+ * 注意：统计只保留今日（刘 2026-12-10 决定），按日记录在午夜日清后
+ * 只剩当天；本函数作为月保留的第二层防线保留。
  */
 internal fun isTrafficDateInMonth(dateKey: String, monthKey: String): Boolean {
     val parts = dateKey.split("-")
@@ -350,7 +309,23 @@ internal fun isTrafficDateInMonth(dateKey: String, monthKey: String): Boolean {
     return "$year-$month" == monthKey
 }
 
-/** 统计周期的起始毫秒（本地时区）。ALL_TIME 没有固定起点，调用方自行定窗口。 */
+/**
+ * 凌晨日清的保留判断（刘 2026-12-10 决定）：统计只保留今日，午夜过后
+ * 删除昨天及更早的按日记录。dateKey 是 "YYYY-M-D"（getTodayKey 生成，
+ * 不补零）；todayKey 是今天的 key。无法解析的 key 一律保留（防御性，
+ * 和自然月清除一致）。时区：两边都用设备本地时区，日期边界以本地时间为准。
+ */
+internal fun isTrafficDateToday(dateKey: String, todayKey: String): Boolean {
+    if (dateKey == todayKey) return true
+    val parts = dateKey.split("-")
+    if (parts.size != 3) return true
+    if (parts[0].toIntOrNull() == null) return true
+    if (parts[1].toIntOrNull() == null) return true
+    if (parts[2].toIntOrNull() == null) return true
+    return false
+}
+
+/** 今日 0 点的毫秒（本地时区）。 */
 internal fun trafficPeriodStartMillis(
     period: TrafficPeriod,
     nowMillis: Long = System.currentTimeMillis(),
@@ -364,15 +339,6 @@ internal fun trafficPeriodStartMillis(
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        TrafficPeriod.THIS_WEEK -> trafficWeekStartMillis(nowMillis, timeZone)
-        TrafficPeriod.THIS_MONTH -> calendar.apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        TrafficPeriod.ALL_TIME -> 0L
     }
 }
 
@@ -910,6 +876,7 @@ class TrafficRepository private constructor(context: Context) {
     private val snapshotStore = TrafficSnapshotFileStore(context.filesDir)
     private var lastKnownClearTimestamp = 0L
     private var lastKnownMonthKey = getCurrentMonthKey()
+    private var lastKnownDayKey = getTodayKey()
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val saveScheduler = MergedTrafficSaveScheduler(saveScope, delayMsProvider = { saveDelayMs(isScreenOn()) }) {
         persistCurrentSnapshot()
@@ -938,7 +905,9 @@ class TrafficRepository private constructor(context: Context) {
                     ?: resetLegacyMonthly
                 stored.copy(
                     traffic = if (shouldResetMonthly) emptyMap() else stored.traffic,
-                    daily = removeExpiredDailyRecords(stored.daily),
+                    daily = removeNonTodayDailyRecords(
+                        removeExpiredDailyRecords(stored.daily)
+                    ),
                     monthKey = currentMonthKey
                 )
             } ?: return
@@ -947,6 +916,7 @@ class TrafficRepository private constructor(context: Context) {
             }
             lastKnownClearTimestamp = maxOf(lastKnownClearTimestamp, snapshot.generation)
             lastKnownMonthKey = snapshot.monthKey ?: currentMonthKey
+            lastKnownDayKey = getTodayKey()
             trafficMap.putAll(snapshot.traffic)
             allTimeTrafficMap.putAll(snapshot.allTimeTraffic.orEmpty())
             allTimeAppTrafficMap.putAll(snapshot.allTimeAppTraffic.orEmpty())
@@ -1010,6 +980,7 @@ class TrafficRepository private constructor(context: Context) {
         val snapshot = synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
             TrafficPersistenceSnapshot(
                 generation = lastKnownClearTimestamp,
                 traffic = remapNodeTrafficStats(trafficMap, idMapping)
@@ -1028,6 +999,7 @@ class TrafficRepository private constructor(context: Context) {
         synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
             remapTrafficMapsLocked(idMapping)
         }
         return true
@@ -1062,6 +1034,7 @@ class TrafficRepository private constructor(context: Context) {
         val deltas = synchronized(statsLock) {
             checkCrossProcessClearLocked(currentClearTimestamp)
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
             if (pendingTrafficDeltas.isEmpty() && pendingAllTimeTrafficDeltas.isEmpty() &&
                 pendingAllTimeAppTrafficDeltas.isEmpty() &&
                 pendingAllTimeProxyUploadBytes == 0L &&
@@ -1141,7 +1114,9 @@ class TrafficRepository private constructor(context: Context) {
                 addTrafficValue(merged.allTimeProxyDownload, pendingAllTimeProxyDownloadBytes)
             dailyRecords.clear()
             dailyRecords.putAll(
-                removeExpiredDailyRecords(merged.daily).mapValues { (_, record) -> record.snapshot() }
+                removeNonTodayDailyRecords(
+                    removeExpiredDailyRecords(merged.daily)
+                ).mapValues { (_, record) -> record.snapshot() }
             )
             pendingDailyDeltas.forEach { (dateKey, record) ->
                 record.nodeStats.forEach { (nodeId, delta) ->
@@ -1171,6 +1146,7 @@ class TrafficRepository private constructor(context: Context) {
         synchronized(statsLock) {
             checkCrossProcessClearLocked(currentClearTimestamp)
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
 
             val todayKey = getTodayKey()
             val delta = NodeTrafficStats(nodeId, upload, download, now, nodeName)
@@ -1247,6 +1223,7 @@ class TrafficRepository private constructor(context: Context) {
         synchronized(statsLock) {
             checkCrossProcessClearLocked(currentClearTimestamp)
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
 
             val todayKey = getTodayKey()
             applyAppTrafficDelta(allTimeAppTrafficMap, key, delta)
@@ -1329,6 +1306,7 @@ class TrafficRepository private constructor(context: Context) {
         synchronized(statsLock) {
             checkCrossProcessClearLocked(currentClearTimestamp)
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
 
             val todayKey = getTodayKey()
             val record = dailyRecords.getOrPut(todayKey) { DailyTrafficRecord(todayKey) }
@@ -1380,10 +1358,41 @@ class TrafficRepository private constructor(context: Context) {
         lastKnownMonthKey = currentMonthKey
     }
 
+    /**
+     * 凌晨日清（刘 2026-12-10 决定）：统计只保留今日。日期变了之后第一次
+     * 触发即删掉按日记录里昨天及更早的记录（内存 + 待落盘增量）；全部累计表、
+     * 月度 trafficMap 不动——节点列表“本月 X”改读 trafficMap（见
+     * getMonthlyNodeTraffic），不受日清影响。调用点与
+     * checkMonthChangedLocked 相同（记流量、读统计、落盘合并），都是懒触发：
+     * 整夜无流量事件时，旧记录留到下一次流量事件或打开统计页（reload 时
+     * loadSnapshotLocked 也会按天过滤）才消失。
+     */
+    private fun checkDayChangedLocked(currentDayKey: String) {
+        if (currentDayKey == lastKnownDayKey) return
+        Log.i(TAG, "Day changed ($lastKnownDayKey -> $currentDayKey), clearing yesterday daily records")
+        val iterator = dailyRecords.keys.iterator()
+        while (iterator.hasNext()) {
+            if (!isTrafficDateToday(iterator.next(), currentDayKey)) iterator.remove()
+        }
+        val pendingIterator = pendingDailyDeltas.keys.iterator()
+        while (pendingIterator.hasNext()) {
+            if (!isTrafficDateToday(pendingIterator.next(), currentDayKey)) pendingIterator.remove()
+        }
+        lastKnownDayKey = currentDayKey
+    }
+
+    private fun removeNonTodayDailyRecords(
+        records: Map<String, DailyTrafficRecord>
+    ): Map<String, DailyTrafficRecord> {
+        val todayKey = getTodayKey()
+        return records.filterKeys { dateKey -> isTrafficDateToday(dateKey, todayKey) }
+    }
+
     fun getStats(nodeId: String): NodeTrafficStats? {
         return synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
             trafficMap[nodeId]?.snapshot()
         }
     }
@@ -1392,8 +1401,26 @@ class TrafficRepository private constructor(context: Context) {
         return synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
             val stats = trafficMap[nodeId] ?: return@synchronized 0L
             stats.upload + stats.download
+        }
+    }
+
+    /**
+     * 节点列表“本月 X”用的本月各节点用量（nodeId → 上传 + 下载），读月度汇总
+     * trafficMap。口径与原来按日记录求和一致（同一批连接事件同时写进
+     * trafficMap 与按日记录）；午夜日清只清按日记录，不动 trafficMap，
+     * 所以节点列表的本月用量不受日清影响。
+     */
+    fun getMonthlyNodeTraffic(): Map<String, Long> {
+        return synchronized(statsLock) {
+            checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
+            checkMonthChangedLocked(getCurrentMonthKey())
+            checkDayChangedLocked(getTodayKey())
+            trafficMap
+                .filterKeys { it.isNotBlank() }
+                .mapValues { (_, stats) -> stats.upload + stats.download }
         }
     }
 
@@ -1401,12 +1428,9 @@ class TrafficRepository private constructor(context: Context) {
         return synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
-            when (period) {
-                TrafficPeriod.TODAY -> getTodayTrafficLocked()
-                TrafficPeriod.THIS_WEEK -> getWeekTrafficLocked()
-                TrafficPeriod.THIS_MONTH -> getMonthTrafficLocked()
-                TrafficPeriod.ALL_TIME -> getAllTimeTrafficLocked()
-            }
+            checkDayChangedLocked(getTodayKey())
+            // 统计只保留今日（刘 2026-12-10 决定）：本周/本月/全部已删除。
+            getTodayTrafficLocked()
         }
     }
 
@@ -1434,168 +1458,15 @@ class TrafficRepository private constructor(context: Context) {
     }
 
     @Suppress("NestedBlockDepth", "CognitiveComplexMethod")
-    private fun getWeekTrafficLocked(): TrafficSummary {
-        val localCalendar = Calendar.getInstance()
-        val weekStart = trafficWeekStartMillis(
-            nowMillis = System.currentTimeMillis(),
-            timeZone = localCalendar.timeZone,
-            firstDayOfWeek = localCalendar.firstDayOfWeek
-        )
-
-        val aggregated = mutableMapOf<String, NodeTrafficStats>()
-
-        dailyRecords.values.forEach { record ->
-            try {
-                val parts = record.dateKey.split("-")
-                if (parts.size == 3) {
-                    if (isTrafficDateOnOrAfterWeekStart(record.dateKey, weekStart, localCalendar.timeZone)) {
-                        record.nodeStats.forEach { (nodeId, stats) ->
-                            val existing = aggregated.getOrPut(nodeId) { NodeTrafficStats(nodeId) }
-                            existing.upload += stats.upload
-                            existing.download += stats.download
-                            if (stats.lastUpdated > existing.lastUpdated) {
-                                existing.lastUpdated = stats.lastUpdated
-                            }
-                            if (existing.nodeName.isNullOrBlank() && !stats.nodeName.isNullOrBlank()) {
-                                existing.nodeName = stats.nodeName
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Ignoring invalid daily traffic key: ${record.dateKey}", e)
-            }
-        }
-
-        var totalUp = 0L
-        var totalDown = 0L
-        var proxyUp = 0L
-        var proxyDown = 0L
-        aggregated.values.forEach {
-            totalUp += it.upload
-            totalDown += it.download
-        }
-        dailyRecords.values.forEach { record ->
-            if (isTrafficDateOnOrAfterWeekStart(record.dateKey, weekStart, localCalendar.timeZone)) {
-                proxyUp = addTrafficValue(proxyUp, record.proxyUploadBytes)
-                proxyDown = addTrafficValue(proxyDown, record.proxyDownloadBytes)
-            }
-        }
-
-        val nodeList = aggregated.values.toList().sortedByDescending { it.upload + it.download }
-        return TrafficSummary(
-            totalUp, totalDown, nodeList, TrafficPeriod.THIS_WEEK,
-            proxyUpload = proxyUp,
-            proxyDownload = proxyDown
-        )
-    }
-
-    private fun getMonthTrafficLocked(): TrafficSummary {
-        // 本月各节点、总计都从按日记录汇总（和本周口径一致），不再读 trafficMap：
-        // trafficMap 是月度汇总 map，只在 merge/load 的 monthKey 门控下维护，
-        // 旧快照交接时可能被门控丢掉（本月页只剩装新版后 20 分钟的 2.3 MB，
-        // 12 月 1–4 日的历史没了），而按日记录没有 monthKey 门控、只保留当月
-        //（每月 1 号清除上月及更早记录），覆盖整个本月，是更可靠的本月来源。只改本月的读路径，:bg 的记录
-        // 路径（addTraffic / mergeDeltas）不动；汇总口径与原来一致：同一批
-        // 连接事件同时写进 trafficMap 与按日记录，所以 daily 求和等于
-        // trafficMap 完好时的数。修完后本月页总计会变成真正的 12 月总量
-        // （GB 级，这是对的，不是 bug）。
-        val monthKey = getCurrentMonthKey()
-        val aggregated = mutableMapOf<String, NodeTrafficStats>()
-        dailyRecords.values.forEach { record ->
-            val parts = record.dateKey.split("-")
-            if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
-                record.nodeStats.forEach { (nodeId, stats) ->
-                    val existing = aggregated.getOrPut(nodeId) { NodeTrafficStats(nodeId) }
-                    existing.upload += stats.upload
-                    existing.download += stats.download
-                    if (stats.lastUpdated > existing.lastUpdated) {
-                        existing.lastUpdated = stats.lastUpdated
-                    }
-                    if (existing.nodeName.isNullOrBlank() && !stats.nodeName.isNullOrBlank()) {
-                        existing.nodeName = stats.nodeName
-                    }
-                }
-            }
-        }
-
-        var totalUp = 0L
-        var totalDown = 0L
-        var proxyUp = 0L
-        var proxyDown = 0L
-        aggregated.values.forEach {
-            totalUp += it.upload
-            totalDown += it.download
-        }
-        dailyRecords.values.forEach { record ->
-            val parts = record.dateKey.split("-")
-            if (parts.size == 3 && "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey) {
-                proxyUp = addTrafficValue(proxyUp, record.proxyUploadBytes)
-                proxyDown = addTrafficValue(proxyDown, record.proxyDownloadBytes)
-            }
-        }
-
-        val nodeList = aggregated.values.map { it.snapshot() }.sortedByDescending { it.upload + it.download }
-        return TrafficSummary(
-            totalUp, totalDown, nodeList, TrafficPeriod.THIS_MONTH,
-            proxyUpload = proxyUp,
-            proxyDownload = proxyDown
-        )
-    }
-
-    private fun getAllTimeTrafficLocked(): TrafficSummary {
-        var totalUp = 0L
-        var totalDown = 0L
-        allTimeTrafficMap.values.forEach {
-            totalUp = addTrafficValue(totalUp, it.upload)
-            totalDown = addTrafficValue(totalDown, it.download)
-        }
-
-        val nodeList = allTimeTrafficMap.values.map { it.snapshot() }
-            .sortedByDescending { it.upload + it.download }
-        return TrafficSummary(
-            totalUp, totalDown, nodeList, TrafficPeriod.ALL_TIME,
-            proxyUpload = allTimeProxyUploadBytes,
-            proxyDownload = allTimeProxyDownloadBytes
-        )
-    }
-
     /**
-     * 指定周期的分应用直连 / 代理汇总。TODAY / WEEK / MONTH 从按日记录里按
-     * 日期聚合（按日记录只保留当月；本周跨月时上月那几天不计入）；ALL_TIME 读累计表。
+     * 今日的分应用直连 / 代理汇总（统计只保留今日，刘 2026-12-10 决定）。
      */
     fun getAppTrafficSummary(period: TrafficPeriod): AppTrafficSummary {
         return synchronized(statsLock) {
             checkCrossProcessClearLocked(VpnStateStore.getTrafficClearTimestamp())
             checkMonthChangedLocked(getCurrentMonthKey())
-            when (period) {
-                TrafficPeriod.TODAY -> getAppTrafficForDays(setOf(getTodayKey()), period)
-                TrafficPeriod.THIS_WEEK -> {
-                    val localCalendar = Calendar.getInstance()
-                    val weekStart = trafficWeekStartMillis(
-                        nowMillis = System.currentTimeMillis(),
-                        timeZone = localCalendar.timeZone,
-                        firstDayOfWeek = localCalendar.firstDayOfWeek
-                    )
-                    val keys = dailyRecords.keys.filter { dateKey ->
-                        isTrafficDateOnOrAfterWeekStart(dateKey, weekStart, localCalendar.timeZone)
-                    }.toSet()
-                    getAppTrafficForDays(keys, period)
-                }
-                TrafficPeriod.THIS_MONTH -> {
-                    val monthKey = getCurrentMonthKey()
-                    val keys = dailyRecords.keys.filter { dateKey ->
-                        val parts = dateKey.split("-")
-                        parts.size == 3 &&
-                            "${parts[0]}-${parts[1].toIntOrNull()}" == monthKey
-                    }.toSet()
-                    getAppTrafficForDays(keys, period)
-                }
-                TrafficPeriod.ALL_TIME -> buildAppTrafficSummary(
-                    allTimeAppTrafficMap.values.toList(),
-                    period
-                )
-            }
+            checkDayChangedLocked(getTodayKey())
+            getAppTrafficForDays(setOf(getTodayKey()), period)
         }
     }
 
@@ -1639,10 +1510,6 @@ class TrafficRepository private constructor(context: Context) {
         )
     }
 
-    fun getTopNodes(period: TrafficPeriod, limit: Int = 10): List<NodeTrafficStats> {
-        return getTopNodes(getTrafficSummary(period), limit)
-    }
-
     fun getTopNodes(summary: TrafficSummary, limit: Int = 10): List<NodeTrafficStats> {
         return mergeByNodeName(summary.nodeStats)
             .filter { it.upload + it.download > 0 }
@@ -1668,10 +1535,6 @@ class TrafficRepository private constructor(context: Context) {
             }
         }
         return byName.values.toList()
-    }
-
-    fun getNodeTrafficPercentages(period: TrafficPeriod): List<Pair<NodeTrafficStats, Float>> {
-        return getNodeTrafficPercentages(getTrafficSummary(period))
     }
 
     fun getNodeTrafficPercentages(summary: TrafficSummary): List<Pair<NodeTrafficStats, Float>> {
@@ -1745,6 +1608,7 @@ class TrafficRepository private constructor(context: Context) {
             pendingDailyDeltas.clear()
             lastKnownClearTimestamp = appliedGeneration
             lastKnownMonthKey = getCurrentMonthKey()
+            lastKnownDayKey = getTodayKey()
             appliedGeneration
         }
         clearFailure?.let { error ->

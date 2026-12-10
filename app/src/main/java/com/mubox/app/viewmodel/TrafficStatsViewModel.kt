@@ -7,7 +7,6 @@ import com.mubox.app.R
 import com.mubox.app.repository.*
 import com.mubox.app.repository.AppTrafficStats
 import com.mubox.app.repository.NodeTrafficStats
-import com.mubox.app.repository.TrafficPeriod
 import com.mubox.app.repository.TrafficRepository
 import com.mubox.app.repository.TrafficSummary
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +19,6 @@ import kotlinx.coroutines.withContext
 
 data class TrafficStatsUiState(
     val isLoading: Boolean = true,
-    val selectedPeriod: TrafficPeriod = TrafficPeriod.TODAY,
     val summary: TrafficSummary? = null,
     val topNodes: List<NodeTrafficStats> = emptyList(),
     val nodePercentages: List<Pair<NodeTrafficStats, Float>> = emptyList(),
@@ -70,11 +68,6 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
         loadTrafficData()
     }
 
-    fun selectPeriod(period: TrafficPeriod) {
-        _uiState.value = _uiState.value.copy(selectedPeriod = period, isLoading = true)
-        loadTrafficData()
-    }
-
     fun refresh() {
         _uiState.value = _uiState.value.copy(isLoading = true)
         loadTrafficData()
@@ -83,12 +76,11 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
     private fun loadTrafficData() {
         loadTrafficDataJob?.cancel()
         loadTrafficDataJob = viewModelScope.launch {
-            val period = _uiState.value.selectedPeriod
             // 流量是在 :bg 进程里记的（服务进程的 TrafficRepository 单例写盘），
             // 统计页跑在主进程，主进程的单例只在创建时从磁盘加载过一次快照，
-            // 之后再打开页面、切换周期都不刷新，所以今天/本周一直是 0、
-            // 本月停在上次冷启动时的数据。每次加载前先从磁盘重读一次快照
-            // （前台读一次小 JSON 文件，不新增后台任务、不轮询），再读内存汇总。
+            // 之后再打开页面不刷新，所以今天一直是 0、停在上次冷启动时的数据。
+            // 每次加载前先从磁盘重读一次快照（前台读一次小 JSON 文件，
+            // 不新增后台任务、不轮询），再读内存汇总。
             withContext(Dispatchers.IO) {
                 TrafficRepository.getInstance(appContext).reloadFromDisk()
             }
@@ -100,7 +92,7 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
             }
 
             val loadedState = withContext(Dispatchers.Default) {
-                val summary = trafficRepository.getTrafficSummary(period)
+                val summary = trafficRepository.getTrafficSummary(TrafficPeriod.TODAY)
                 val topNodes = trafficRepository.getTopNodes(summary, 10)
                 val percentages = trafficRepository.getNodeTrafficPercentages(summary)
                 val fallbackNames = (
@@ -111,11 +103,10 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
                     fallbackNames[nodeId]
                 }
 
-                val appSummary = trafficRepository.getAppTrafficSummary(period)
+                val appSummary = trafficRepository.getAppTrafficSummary(TrafficPeriod.TODAY)
 
                 TrafficStatsUiState(
                     isLoading = false,
-                    selectedPeriod = period,
                     summary = summary,
                     topNodes = topNodes,
                     nodePercentages = percentages,
@@ -130,8 +121,6 @@ class TrafficStatsViewModel(application: Application) : AndroidViewModel(applica
             val appNames = withContext(Dispatchers.IO) {
                 resolveAppNames(loadedState.appSplit)
             }
-
-            if (_uiState.value.selectedPeriod != period) return@launch
 
             _uiState.value = loadedState.copy(appNames = appNames)
         }

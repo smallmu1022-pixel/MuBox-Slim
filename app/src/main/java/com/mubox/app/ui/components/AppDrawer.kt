@@ -2,8 +2,6 @@ package com.mubox.app.ui.components
 
 import android.content.Context
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -26,7 +24,6 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
@@ -66,15 +63,10 @@ import androidx.navigation.NavController
 import com.mubox.app.R
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.AppThemeMode
-import com.mubox.app.model.ImportOptions
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
 import com.mubox.app.ui.theme.liquidGlassSwitchColors
-import com.mubox.app.viewmodel.ImportState
 import com.mubox.app.viewmodel.SettingsViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 private data class DrawerEntry(
@@ -102,8 +94,6 @@ fun AppDrawer(
     var showLanguageDialog by remember { mutableStateOf(false) }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
-    val importState by viewModel.importState.collectAsStateWithLifecycle()
 
     val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager }
     var isIgnoringBatteryOptimizations by remember {
@@ -111,22 +101,6 @@ fun AppDrawer(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         isIgnoringBatteryOptimizations = powerManager.isIgnoringBatteryOptimizations(context.packageName)
-    }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        uri?.let { viewModel.exportData(it) }
-    }
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let { viewModel.validateImportFile(it) }
-    }
-
-    fun generateExportFileName(): String {
-        val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
-        return "mubox_backup_${dateFormat.format(Date())}.json"
     }
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
@@ -160,29 +134,6 @@ fun AppDrawer(
             },
             onDismiss = { showLanguageDialog = false }
         )
-    }
-
-    ExportProgressDialog(
-        state = exportState,
-        onDismiss = { viewModel.resetExportState() }
-    )
-
-    if (importState is ImportState.Preview) {
-        val previewState = importState as ImportState.Preview
-        ImportPreviewDialog(
-            summary = previewState.summary,
-            onConfirm = {
-                viewModel.confirmImport(previewState.uri, ImportOptions(overwriteExisting = true))
-            },
-            onDismiss = { viewModel.resetImportState() }
-        )
-    }
-    ImportProgressDialog(
-        state = importState,
-        onDismiss = { viewModel.resetImportState() }
-    )
-    if (importState is ImportState.Validating) {
-        ValidatingDialog()
     }
 
     // 置顶三行，无分组标题
@@ -254,24 +205,11 @@ fun AppDrawer(
         }
         add(
             DrawerEntry(
-                route = "",
-                label = stringResource(R.string.settings_export_data),
+                route = Screen.BackupRestore.route,
+                label = stringResource(R.string.settings_backup_restore),
                 icon = Icons.Rounded.Upload,
                 topLevel = false,
-                action = {
-                    exportLauncher.launch(generateExportFileName())
-                }
-            )
-        )
-        add(
-            DrawerEntry(
-                route = "",
-                label = stringResource(R.string.settings_import_data),
-                icon = Icons.Rounded.Download,
-                topLevel = false,
-                action = {
-                    importLauncher.launch(arrayOf("application/json", "*/*"))
-                }
+                value = stringResource(R.string.settings_backup_restore_subtitle)
             )
         )
     }
