@@ -35,8 +35,8 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,12 +72,10 @@ import com.mubox.app.R
 import com.mubox.app.repository.AppTrafficStats
 import com.mubox.app.repository.InstalledAppsRepository
 import com.mubox.app.repository.NodeTrafficStats
-import com.mubox.app.repository.TrafficPeriod
 import com.mubox.app.repository.TrafficRepository
 import com.mubox.app.ui.components.ConfirmDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.StandardCard
-import com.mubox.app.ui.theme.LiquidGlassFilterChip
 import com.mubox.app.ui.theme.isLiquidGlassTheme
 import com.mubox.app.ui.theme.liquidGlassPanel
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
@@ -257,13 +255,6 @@ fun TrafficStatsScreen(
                     )
                     .navigationBarsPadding()
             ) {
-                PeriodSelector(
-                    selectedPeriod = uiState.selectedPeriod,
-                    onPeriodSelected = { viewModel.selectPeriod(it) }
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
                 uiState.summary?.let { summary ->
                     TotalTrafficCard(
                         totalUpload = summary.totalUpload,
@@ -313,43 +304,6 @@ fun TrafficStatsScreen(
 }
 
 @Composable
-private fun PeriodSelector(
-    selectedPeriod: TrafficPeriod,
-    onPeriodSelected: (TrafficPeriod) -> Unit
-) {
-    val useLiquidGlass = isLiquidGlassTheme()
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        TrafficPeriod.entries.forEach { period ->
-            val label = when (period) {
-                TrafficPeriod.TODAY -> stringResource(R.string.traffic_stats_period_today)
-                TrafficPeriod.THIS_WEEK -> stringResource(R.string.traffic_stats_period_this_week)
-                TrafficPeriod.THIS_MONTH -> stringResource(R.string.traffic_stats_period_this_month)
-                TrafficPeriod.ALL_TIME -> stringResource(R.string.traffic_stats_period_all)
-            }
-            val isSelected = selectedPeriod == period
-            LiquidGlassFilterChip(
-                selected = isSelected,
-                onClick = { onPeriodSelected(period) },
-                label = {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                )
-            )
-        }
-    }
-}
-
-@Composable
 private fun TotalTrafficCard(
     totalUpload: Long,
     totalDownload: Long,
@@ -364,8 +318,9 @@ private fun TotalTrafficCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
+            // 三列紧凑行：上传 / 下载 / 总计（向节点排行卡片的密度对齐）。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -374,34 +329,27 @@ private fun TotalTrafficCard(
                     icon = Icons.Rounded.ArrowUpward,
                     label = stringResource(R.string.traffic_stats_upload),
                     value = formatBytes(totalUpload),
-                    color = Color(0xFF22C55E)
+                    color = Color(0xFF22C55E),
+                    modifier = Modifier.weight(1f)
                 )
                 TrafficStatItem(
                     icon = Icons.Rounded.ArrowDownward,
                     label = stringResource(R.string.traffic_stats_download),
                     value = formatBytes(totalDownload),
-                    color = Color(0xFF3B82F6)
+                    color = Color(0xFF3B82F6),
+                    modifier = Modifier.weight(1f)
+                )
+                TrafficStatItem(
+                    icon = Icons.Rounded.SwapVert,
+                    label = stringResource(R.string.traffic_stats_total),
+                    value = formatBytes(totalUpload + totalDownload),
+                    color = MaterialTheme.colorScheme.primary,
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = stringResource(
-                        R.string.traffic_stats_total_format,
-                        formatBytes(totalUpload + totalDownload)
-                    ),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // 代理流量：总计里走代理的那部分（和首页“今日代理流量”同一个数）。
             Row(
@@ -413,7 +361,7 @@ private fun TotalTrafficCard(
                         R.string.traffic_stats_proxy_traffic,
                         formatBytes(proxyTotal)
                     ),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -426,12 +374,17 @@ private fun TrafficStatItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     value: String,
-    color: Color
+    color: Color,
+    valueColor: Color? = null,
+    modifier: Modifier = Modifier
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(36.dp)
                 .trafficStatIconPanel(color.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
@@ -439,10 +392,10 @@ private fun TrafficStatItem(
                 imageVector = icon,
                 contentDescription = null,
                 tint = color,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
@@ -450,9 +403,9 @@ private fun TrafficStatItem(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = valueColor ?: MaterialTheme.colorScheme.onSurface
         )
     }
 }
@@ -471,32 +424,35 @@ private fun TrafficDistributionCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
+            // 环形图放左、图例放右：环缩小到 120dp，和节点排行卡片同屏。
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 DonutChart(
                     data = nodePercentages.map { it.second },
                     colors = chartColors.take(nodePercentages.size),
-                    modifier = Modifier.size(160.dp)
+                    modifier = Modifier.size(120.dp)
                 )
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.width(16.dp))
 
-            nodePercentages.forEachIndexed { index, (stats, percentage) ->
-                ChartLegendItem(
-                    color = chartColors[index % chartColors.size],
-                    label = stats.nodeId?.let { nodeNames[it] }
-                        ?: stats.nodeName
-                        ?: stringResource(R.string.traffic_stats_unknown_node),
-                    percentage = percentage,
-                    traffic = formatBytes(stats.upload + stats.download)
-                )
-                if (index < nodePercentages.size - 1) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    nodePercentages.forEachIndexed { index, (stats, percentage) ->
+                        ChartLegendItem(
+                            color = chartColors[index % chartColors.size],
+                            label = stats.nodeId?.let { nodeNames[it] }
+                                ?: stats.nodeName
+                                ?: stringResource(R.string.traffic_stats_unknown_node),
+                            percentage = percentage,
+                            traffic = formatBytes(stats.upload + stats.download)
+                        )
+                        if (index < nodePercentages.size - 1) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                    }
                 }
             }
         }
@@ -519,7 +475,7 @@ private fun DonutChart(
     )
 
     Canvas(modifier = modifier) {
-        val strokeWidth = 32.dp.toPx()
+        val strokeWidth = 24.dp.toPx()
         val radius = (size.minDimension - strokeWidth) / 2
         val center = Offset(size.width / 2, size.height / 2)
 
@@ -549,44 +505,50 @@ private fun ChartLegendItem(
     traffic: String
 ) {
     val useLiquidGlass = isLiquidGlassTheme()
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .trafficLegendMarkerPanel(color)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (useLiquidGlass) {
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .background(color, CircleShape)
-                )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .trafficLegendMarkerPanel(color)
+            ) {
+                if (useLiquidGlass) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .background(color, CircleShape)
+                    )
+                }
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = String.format(Locale.US, "%.1f%%", percentage),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = String.format(Locale.US, "%.1f%%", percentage),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = traffic,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.primary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            Text(
+                text = traffic,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
 

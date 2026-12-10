@@ -136,9 +136,7 @@
     <string name="settings_debug_mode_subtitle">Enable detailed logging (requires service restart)</string>
     <string name="settings_logs">Logs</string>
     <string name="settings_network_diagnostics">Network Diagnostics</string>
-    <string name="settings_export_data">Export Data</string>
     <string name="settings_export_data_subtitle">Backup all configurations and settings to file</string>
-    <string name="settings_import_data">Import Data</string>
     <string name="settings_import_data_subtitle">Restore configurations and settings from backup file</string>
     <string name="settings_about_app">About App</string>
     <string name="settings_about_mubox">About MuBox</string>
@@ -840,14 +838,9 @@
     <string name="traffic_stats_clear_title">Clear Traffic Statistics</string>
     <string name="traffic_stats_clear_message">Are you sure you want to clear all traffic statistics? This action cannot be undone.</string>
     <string name="traffic_stats_clear_button">Clear</string>
-    <string name="traffic_stats_period_today">Today</string>
-    <string name="traffic_stats_period_this_week">This Week</string>
-    <string name="traffic_stats_period_this_month">This Month</string>
-    <string name="traffic_stats_period_all">All</string>
     <string name="traffic_stats_total_traffic">Total Traffic</string>
     <string name="traffic_stats_upload">Upload</string>
     <string name="traffic_stats_download">Download</string>
-    <string name="traffic_stats_total_format">Total: %s</string>
     <string name="traffic_stats_distribution">Traffic Distribution</string>
     <string name="traffic_stats_unknown_node">Unknown</string>
     <string name="traffic_stats_top_nodes">Top Nodes by Traffic</string>

@@ -124,12 +124,12 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
      * 过滤（见 init 里的收集器），不让加载时序决定显示与否。
      */
     @Volatile
-    private var cachedMonthlySummary: TrafficSummary? = null
+    private var cachedMonthlyTraffic: Map<String, Long>? = null
 
     init {
         viewModelScope.launch {
             combine(allNodes, profiles) { _, _ -> Unit }.collect {
-                cachedMonthlySummary?.let { applyMonthlyNodeFilter(it) }
+                cachedMonthlyTraffic?.let { applyMonthlyNodeFilter(it) }
             }
         }
     }
@@ -138,9 +138,9 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshMonthlyNodeTraffic() {
         viewModelScope.launch(Dispatchers.IO) {
             trafficRepository.reloadFromDisk()
-            val summary = trafficRepository.getTrafficSummary(TrafficPeriod.THIS_MONTH)
-            cachedMonthlySummary = summary
-            applyMonthlyNodeFilter(summary)
+            val monthly = trafficRepository.getMonthlyNodeTraffic()
+            cachedMonthlyTraffic = monthly
+            applyMonthlyNodeFilter(monthly)
         }
     }
 
@@ -149,23 +149,20 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
      * 节点当时还没出现在 allNodes 里（配置未加载完）时视为未知、予以包含；
      * 订阅节点在 profiles 就绪后由 init 里的收集器重算一次自动去掉。
      */
-    private fun applyMonthlyNodeFilter(summary: TrafficSummary) {
+    private fun applyMonthlyNodeFilter(monthly: Map<String, Long>) {
         val subscriptionProfileIds = profiles.value
             .filter { it.type == ProfileType.Subscription }
             .map { it.id }
             .toSet()
         val nodeProfileIds = allNodes.value.associate { it.id to it.sourceProfileId }
-        val filtered = summary.nodeStats.filter { stat ->
-            val nodeId = stat.nodeId
-            !nodeId.isNullOrBlank() &&
-                nodeProfileIds[nodeId]?.let { it in subscriptionProfileIds } != true
+        val filtered = monthly.filter { (nodeId, _) ->
+            nodeProfileIds[nodeId]?.let { it in subscriptionProfileIds } != true
         }
-        val result = filtered.associate { it.nodeId!! to (it.upload + it.download) }
-        _monthlyNodeTraffic.value = result
+        _monthlyNodeTraffic.value = filtered
         Log.i(
             TAG,
-            "Monthly node traffic: summaryNodes=${summary.nodeStats.size} " +
-                "filtered=${result.size} allNodes=${allNodes.value.size} " +
+            "Monthly node traffic: summaryNodes=${monthly.size} " +
+                "filtered=${filtered.size} allNodes=${allNodes.value.size} " +
                 "profiles=${profiles.value.size}"
         )
     }
