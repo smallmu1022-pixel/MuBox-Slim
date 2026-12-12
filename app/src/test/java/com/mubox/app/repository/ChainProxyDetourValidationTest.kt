@@ -1,0 +1,61 @@
+package com.mubox.app.repository
+
+import com.mubox.app.model.Outbound
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChainProxyDetourValidationTest {
+
+    // 模拟 filterValidOutbounds 的关键行为：detour 目标不在本批 outbounds
+    // 里时 checkConfig 失败，节点被丢弃。
+    private fun simulateFilterValidTags(outbounds: List<Outbound>): Set<String> {
+        val tags = outbounds.map { it.tag }.toSet()
+        return outbounds
+            .filter { it.detour.isNullOrBlank() || it.detour in tags }
+            .map { it.tag }
+            .toSet()
+    }
+
+    @Test
+    fun crossProfileDetourSocksNodeSurvivesValidationAndStaysInProxySelector() {
+        val exitNode = Outbound(
+            type = "socks",
+            tag = "static-exit",
+            server = "203.0.113.10",
+            serverPort = 8022,
+            detour = "airport-profile::airport-node"
+        )
+        val direct = Outbound(type = "direct", tag = "direct")
+        val processed = listOf(exitNode, direct)
+
+        // 未修复路径：跨配置引用未解析，出口节点被校验丢弃。
+        assertTrue("static-exit" !in simulateFilterValidTags(processed))
+
+        // 修复路径：校验副本剥离未解析引用，节点保留并进入 PROXY selector。
+        val validationCopies = processed.map { stripUnresolvedCrossProfileDetourForValidation(it) }
+        val validTags = simulateFilterValidTags(validationCopies)
+        val fixedOutbounds = processed.filter { it.tag in validTags }
+        val proxyTags = fixedOutbounds
+            .filter { it.type in listOf("vless", "trojan", "hysteria2", "anytls", "http", "socks") }
+            .map { it.tag }
+        assertTrue("static-exit" in proxyTags)
+
+        // 原 outbound 的 detour 不变，后续归一化/存在性校验仍能看到引用。
+        assertEquals("airport-profile::airport-node", exitNode.detour)
+        assertNull(validationCopies.first { it.tag == "static-exit" }.detour)
+    }
+
+    @Test
+    fun sameProfileDetourIsNotStripped() {
+        val node = Outbound(type = "socks", tag = "exit", detour = "local-entry")
+        assertEquals("local-entry", stripUnresolvedCrossProfileDetourForValidation(node).detour)
+    }
+
+    @Test
+    fun blankDetourIsUnchanged() {
+        val node = Outbound(type = "socks", tag = "exit", detour = null)
+        assertNull(stripUnresolvedCrossProfileDetourForValidation(node).detour)
+    }
+}

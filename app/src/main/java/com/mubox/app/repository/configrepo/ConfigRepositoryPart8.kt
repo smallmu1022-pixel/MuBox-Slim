@@ -7,6 +7,22 @@ import com.mubox.app.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
+/**
+ * 跨配置前置代理引用（`profileId::节点名`）在运行配置生成早期尚未解析，
+ * 目标节点要到后面才会被拉入。校验阶段若带着未解析引用送 checkConfig，
+ * 出口节点会被误判无效并丢弃，最终 PROXY selector 里找不到选中节点。
+ * 因此校验副本临时剥离这类引用；原 outbound 不变，最终 detour 存在性
+ * 仍由 buildRunOutbounds 末尾的归一化校验兜底，真失效引用不会被放过。
+ */
+internal fun stripUnresolvedCrossProfileDetourForValidation(outbound: Outbound): Outbound {
+    val detour = outbound.detour
+    return if (!detour.isNullOrBlank() && detour.contains("::")) {
+        outbound.copy(detour = null)
+    } else {
+        outbound
+    }
+}
+
 internal fun ConfigRepository.buildRunEndpoints(
     baseConfig: SingBoxConfig,
     activeProfileId: String,
@@ -204,7 +220,9 @@ internal fun ConfigRepository.buildRunOutbounds(
         }
         processed
     }
-    val validTags = singBoxCore.filterValidOutbounds(processedOutbounds.map { stripInternalMetadata(it) })
+    val validTags = singBoxCore.filterValidOutbounds(
+        processedOutbounds.map { stripInternalMetadata(stripUnresolvedCrossProfileDetourForValidation(it)) }
+    )
         .mapTo(mutableSetOf()) { it.tag }
     val fixedOutbounds = processedOutbounds.filter { it.tag in validTags }.toMutableList()
 
@@ -372,7 +390,7 @@ internal fun ConfigRepository.buildRunOutbounds(
                 }
                 val validRuntimeTags = singBoxCore.filterValidOutbounds(
                     runtimeOutbounds.filterNot { it.type.equals("wireguard", ignoreCase = true) }
-                        .map { stripInternalMetadata(it) }
+                        .map { stripInternalMetadata(stripUnresolvedCrossProfileDetourForValidation(it)) }
                 ).mapTo(mutableSetOf()) { it.tag }
                 runtimeOutbounds.filter { it.type.equals("wireguard", ignoreCase = true) || it.tag in validRuntimeTags }
             }
