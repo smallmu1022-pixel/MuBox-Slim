@@ -247,7 +247,10 @@ class StartupManager(
                 // 重启切节点时旧核心释放端口可能稍慢：先等释放（最长 5 秒），
                 // 只等不杀进程；等满仍被占才报错。
                 log("[STEP] Port $proxyPort in use, waiting for release")
-                val released = awaitPortAvailable(proxyPort) { isPortAvailable(it) }
+                val released = awaitPortAvailable(
+                    port = proxyPort,
+                    isAvailable = { isPortAvailable(it) }
+                )
                 if (!released) {
                     log("[STEP] Port $proxyPort still in use after waiting")
                     throw IllegalStateException("Port $proxyPort is still in use")
