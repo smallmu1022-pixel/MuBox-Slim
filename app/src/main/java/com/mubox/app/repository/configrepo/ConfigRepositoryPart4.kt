@@ -89,7 +89,8 @@ internal fun ConfigRepository.setActiveNodeIdOnly(nodeId: String) {
     _activeProfileId.value?.let { profileId ->
         saveProfileNodeMemory(profileId, nodeId)
     }
-    saveProfilesImmediate()
+    // 自动切换只写 activeState，不全量写回可能过期的 profile 副本
+    saveActiveStateOnly()
 }
 
 internal suspend fun ConfigRepository.setActiveNode(nodeId: String): Boolean {
@@ -816,7 +817,7 @@ internal suspend fun ConfigRepository.syncActiveNodeFromProxySelection(proxyName
 
     _activeNodeId.value = matched.id
     saveProfileNodeMemory(activeProfileId, matched.id)
-    saveProfilesImmediate()
+    saveActiveStateOnly()
     Log.i(ConfigRepository.TAG, "Synced active node from service selection: $proxyName -> ${matched.id}")
     return true
 }

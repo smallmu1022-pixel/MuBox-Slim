@@ -507,6 +507,27 @@ internal fun ConfigRepository.saveProfilesImmediate() {
     }
 }
 
+/**
+ * 只写 activeState 单行，不全量 REPLACE 全部 profile。
+ * :bg 进程自动切节点走这条：它手里的 _profiles 可能是过期副本，
+ * 全量写回会回滚主进程刚改的配置（审计 P1-3）。
+ */
+internal fun ConfigRepository.saveActiveStateOnly() {
+    val activeProfileId = _activeProfileId.value
+    val activeNodeId = _activeNodeId.value
+    scope.launch {
+        try {
+            activeStateDao.save(ActiveStateEntity(
+                id = 1,
+                activeProfileId = activeProfileId,
+                activeNodeId = activeNodeId
+            ))
+        } catch (e: Exception) {
+            Log.e(ConfigRepository.TAG, "Failed to save active state", e)
+        }
+    }
+}
+
 internal suspend fun ConfigRepository.saveProfilesInternal() {
     saveProfilesMutex.withLock {
         try {

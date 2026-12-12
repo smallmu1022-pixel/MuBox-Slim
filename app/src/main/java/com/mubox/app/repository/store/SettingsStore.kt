@@ -51,6 +51,20 @@ class SettingsStore private constructor(context: Context) {
             }
         }
 
+        /**
+         * 跨进程刷新判定：DB 现值与本进程上次确认的落盘值不同，
+         * 且本进程未处于加载失败保护状态时，才换基底。
+         * 未知（null）按“可能已变”处理，宁可多读一次不回滚。
+         */
+        internal fun shouldRefreshFromDatabase(
+            loadFailed: Boolean,
+            lastKnownPersistedJson: String?,
+            databaseJson: String?
+        ): Boolean {
+            if (loadFailed || databaseJson == null) return false
+            return databaseJson != lastKnownPersistedJson
+        }
+
         @Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
         internal fun migrateSettings(version: Int, settings: AppSettings): AppSettings {
             // Normalize nullable legacy data before any copy-based migrations; explicit saved choices remain unchanged.
@@ -374,6 +388,11 @@ class SettingsStore private constructor(context: Context) {
     // 加载失败（已有数据但解析异常）时禁止整份写回，避免默认值永久覆盖原设置
     @Volatile private var loadFailed: Boolean = false
 
+    // 本进程最后一次确认的落盘 JSON。写前与 DB 现值比对：不一致说明
+    // 另一进程（主进程/:bg）改过设置，必须以 DB 为基底再应用本次
+    // 修改，否则整份读-改-写会回滚对方的修改（审计 P1-3）。
+    @Volatile private var lastKnownPersistedJson: String? = null
+
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -394,6 +413,7 @@ class SettingsStore private constructor(context: Context) {
                 if (loaded != null) {
                     val migrated = migrateSettings(entity.version, loaded)
                     loadFailed = false
+                    lastKnownPersistedJson = entity.data
                     _settings.value = migrated
                     if (shouldPersistMigratedSettings(entity.version, loaded, migrated)) {
                         saveSettingsInternal(migrated)
@@ -425,6 +445,7 @@ class SettingsStore private constructor(context: Context) {
 
     private suspend fun updateSettingsLocked(update: (AppSettings) -> AppSettings): Boolean {
         return writeMutex.withLock {
+            refreshFromDatabaseIfChangedLocked()
             val previousSettings = _settings.value
             val newSettings = normalizeExclusiveAppAssignments(migrateLegacyAppRules(update(previousSettings)))
             _settings.value = newSettings
@@ -461,6 +482,7 @@ class SettingsStore private constructor(context: Context) {
                 updatedAt = System.currentTimeMillis()
             )
             settingsDao.saveSettings(entity)
+            lastKnownPersistedJson = json
             val elapsed = System.currentTimeMillis() - startTime
             Log.d(TAG, "Settings saved to Room in ${elapsed}ms")
             return true
@@ -473,9 +495,29 @@ class SettingsStore private constructor(context: Context) {
     fun getCurrentSettings(): AppSettings = _settings.value
 
     suspend fun reload() {
-        withContext(Dispatchers.IO) {
-            loadSettings()
+        // 与写入同一把锁：reload 的赋值不能与写回交错（审计 P1-3）
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                loadSettings()
+            }
         }
+    }
+
+    /**
+     * 写前跨进程刷新：DB 现值与本进程上次确认的落盘值不一致时，
+     * 说明另一进程改过设置，先把内存基底换成 DB 现值。
+     * 解析失败时不换基底（保持 loadFailed 保护语义）。
+     * 调用方必须持有 writeMutex。
+     */
+    private suspend fun refreshFromDatabaseIfChangedLocked() {
+        val entity = runCatching { settingsDao.getSettings() }.getOrNull() ?: return
+        if (!shouldRefreshFromDatabase(loadFailed, lastKnownPersistedJson, entity.data)) return
+        val loaded = runCatching {
+            gson.fromJson(entity.data, AppSettings::class.java)
+        }.getOrNull() ?: return
+        _settings.value = migrateSettings(entity.version, loaded)
+        lastKnownPersistedJson = entity.data
+        Log.i(TAG, "Settings refreshed from database (changed by another process)")
     }
 
     suspend fun hasSettings(): Boolean = withContext(Dispatchers.IO) {

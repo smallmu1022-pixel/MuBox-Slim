@@ -6,6 +6,7 @@
 package v2rayxhttp
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -104,11 +105,31 @@ func (c *xhttpConn) Read(p []byte) (int, error) {
 		// per connection: without the Once, a stale conn that keeps
 		// failing Reads after a new entry was built would retire the
 		// new entry too.
-		if err != io.EOF && !errors.Is(err, os.ErrDeadlineExceeded) && c.onTransportError != nil && !c.closed.Load() {
+		if isTransportReadError(err) && c.onTransportError != nil && !c.closed.Load() {
 			c.transportErrorOnce.Do(c.onTransportError)
 		}
 	}
 	return n, err
+}
+
+// isTransportReadError reports whether a download Read error is
+// evidence the H2 transport died (and its pool entry should retire).
+// Caller-side endings are not: clean EOF, deadline, context
+// cancellation and closed-pipe/closed-conn errors happen on healthy
+// transports too, and retiring on them burns warm entries for
+// nothing (audit P3-23).
+func isTransportReadError(err error) bool {
+	if err == nil || err == io.EOF {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.ErrClosedPipe) {
+		return false
+	}
+	return true
 }
 
 func (c *xhttpConn) Write(p []byte) (int, error) {
