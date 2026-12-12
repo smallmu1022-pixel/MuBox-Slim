@@ -55,7 +55,7 @@ func (blockingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func newTestPool(warm func(*http.Client) error, rt http.RoundTripper) *transportPool {
-	return newTransportPool(func() http.RoundTripper { return rt }, warm)
+	return newTransportPool(context.Background(), func() http.RoundTripper { return rt }, warm)
 }
 
 func poolEntryIDs(p *transportPool) []int {
@@ -387,18 +387,241 @@ func TestPoolEntryBudgetsRandomizedInRange(t *testing.T) {
 	}
 }
 
-func TestPoolCloseStopsPool(t *testing.T) {
-	p := newTestPool(nil, stubRoundTripper{})
+// Close is a network-switch reset, not a terminal state, while the
+// outbound ctx is alive: sing-box calls transport Close() on every
+// switch and keeps dialing on the same Client (a terminal Close once
+// caused 185 dial errors with zero recovery on device). So Close must
+// stop the maintainer, drop entries with warm cleared, be idempotent,
+// and the next pick must revive the pool with fresh entries and a
+// fresh maintainer generation.
+func TestPoolCloseIdempotentAndRevivesOnPick(t *testing.T) {
+	p := newTestPool(func(*http.Client) error { return nil }, stubRoundTripper{})
+	p.mu.Lock()
+	oldEntries := append([]*poolEntry(nil), p.entries...)
+	for _, e := range oldEntries {
+		e.warm = true
+	}
+	doneBefore := p.maintainerDone
+	p.mu.Unlock()
+	if doneBefore == nil {
+		t.Fatal("maintainer must be running when a warm function is set")
+	}
 	p.Close()
+	p.Close() // idempotent: no panic, no double channel close
+	select {
+	case <-doneBefore:
+	case <-time.After(2 * time.Second):
+		t.Fatal("maintainer did not exit after Close")
+	}
+	if got := len(poolEntryIDs(p)); got != 0 {
+		t.Fatalf("entries after Close = %d, want 0", got)
+	}
+	for _, e := range oldEntries {
+		p.mu.Lock()
+		warm := e.warm
+		p.mu.Unlock()
+		if warm {
+			t.Fatalf("entry %d still warm after Close: warm must not lie about a released connection", e.id)
+		}
+	}
+	// Next pick revives: fresh entries (ids past the old generation),
+	// full pool, new maintainer generation.
+	e, _ := p.pickEntry()
+	if e == nil {
+		t.Fatal("pick after Close (ctx alive) = nil, want a revived entry")
+	}
+	if e.id < poolMaxEntries {
+		t.Fatalf("revived entry id = %d, want a fresh entry (>= %d)", e.id, poolMaxEntries)
+	}
+	if got := len(poolEntryIDs(p)); got != poolMaxEntries {
+		t.Fatalf("entries after revive = %d, want %d", got, poolMaxEntries)
+	}
+	p.mu.Lock()
+	doneAfter := p.maintainerDone
+	p.mu.Unlock()
+	if doneAfter == nil || doneAfter == doneBefore {
+		t.Fatal("revive must start a fresh maintainer generation")
+	}
+	p.Close()
+}
+
+// The maintainer is bound to the outbound ctx: cancelling it (core
+// shutdown / outbound removed) must stop the maintainer even without
+// a Close, and the pool must then refuse picks instead of reviving.
+// This is the leak fix: previously the maintainer only listened to
+// Close, which Client.Close never called, so every outbound removal
+// leaked a goroutine probing every 30 s forever.
+func TestPoolMaintainerExitsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := newTransportPool(ctx, func() http.RoundTripper { return stubRoundTripper{} },
+		func(*http.Client) error { return nil })
+	p.mu.Lock()
+	done := p.maintainerDone
+	p.mu.Unlock()
+	if done == nil {
+		t.Fatal("maintainer must be running when a warm function is set")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("maintainer did not exit after ctx cancellation")
+	}
+	if got := len(poolEntryIDs(p)); got != 0 {
+		t.Fatalf("entries after ctx cancellation = %d, want 0", got)
+	}
 	if e, _ := p.pickEntry(); e != nil {
-		t.Fatalf("pick after Close = entry %v, want nil", e)
+		t.Fatalf("pick after ctx cancellation = entry %v, want nil (no revive)", e)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/mubox", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
 	if _, _, err := p.Do(req); err == nil {
-		t.Fatal("Do after Close must return an error")
+		t.Fatal("Do after ctx cancellation must return an error")
+	}
+	p.Close() // still idempotent after ctx-driven shutdown
+}
+
+// CloseIdleConnections keeps the entries but must clear warm: the
+// connections are gone, and a lying warm flag makes pick() prefer a
+// dead entry after a network switch.
+func TestPoolCloseIdleConnectionsClearsWarm(t *testing.T) {
+	p := newTestPool(nil, stubRoundTripper{})
+	defer p.Close()
+	p.mu.Lock()
+	for _, e := range p.entries {
+		e.warm = true
+	}
+	p.mu.Unlock()
+	p.CloseIdleConnections()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.entries) != poolMaxEntries {
+		t.Fatalf("entries after CloseIdleConnections = %d, want %d (entries are kept)", len(p.entries), poolMaxEntries)
+	}
+	for _, e := range p.entries {
+		if e.warm {
+			t.Fatalf("entry %d still warm after CloseIdleConnections", e.id)
+		}
+	}
+}
+
+// stuckRoundTripper ignores request-context cancellation and blocks
+// until released, modelling a stuck dialer. It returns a response
+// whose body records its own Close, so the test can prove the late
+// body is cleaned up after doOn gives up waiting.
+type stuckRoundTripper struct {
+	release   chan struct{}
+	bodyClose chan struct{}
+}
+
+func (s *stuckRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-s.release
+	return &http.Response{
+		Status:     "200 OK",
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       &closeRecordingBody{closed: s.bodyClose},
+		Request:    req,
+	}, nil
+}
+
+type closeRecordingBody struct {
+	closed chan struct{}
+}
+
+func (b *closeRecordingBody) Read([]byte) (int, error) { return 0, io.EOF }
+func (b *closeRecordingBody) Close() error {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return nil
+}
+
+// After the header timeout cancels the Do, doOn must not wait
+// unboundedly for a transport that ignores cancellation: it returns
+// the header-timeout error after the grace, retires the entry, and
+// the late response body is closed by the cleanup goroutine.
+func TestPoolDoOnHeaderTimeoutGraceBoundsStuckTransport(t *testing.T) {
+	stuck := &stuckRoundTripper{release: make(chan struct{}), bodyClose: make(chan struct{})}
+	p := newTestPool(nil, stuck)
+	defer p.Close()
+	entry, _ := p.pickEntry()
+	if entry == nil {
+		t.Fatal("pick = nil, want an entry")
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/mubox", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	start := time.Now()
+	_, err = p.doOnWithTimeout(entry, req, 50*time.Millisecond, 50*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "header timeout") {
+		t.Fatalf("doOn error = %v, want a header timeout", err)
+	}
+	if elapsed < 90*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("doOn took %v, want ~100ms (timeout + grace), bounded", elapsed)
+	}
+	p.mu.Lock()
+	broken := entry.broken
+	p.mu.Unlock()
+	if !broken {
+		t.Fatal("header timeout with stuck transport must retire the entry")
+	}
+	// Release the stuck transport: its late response body must be
+	// closed by the cleanup goroutine, not leaked.
+	close(stuck.release)
+	select {
+	case <-stuck.bodyClose:
+	case <-time.After(2 * time.Second):
+		t.Fatal("late response body was not closed after grace expiry")
+	}
+}
+
+// redirectRoundTripper answers every request with a 302 and counts
+// calls, so a followed redirect shows up as a second call.
+type redirectRoundTripper struct {
+	calls int
+}
+
+func (r *redirectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls++
+	header := make(http.Header)
+	header.Set("Location", "https://example.com/elsewhere")
+	return &http.Response{
+		Status:     "302 Found",
+		StatusCode: http.StatusFound,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    req,
+	}, nil
+}
+
+// Pool clients must not follow redirects: a 3xx from an XHTTP
+// endpoint is returned as-is (ErrUseLastResponse) instead of
+// re-issuing the request against the Location.
+func TestPoolDoDoesNotFollowRedirects(t *testing.T) {
+	rt := &redirectRoundTripper{}
+	p := newTestPool(nil, rt)
+	defer p.Close()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/mubox", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, _, err := p.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want 302 returned as-is", resp.StatusCode)
+	}
+	if rt.calls != 1 {
+		t.Fatalf("transport calls = %d, want 1 (redirect must not be followed)", rt.calls)
 	}
 }
 

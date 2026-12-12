@@ -53,6 +53,15 @@ type packetWriter struct {
 	lastPost time.Time
 	done     chan struct{}
 
+	// onFail, when set (setOnFail), is invoked exactly once with the
+	// first failure. The dialer wires it to conn.fail so an upload
+	// failure also unblocks the download/read side instead of leaving
+	// it hanging (audit 6; stream-up already propagates this way).
+	// Guarded by mu; onFailFired makes the exactly-once rule hold even
+	// when setOnFail races the failure itself.
+	onFail      func(error)
+	onFailFired bool
+
 	// slots is the in-flight semaphore (one token per in-flight packet).
 	slots chan struct{}
 	// wg tracks in-flight send goroutines; run waits for it before
@@ -62,6 +71,22 @@ type packetWriter struct {
 	// (finished or failed). It shares the backpressure budget with buf.
 	inflightBytes int
 }
+
+// Defensive upper bounds for the packet-up configuration (audit 9).
+// These values come from subscription-supplied config, so an extreme
+// value must not be able to force a giant in-flight channel, a
+// multi-GB backpressure budget, or a flush timer that effectively
+// never fires. The caps sit far above the Xray defaults (1 MiB /
+// 30 ms / 30 posts, a 30 MiB byte budget), so no normal configuration
+// is changed. This clamp lives in packet.go as a last line of
+// defence; NewClient (client.go) may clamp earlier as well, in which
+// case these bounds simply never trigger.
+const (
+	maxPacketPostBytes     = 8 << 20  // 8 MiB, 8x the 1 MiB default
+	maxPacketInterval      = time.Second
+	maxBufferedPostsCap    = 128      // ~4x the 30-post default
+	maxPacketBufferedBytes = 64 << 20 // 64 MiB, ~2x the default budget
+)
 
 func newPacketWriter(
 	sender func(ctx context.Context, seq int64, payload []byte) error,
@@ -88,12 +113,31 @@ func newPacketWriter(
 		// as the in-flight packet cap (maxInFlight).
 		maxBufferedPosts = 30
 	}
+	// Clamp extreme configured values (audit 9, see the constants
+	// above). Each value is capped on its own first so the byte
+	// budget multiplication below cannot overflow, then the product
+	// is capped as well: maxPost and maxBufferedPosts can each be
+	// individually plausible yet multiply into an unreasonable
+	// backpressure budget (e.g. 8 MiB x 128 posts = 1 GiB).
+	if maxPost > maxPacketPostBytes {
+		maxPost = maxPacketPostBytes
+	}
+	if interval > maxPacketInterval {
+		interval = maxPacketInterval
+	}
+	if maxBufferedPosts > maxBufferedPostsCap {
+		maxBufferedPosts = maxBufferedPostsCap
+	}
+	maxBuffered := maxBufferedPosts * maxPost
+	if maxBuffered > maxPacketBufferedBytes {
+		maxBuffered = maxPacketBufferedBytes
+	}
 	w := &packetWriter{
 		sender:      sender,
 		ctx:         ctx,
 		maxPost:     maxPost,
 		interval:    interval,
-		maxBuffered: maxBufferedPosts * maxPost,
+		maxBuffered: maxBuffered,
 		maxInFlight: maxBufferedPosts,
 		done:        make(chan struct{}),
 	}
@@ -171,17 +215,55 @@ func (w *packetWriter) Close() error {
 }
 
 // fail records the first error and wakes all waiters. Used when the context
-// is cancelled.
+// is cancelled and when a packet send ultimately fails. The first failure
+// also fires the onFail callback (audit 6) so the owning conn is torn down
+// and its read side unblocks with the real cause.
+//
+// The callback runs in its own goroutine, never inline: fail is called
+// from the flusher and from send goroutines, and the callback (conn.fail
+// -> conn.Close -> writer.Close) waits for done, which only closes after
+// those very goroutines return. Calling it inline would self-deadlock.
 func (w *packetWriter) fail(err error) {
 	if err == nil {
 		return
 	}
 	w.mu.Lock()
+	var cb func(error)
 	if w.writeErr == nil {
 		w.writeErr = err
+		if w.onFail != nil && !w.onFailFired {
+			w.onFailFired = true
+			cb = w.onFail
+		}
 	}
 	w.cond.Broadcast()
 	w.mu.Unlock()
+	if cb != nil {
+		go cb(err)
+	}
+}
+
+// setOnFail registers the failure callback (see the onFail field). It is
+// safe to call after the writer has already failed — e.g. the context was
+// cancelled between newPacketWriter and the conn being assembled — in
+// which case the callback fires immediately (asynchronously, for the same
+// deadlock reason as in fail) with the recorded error. The callback fires
+// at most once across both paths.
+func (w *packetWriter) setOnFail(cb func(error)) {
+	if cb == nil {
+		return
+	}
+	w.mu.Lock()
+	w.onFail = cb
+	var err error
+	if w.writeErr != nil && !w.onFailFired {
+		w.onFailFired = true
+		err = w.writeErr
+	}
+	w.mu.Unlock()
+	if err != nil {
+		go cb(err)
+	}
 }
 
 // startFlushTimerLocked arms a timer that marks the buffer due for flush.
@@ -232,6 +314,20 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 		w.buf = append(w.buf[:0], w.buf[chunkSize:]...)
 		w.inflightBytes += chunkSize
 		w.flushDue = false
+		// Re-arm the flush timer for a partial remainder (audit 13).
+		// Taking this chunk consumed the flush signal: flushDue is
+		// now false and the timer that set it has already fired (or
+		// was never armed, when a single large Write filled several
+		// chunks at once). Without re-arming, a remainder smaller
+		// than maxPost would sit unsent until the next Write. A
+		// remainder of maxPost or more needs no timer — the flusher
+		// takes it immediately on its next pass — and a closed
+		// writer flushes through the closed check above.
+		// startFlushTimerLocked is a no-op if a timer is still
+		// pending, so an already-armed deadline is kept.
+		if len(w.buf) > 0 && len(w.buf) < w.maxPost && !w.closed {
+			w.startFlushTimerLocked()
+		}
 		seqNo := w.seq
 		w.seq++
 		return chunk, seqNo, true

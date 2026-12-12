@@ -527,3 +527,108 @@ func TestNewClientOptionValidation(t *testing.T) {
 	}
 }
 
+
+// Extreme subscription-supplied numeric values are clamped in
+// NewClient so they cannot OOM / panic the app (GB-sized padding, a
+// session id with millions of characters, a keepalive period that
+// overflows time.Duration), while normal values pass through
+// unchanged.
+func TestNewClientClampsExtremeNumericOptions(t *testing.T) {
+	addr := M.ParseSocksaddr("example.com:443")
+	ctx := context.Background()
+	c, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{
+		Mode:                 "packet-up",
+		XPaddingBytes:        "100000-200000",
+		SCStreamUpServerSecs: "100000-200000",
+		SessionIDTable:       "hex",
+		SessionIDLength:      100000,
+		HKeepAlivePeriod:     100000000,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewClient with extreme options: %v", err)
+	}
+	client := c.(*Client)
+	if client.padding.min != maxPaddingBytes || client.padding.max != maxPaddingBytes {
+		t.Fatalf("padding = %+v, want clamped to %d", client.padding, maxPaddingBytes)
+	}
+	if client.streamUpServerSecs.max != maxStreamUpServerSecs {
+		t.Fatalf("streamUpServerSecs = %+v, want max clamped to %d", client.streamUpServerSecs, maxStreamUpServerSecs)
+	}
+	if client.options.SessionIDLength != maxSessionIDLength {
+		t.Fatalf("SessionIDLength = %d, want clamped to %d", client.options.SessionIDLength, maxSessionIDLength)
+	}
+	if client.options.HKeepAlivePeriod != maxHKeepAlivePeriodSecs {
+		t.Fatalf("HKeepAlivePeriod = %d, want clamped to %d", client.options.HKeepAlivePeriod, maxHKeepAlivePeriodSecs)
+	}
+	// A generated session id uses the clamped length, not the raw one.
+	id, err := newSessionID(client.mode, client.options.SessionIDTable, client.options.SessionIDLength)
+	if err != nil {
+		t.Fatalf("newSessionID: %v", err)
+	}
+	if len(id) != maxSessionIDLength {
+		t.Fatalf("session id length = %d, want %d", len(id), maxSessionIDLength)
+	}
+
+	// Normal configuration is untouched by clamping, including a
+	// negative keepalive period (disabled) and the default padding.
+	c2, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{
+		Mode:             "packet-up",
+		XPaddingBytes:    "100-1000",
+		SessionIDTable:   "Base62",
+		SessionIDLength:  16,
+		HKeepAlivePeriod: -1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewClient with normal options: %v", err)
+	}
+	client2 := c2.(*Client)
+	if client2.padding.min != 100 || client2.padding.max != 1000 {
+		t.Fatalf("padding = %+v, want 100-1000 unchanged", client2.padding)
+	}
+	if client2.options.SessionIDLength != 16 {
+		t.Fatalf("SessionIDLength = %d, want 16 unchanged", client2.options.SessionIDLength)
+	}
+	if client2.options.HKeepAlivePeriod != -1 {
+		t.Fatalf("HKeepAlivePeriod = %d, want -1 (disabled) unchanged", client2.options.HKeepAlivePeriod)
+	}
+	if client2.streamUpServerSecs.min != 20 || client2.streamUpServerSecs.max != 80 {
+		t.Fatalf("streamUpServerSecs = %+v, want default 20-80 unchanged", client2.streamUpServerSecs)
+	}
+}
+
+// Client.Close closes BOTH pools (main and download), is idempotent,
+// and — while the outbound ctx is alive — the next pick revives each
+// pool, because sing-box calls Close on every network switch and
+// keeps dialing on the same Client.
+func TestClientCloseClosesBothPoolsAndRevives(t *testing.T) {
+	addr := M.ParseSocksaddr("example.com:443")
+	c, err := NewClient(context.Background(), nil, addr, option.V2RayXHTTPOptions{
+		Mode:             "packet-up",
+		DownloadSettings: &option.V2RayXHTTPDownloadSettings{},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := c.(*Client)
+	if client.downloadPool == nil {
+		t.Fatal("downloadPool must exist with DownloadSettings")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("second Close (idempotent): %v", err)
+	}
+	if got := len(poolEntryIDs(client.httpClient)); got != 0 {
+		t.Fatalf("main pool entries after Close = %d, want 0", got)
+	}
+	if got := len(poolEntryIDs(client.downloadPool)); got != 0 {
+		t.Fatalf("download pool entries after Close = %d, want 0", got)
+	}
+	if e, _ := client.httpClient.pickEntry(); e == nil {
+		t.Fatal("main pool pick after Close (ctx alive) = nil, want revived entry")
+	}
+	if e, _ := client.downloadPool.pickEntry(); e == nil {
+		t.Fatal("download pool pick after Close (ctx alive) = nil, want revived entry")
+	}
+}

@@ -63,6 +63,14 @@ const (
 	// bounds the header wait: once Do returns, it is disarmed and the
 	// established body stream is unaffected.
 	poolHeaderTimeout = 5 * time.Second
+	// poolHeaderTimeoutGrace bounds the wait for the aborted Do to
+	// unwind after the header timeout cancels it. A transport that
+	// ignores context cancellation (stuck dialer) must not hang doOn
+	// forever: after the grace the entry is retired and the timeout
+	// error is returned anyway (the abandoned goroutine sends into a
+	// buffered channel and its late response body is closed by a
+	// cleanup goroutine, see doOnWithTimeout).
+	poolHeaderTimeoutGrace = 2 * time.Second
 	// poolMaxRequestsMin/Max bound the per-entry request budget (Xray
 	// HMaxRequestTimes default 600-900, randomized per entry like
 	// Xray's RangeConfig.rand()). An entry that served its budget is
@@ -114,8 +122,19 @@ type poolEntry struct {
 // newPoolEntry builds one entry with randomized Xmux budgets.
 func newPoolEntry(id int, newTransport func() http.RoundTripper, now time.Time) *poolEntry {
 	return &poolEntry{
-		id:           id,
-		client:       &http.Client{Transport: newTransport()},
+		id: id,
+		// Never follow redirects: an XHTTP endpoint answering 3xx is
+		// not a session (a captive portal or a misrouted request), and
+		// following it would re-issue the upload against an arbitrary
+		// Location, possibly replaying a streaming body. The 3xx
+		// response is returned as-is; checkResponse / status handling
+		// upstream decides what it means.
+		client: &http.Client{
+			Transport: newTransport(),
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		created:      now,
 		lastUsed:     now,
 		maxRequests:  intRange{poolMaxRequestsMin, poolMaxRequestsMax}.random(),
@@ -124,7 +143,12 @@ func newPoolEntry(id int, newTransport func() http.RoundTripper, now time.Time) 
 }
 
 type transportPool struct {
-	mu           sync.Mutex
+	mu sync.Mutex
+	// ctx is the outbound's context. It is the pool's terminal signal:
+	// when it is done (core shutdown / outbound removed) the maintainer
+	// exits and pickEntry refuses to hand out or revive entries. Close
+	// alone is NOT terminal while ctx is alive (see Close).
+	ctx          context.Context
 	entries      []*poolEntry
 	next         int
 	nextID       int
@@ -140,13 +164,23 @@ type transportPool struct {
 	// maintainRunning guards maintainOnce so at most one maintainer
 	// pass runs at a time (ticker + pick-triggered top-up).
 	maintainRunning bool
-	// stopCh / stopOnce stop the maintainer goroutine on Close.
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	// maintainerStop / maintainerDone belong to the current maintainer
+	// goroutine generation: closing maintainerStop asks it to exit,
+	// maintainerDone is closed when it has. Both are nil when no
+	// maintainer is running (no warm function, after Close, or after
+	// ctx cancellation). Guarded by mu; a fresh pair is created on
+	// every (re)start, so Close can stop the maintainer and a later
+	// revive (see Close) can start a new one without a sync.Once
+	// making the stop one-shot.
+	maintainerStop chan struct{}
+	maintainerDone chan struct{}
 }
 
-func newTransportPool(newTransport func() http.RoundTripper, warm func(*http.Client) error) *transportPool {
-	p := &transportPool{newTransport: newTransport, warm: warm, stopCh: make(chan struct{})}
+func newTransportPool(ctx context.Context, newTransport func() http.RoundTripper, warm func(*http.Client) error) *transportPool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p := &transportPool{ctx: ctx, newTransport: newTransport, warm: warm}
 	// Build all entries up front: the transports are cheap structs
 	// until first use (dialing is lazy). Warming runs in the background
 	// so the first dial is not delayed by three handshakes.
@@ -156,7 +190,9 @@ func newTransportPool(newTransport func() http.RoundTripper, warm func(*http.Cli
 		p.nextID++
 	}
 	if warm != nil {
-		go p.maintainLoop()
+		p.mu.Lock()
+		p.startMaintainerLocked()
+		p.mu.Unlock()
 		// Warm all entries now (concurrently): a cold entry is still
 		// usable, but a warm pool is what keeps DNS dials fast.
 		for _, e := range p.entries {
@@ -164,6 +200,39 @@ func newTransportPool(newTransport func() http.RoundTripper, warm func(*http.Cli
 		}
 	}
 	return p
+}
+
+// contextDone reports whether the outbound context is finished. The
+// caller does not need to hold p.mu (ctx.Err is safe for concurrent
+// use).
+func (p *transportPool) contextDone() bool {
+	return p.ctx != nil && p.ctx.Err() != nil
+}
+
+// startMaintainerLocked starts the maintainer goroutine if a warm
+// function exists, none is running, the pool is open and ctx is alive.
+// The caller must hold p.mu.
+func (p *transportPool) startMaintainerLocked() {
+	if p.warm == nil || p.closed || p.maintainerStop != nil || p.contextDone() {
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	p.maintainerStop = stop
+	p.maintainerDone = done
+	go p.maintainLoop(stop, done)
+}
+
+// stopMaintainerLocked asks the current maintainer goroutine (if any)
+// to exit. It does not wait for it: the loop may be inside a
+// maintainer pass, and Close must not block on network probes. The
+// caller must hold p.mu.
+func (p *transportPool) stopMaintainerLocked() {
+	if p.maintainerStop != nil {
+		close(p.maintainerStop)
+		p.maintainerStop = nil
+		p.maintainerDone = nil
+	}
 }
 
 // closeIdle releases the idle connections of one entry's transport.
@@ -183,7 +252,7 @@ func closeIdleEntry(e *poolEntry) {
 // dropping the entry would churn the pool for nothing.
 func (p *transportPool) warmEntry(entry *poolEntry) {
 	p.mu.Lock()
-	if p.closed || p.warm == nil || entry.warm || entry.warming || entry.broken {
+	if p.closed || p.contextDone() || p.warm == nil || entry.warm || entry.warming || entry.broken {
 		p.mu.Unlock()
 		return
 	}
@@ -218,7 +287,7 @@ func (p *transportPool) warmEntry(entry *poolEntry) {
 // is warmed in the background.
 func (p *transportPool) reprobeEntry(entry *poolEntry) {
 	p.mu.Lock()
-	if p.closed || p.warm == nil || !entry.warm || entry.warming || entry.broken {
+	if p.closed || p.contextDone() || p.warm == nil || !entry.warm || entry.warming || entry.broken {
 		p.mu.Unlock()
 		return
 	}
@@ -249,7 +318,7 @@ func (p *transportPool) reprobeEntry(entry *poolEntry) {
 // runs at a time.
 func (p *transportPool) topUpAsync() {
 	p.mu.Lock()
-	if p.closed || p.warm == nil || p.maintainRunning {
+	if p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
 		p.mu.Unlock()
 		return
 	}
@@ -265,13 +334,43 @@ func (p *transportPool) topUpAsync() {
 
 // maintainLoop is the background maintainer: every xmuxMaintainInterval
 // it prunes dead entries, tops the pool back up, re-warms cold entries
-// and re-probes warm ones. It exits on Close.
-func (p *transportPool) maintainLoop() {
+// and re-probes warm ones. It exits when its generation's stop channel
+// is closed (Close) or when the outbound ctx is done (core shutdown /
+// outbound removed) — the ctx exit is what stops the maintainer from
+// leaking and probing forever after the outbound is gone, since
+// Client.Close is a network-switch reset, not a terminal close (see
+// Close). stop/done are this generation's channels, captured at start
+// so a revive can run a new generation while this one winds down.
+func (p *transportPool) maintainLoop(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
 	ticker := time.NewTicker(xmuxMaintainInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-p.stopCh:
+		case <-stop:
+			return
+		case <-p.ctx.Done():
+			// Terminal: mark the pool closed so no pick revives it
+			// and no warm/top-up pass starts new probes. Idle
+			// connections are released; in-flight streams are left
+			// to fail naturally with the core.
+			p.mu.Lock()
+			p.closed = true
+			entries := p.entries
+			p.entries = nil
+			for _, e := range entries {
+				e.warm = false
+			}
+			// No generation can outlive ctx: every maintainer loop
+			// selects on ctx.Done, and revive refuses a done ctx, so
+			// clearing the generation fields here cannot orphan a
+			// newer loop.
+			p.maintainerStop = nil
+			p.maintainerDone = nil
+			p.mu.Unlock()
+			for _, e := range entries {
+				closeIdleEntry(e)
+			}
 			return
 		case <-ticker.C:
 		}
@@ -294,7 +393,7 @@ func (p *transportPool) maintainLoop() {
 // and probing run in the background (no lock held during I/O).
 func (p *transportPool) maintainOnce() {
 	p.mu.Lock()
-	if p.closed {
+	if p.closed || p.contextDone() {
 		p.mu.Unlock()
 		return
 	}
@@ -363,8 +462,32 @@ func (p *transportPool) pruneLocked(now time.Time) {
 // poolMaxEntries a background top-up is triggered so the next death
 // does not leave the pool short.
 func (p *transportPool) pickLocked() (*poolEntry, bool) {
-	if p.closed {
+	if p.contextDone() {
+		// Terminal: the outbound is gone. Never revive, whatever
+		// Close state the pool is in.
+		p.closed = true
 		return nil, false
+	}
+	if p.closed {
+		// Revive after Close: sing-box calls transport Close() on
+		// every network switch and keeps dialing on the same Client
+		// (see Client.Close), so a pool closed while ctx is alive
+		// must come back on the next pick — fresh entries, fresh
+		// maintainer generation, background warming — instead of
+		// failing every later dial forever. Only ctx cancellation
+		// (above) is terminal.
+		p.closed = false
+		now := time.Now()
+		for i := 0; i < poolMaxEntries; i++ {
+			p.entries = append(p.entries, newPoolEntry(p.nextID, p.newTransport, now))
+			p.nextID++
+		}
+		p.startMaintainerLocked()
+		if p.warm != nil {
+			for _, e := range p.entries {
+				go p.warmEntry(e)
+			}
+		}
 	}
 	now := time.Now()
 	p.pruneLocked(now)
@@ -403,7 +526,7 @@ func (p *transportPool) pickLocked() (*poolEntry, bool) {
 // must hold p.mu. It is split from topUpAsync so pickLocked (which
 // already holds the mutex) can trigger it without deadlocking.
 func (p *transportPool) topUpAsyncLocked() {
-	if p.closed || p.warm == nil || p.maintainRunning {
+	if p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
 		return
 	}
 	p.maintainRunning = true
@@ -416,7 +539,8 @@ func (p *transportPool) topUpAsyncLocked() {
 }
 
 // pickEntry chooses a healthy entry for one request. The caller must
-// pass it to doOn. Returns nil when the pool is closed. The entry is
+// pass it to doOn. Returns nil only when the outbound ctx is done
+// (a pool closed by Close while ctx is alive revives here). The entry is
 // reserved for this request (its request budget is charged at pick, so
 // two concurrent picks never overspend the same entry).
 func (p *transportPool) pickEntry() (*poolEntry, bool) {
@@ -464,6 +588,13 @@ func (b *cancelOnCloseBody) Close() error {
 // body stream is wrapped so closing it cancels the timeout context,
 // and the timeout never fires against an established stream.
 func (p *transportPool) doOn(entry *poolEntry, req *http.Request) (*http.Response, error) {
+	return p.doOnWithTimeout(entry, req, poolHeaderTimeout, poolHeaderTimeoutGrace)
+}
+
+// doOnWithTimeout is doOn with explicit header timeout and unwind
+// grace, split out so tests can simulate a transport that ignores
+// cancellation without waiting out the production 5 s + 2 s.
+func (p *transportPool) doOnWithTimeout(entry *poolEntry, req *http.Request, headerTimeout, grace time.Duration) (*http.Response, error) {
 	start := time.Now()
 	doCtx, cancel := context.WithCancel(req.Context())
 	type doResult struct {
@@ -482,12 +613,32 @@ func (p *transportPool) doOn(entry *poolEntry, req *http.Request) (*http.Respons
 		// by wrapping the body: closing it cancels doCtx. doCtx is a
 		// child of req.Context() and is also cancelled when the caller
 		// cancels, so nothing leaks past the request's lifetime.
-	case <-time.After(poolHeaderTimeout):
+	case <-time.After(headerTimeout):
 		// Header timeout: abort the hung Do and retire the entry.
+		// The unwind wait is itself bounded by grace: a transport
+		// that ignores context cancellation (stuck dialer) must not
+		// hang doOn forever. If the grace expires, a cleanup
+		// goroutine closes the late response body whenever the Do
+		// eventually returns (done is buffered, so that goroutine
+		// never blocks the abandoned Do).
 		cancel()
-		result = <-done
-		if result.err == nil {
-			result.resp.Body.Close()
+		select {
+		case result = <-done:
+			if result.err == nil {
+				result.resp.Body.Close()
+			}
+		case <-time.After(grace):
+			go func() {
+				late := <-done
+				if late.err == nil && late.resp != nil && late.resp.Body != nil {
+					late.resp.Body.Close()
+				}
+			}()
+			unwindErr := req.Context().Err()
+			if unwindErr == nil {
+				unwindErr = E.New("xhttp: pool header timeout")
+			}
+			result = doResult{err: unwindErr}
 		}
 		duration := time.Since(start)
 		if req.Context().Err() == nil {
@@ -534,7 +685,7 @@ func (p *transportPool) markBrokenLocked(entry *poolEntry) {
 // it used, so the caller can retire exactly that entry when a body read
 // later fails (see conn.go onTransportError). The entry is non-nil
 // whenever a transport was picked, even when Do itself failed; it is
-// nil only when the pool is closed or exhausted.
+// nil only when the outbound ctx is done.
 func (p *transportPool) Do(req *http.Request) (*http.Response, *poolEntry, error) {
 	entry, fresh := p.pickEntry()
 	if entry == nil {
@@ -545,27 +696,48 @@ func (p *transportPool) Do(req *http.Request) (*http.Response, *poolEntry, error
 	return resp, entry, err
 }
 
-// CloseIdleConnections releases idle connections on every pooled transport.
+// CloseIdleConnections releases idle connections on every pooled
+// transport. The entries stay in the pool but are no longer warm —
+// their connections are gone, so claiming warm would make pick()
+// prefer a dead entry and slow the first dial after a network switch
+// (the warm flag must not lie). A background maintainer pass re-warms
+// them on the new interface.
 func (p *transportPool) CloseIdleConnections() {
 	p.mu.Lock()
 	entries := append([]*poolEntry(nil), p.entries...)
+	for _, e := range entries {
+		e.warm = false
+	}
 	p.mu.Unlock()
 	for _, e := range entries {
 		closeIdleEntry(e)
 	}
+	p.topUpAsync()
 }
 
-// Close marks the pool closed and releases all pooled transports. It also
-// stops the maintainer goroutine (stopOnce: Close is safe to call more
-// than once). Note Client.Close() deliberately does NOT call this:
-// sing-box calls transport Close() on every network switch and keeps
-// dialing on the same Client afterwards (see Client.Close).
+// Close stops the maintainer goroutine, drops every entry (clearing
+// warm first, so a held entry reference never claims a connection
+// that was just released) and releases idle connections. It is
+// idempotent: closing an already-closed pool is a no-op.
+//
+// Close is a reset, not a terminal state, while the outbound ctx is
+// alive: sing-box calls transport Close() on every network switch and
+// keeps dialing on the SAME Client afterwards (see Client.Close), so
+// the next pickEntry revives the pool with fresh entries and a fresh
+// maintainer generation. The terminal signal is ctx cancellation:
+// once ctx is done the maintainer exits on its own and pickEntry
+// refuses to revive. That pairing is what fixes the maintainer leak
+// (a pool abandoned without Close still stops probing when its
+// outbound dies) without breaking network-switch recovery.
 func (p *transportPool) Close() {
-	p.stopOnce.Do(func() { close(p.stopCh) })
 	p.mu.Lock()
 	p.closed = true
+	p.stopMaintainerLocked()
 	entries := p.entries
 	p.entries = nil
+	for _, e := range entries {
+		e.warm = false
+	}
 	p.mu.Unlock()
 	for _, e := range entries {
 		closeIdleEntry(e)
