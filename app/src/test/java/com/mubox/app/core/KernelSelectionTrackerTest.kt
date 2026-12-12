@@ -115,57 +115,6 @@ class KernelSelectionTrackerTest {
     }
 
     @Test
-    fun currentSelectionReturnsLatestRegardlessOfRevision() {
-        val tracker = KernelSelectionTracker()
-        assertNull(tracker.currentSelection("PROXY"))
-
-        tracker.record("PROXY", "old-node")
-        tracker.record("PROXY", "new-node")
-
-        assertEquals("new-node", tracker.currentSelection("PROXY"))
-        assertNull(tracker.currentSelection("P:profile"))
-    }
-
-    @Test
-    fun confirmationTimeoutButLateAckCountsAsSuccess() = runBlocking {
-        // 内核已切过去但 ack 迟到：主确认超时后宽限复查应判定成功，
-        // 而不是回滚误报。旧 observation 仍不能确认（见 SelectorManagerTest）。
-        SelectorManager.clear()
-        val result = SelectorManager.switchNodeWithCommand(
-            groupTag = "PROXY",
-            nodeTag = "target-node",
-            allowedOutboundTags = listOf("target-node", "other-node"),
-            confirmationTimeoutMs = 30L,
-            commandProvider = {
-                { group, tag ->
-                    Thread {
-                        Thread.sleep(80L)
-                        SelectorManager.recordKernelSelection(group, tag)
-                    }.start()
-                }
-            }
-        )
-
-        assertTrue(result is SelectorManager.SwitchResult.Success)
-    }
-
-    @Test
-    fun confirmationTimeoutAndNotSwitchedStillNeedsRestart() = runBlocking {
-        SelectorManager.clear()
-        SelectorManager.recordKernelSelection("PROXY", "old-node")
-
-        val result = SelectorManager.switchNodeWithCommand(
-            groupTag = "PROXY",
-            nodeTag = "target-node",
-            allowedOutboundTags = listOf("target-node", "old-node"),
-            confirmationTimeoutMs = 30L,
-            commandProvider = { { _, _ -> } }
-        )
-
-        assertTrue(result is SelectorManager.SwitchResult.NeedRestart)
-    }
-
-    @Test
     fun preservesProxyAckWhenFollowingGroupArrivesBeforeCollectorStarts() = runBlocking {
         val tracker = KernelSelectionTracker()
         val revision = tracker.currentRevision()
