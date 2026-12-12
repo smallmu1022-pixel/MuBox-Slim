@@ -20,6 +20,7 @@ import com.mubox.app.repository.MeteredNodeConfigGuard
 import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.service.notification.VpnNotificationManager
+import com.mubox.app.utils.CacheMaintenance
 import com.mubox.app.utils.LocalNetworkPermission
 import com.mubox.app.utils.perf.PerfTracer
 import kotlinx.coroutines.*
@@ -38,6 +39,31 @@ class StartupManager(
 
         internal fun resolveRuntimeLogLevel(debugLoggingEnabled: Boolean): String {
             return if (debugLoggingEnabled) "debug" else "error"
+        }
+
+        internal const val PORT_WAIT_TIMEOUT_MS = 5_000L
+        internal const val PORT_WAIT_POLL_MS = 200L
+
+        /**
+         * 等本地代理端口释放：重启切节点时旧核心/:bg 释放稍慢，被占先等，
+         * 每 200ms 重查、最长 5 秒；只等不杀进程。超时仍被占返回 false。
+         */
+        internal suspend fun awaitPortAvailable(
+            port: Int,
+            timeoutMs: Long = PORT_WAIT_TIMEOUT_MS,
+            pollMs: Long = PORT_WAIT_POLL_MS,
+            isAvailable: (Int) -> Boolean,
+            delayFn: suspend (Long) -> Unit = { delay(it) }
+        ): Boolean {
+            if (port <= 0) return true
+            var waitedMs = 0L
+            while (!isAvailable(port)) {
+                if (waitedMs >= timeoutMs) return false
+                val stepMs = minOf(pollMs, timeoutMs - waitedMs)
+                delayFn(stepMs)
+                waitedMs += stepMs
+            }
+            return true
         }
     }
 
@@ -208,12 +234,28 @@ class StartupManager(
                 stepStart = SystemClock.elapsedRealtime()
                 coreManager.cleanCacheDb()
                 log("[STEP] cleanCacheDb: ${SystemClock.elapsedRealtime() - stepStart}ms")
+            } else {
+                // 不全清的启动路径（恢复/自动切换等）也要守住 cache.db 上限：
+                // 核心尚未启动，此时删超限文件安全；未超限保留，不影响 DNS 缓存。
+                stepStart = SystemClock.elapsedRealtime()
+                CacheMaintenance.trimCacheDbIfOversized(context.filesDir)
+                log("[STEP] trimCacheDbIfOversized: ${SystemClock.elapsedRealtime() - stepStart}ms")
             }
 
             val proxyPort = initResult.settings.proxyPort
             if (proxyPort > 0 && !isPortAvailable(proxyPort)) {
-                log("[STEP] Port $proxyPort unexpectedly in use, this should not happen")
-                throw IllegalStateException("Port $proxyPort is still in use")
+                // 重启切节点时旧核心释放端口可能稍慢：先等释放（最长 5 秒），
+                // 只等不杀进程；等满仍被占才报错。
+                log("[STEP] Port $proxyPort in use, waiting for release")
+                val released = awaitPortAvailable(
+                    port = proxyPort,
+                    isAvailable = { isPortAvailable(it) }
+                )
+                if (!released) {
+                    log("[STEP] Port $proxyPort still in use after waiting")
+                    throw IllegalStateException("Port $proxyPort is still in use")
+                }
+                log("[STEP] Port $proxyPort released")
             }
 
             stepStart = SystemClock.elapsedRealtime()

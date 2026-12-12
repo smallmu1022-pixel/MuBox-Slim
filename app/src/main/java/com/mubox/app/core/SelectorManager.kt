@@ -55,6 +55,16 @@ internal class KernelSelectionTracker {
         return if (confirmed != null) expectedTag else latestSelection
     }
 
+    /** 当前已知的最新选择（不限 revision），确认超时后复查实际选择用。 */
+    fun currentSelection(groupTag: String): String? =
+        observations[groupTag]?.value?.selectedTag
+
+    /** 本次请求之后到达的最新选择；旧 observation 不能确认新请求。 */
+    fun currentSelectionAfter(groupTag: String, afterRevision: Long): String? =
+        observations[groupTag]?.value
+            ?.takeIf { it.revision > afterRevision }
+            ?.selectedTag
+
     fun clear() {
         observations.clear()
     }
@@ -157,12 +167,32 @@ object SelectorManager {
         try {
             command(groupTag, nodeTag)
             currentCoroutineContext().ensureActive()
-            val actual = kernelSelectionTracker.awaitSelection(
+            val awaited = kernelSelectionTracker.awaitSelection(
                 groupTag = groupTag,
                 expectedTag = nodeTag,
                 afterRevision = beforeRevision,
                 timeoutMs = confirmationTimeoutMs
             )
+            // 确认超时先复查实际选择：内核可能已切过去只是 ack 慢。只认本次
+            // 请求之后到达的 ack（旧 observation 不能确认新请求），先看快照、
+            // 再给一个短宽限等迟到 ack；实际已是目标就按成功，不回滚不误报。
+            val actual = if (awaited?.trim() == nodeTag.trim()) {
+                awaited
+            } else if (awaited == null) {
+                val rechecked = kernelSelectionTracker
+                    .currentSelectionAfter(groupTag, beforeRevision)
+                    ?.takeIf { it.trim() == nodeTag.trim() }
+                    ?.let { nodeTag }
+                    ?: kernelSelectionTracker.awaitSelection(
+                        groupTag = groupTag,
+                        expectedTag = nodeTag,
+                        afterRevision = beforeRevision,
+                        timeoutMs = CONFIRMATION_RECHECK_MS
+                    )?.takeIf { it.trim() == nodeTag.trim() }?.let { nodeTag }
+                rechecked ?: awaited
+            } else {
+                awaited
+            }
             currentCoroutineContext().ensureActive()
             when (actual) {
                 nodeTag -> {
@@ -214,4 +244,5 @@ object SelectorManager {
     }
 
     internal const val SELECTION_CONFIRMATION_TIMEOUT_MS = 2_500L
+    internal const val CONFIRMATION_RECHECK_MS = 500L
 }

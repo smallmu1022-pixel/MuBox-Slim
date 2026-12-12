@@ -461,6 +461,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     return@collect
                 }
                 lastExitIpFetchKey = key
+                // 新一次接通/换节点：先清旧 IP 显示“—”，不拿旧节点出口冒充新节点
+                _exitIpState.value = ExitIpState.Unavailable
                 refreshExitIp(autoRetry = true)
             }
         }
@@ -1234,22 +1236,26 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * 拉一次出口 IP（走本地代理，见 ExitIpFetcher）。失败不抛，由 UI 显示“获取失败”。
-     * 若中途已断开，直接丢弃结果，不写回旧值。获取中保持旧值，不闪烁。
+     * 若中途已断开，直接丢弃结果，不写回旧值。
      *
-     * 自动触发（首次接通 / 换节点 / 回前台）时 autoRetry=true：第一次拉不到
-     * 就等 3 秒再拉一次——刚接通时核心/代理可能还没热起来（XHTTP 首拨冷
-     * 启动尤其慢），一次失败不等于真没网。手动点 IP 触发时不重试，保持原有行为。
+     * 自动触发（首次接通 / 换节点 / 回前台）时 autoRetry=true：拉不到按
+     * 0.8 秒、2 秒阶梯重试（共 3 次尝试）——刚接通时核心/代理可能还没热
+     * 起来（XHTTP 首拨冷启动尤其慢），一次失败不等于真没网。手动点 IP
+     * 触发时不重试，保持原有行为。
      */
     private fun refreshExitIp(autoRetry: Boolean = false) {
         exitIpFetchJob?.cancel()
         exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
             val proxyPort = settingsRepository.settings.value.proxyPort
             var ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
-            if (ip.isNullOrBlank() && autoRetry) {
-                // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
-                delay(3000)
-                if (_connectionState.value != ConnectionState.Connected) return@launch
-                ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            if (autoRetry) {
+                for (retryDelayMs in ExitIpFetcher.retryDelaysMs()) {
+                    if (!ip.isNullOrBlank()) break
+                    // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
+                    delay(retryDelayMs)
+                    if (_connectionState.value != ConnectionState.Connected) return@launch
+                    ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+                }
             }
             if (_connectionState.value != ConnectionState.Connected) return@launch
             _exitIpState.value = if (ip.isNullOrBlank()) {

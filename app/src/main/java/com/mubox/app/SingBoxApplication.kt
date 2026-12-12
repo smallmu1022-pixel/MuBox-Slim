@@ -11,11 +11,13 @@ import androidx.work.Configuration
 import com.mubox.app.lifecycle.AppLifecycleObserver
 import com.mubox.app.receiver.PackageRemovedReceiver
 import com.mubox.app.repository.LogRepository
+import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.service.BackgroundUpdateWorker
 import com.mubox.app.service.VpnKeepaliveWorker
 import com.mubox.app.service.manager.NetworkAutoSwitchManager
 import com.mubox.app.utils.AppUpdater
+import com.mubox.app.utils.CacheMaintenance
 import com.mubox.app.utils.DefaultNetworkListener
 import com.mubox.app.utils.LocaleHelper
 import com.tencent.mmkv.MMKV
@@ -115,6 +117,12 @@ class SingBoxApplication : Application(), Configuration.Provider {
         applicationScope.launch(Dispatchers.IO) {
             cleanupOrphanedTempFiles()
             AppUpdater.clearStaleUpdateFiles(this@SingBoxApplication)
+            // 缓存上限优化（刘 2026-12-12）：清已死进程的 libbox_<pid> 孤儿目录；
+            // 规则集孤儿文件只在主进程清（:bg 不碰设置，避免与下载竞态）。
+            CacheMaintenance.cleanupOrphanedLibboxDirs(this@SingBoxApplication)
+            if (isMainProcess()) {
+                RuleSetRepository.getInstance(this@SingBoxApplication).sweepOrphanedRuleSetFiles()
+            }
         }
     }
 
@@ -131,12 +139,14 @@ class SingBoxApplication : Application(), Configuration.Provider {
             if (!tempDir.exists() || !tempDir.isDirectory) return
 
             val cleaned = mutableListOf<String>()
+            val nowMs = System.currentTimeMillis()
             tempDir.listFiles()?.forEach { file ->
-
-                if (file.name.startsWith("test_") || file.name.startsWith("batch_test_")) {
-                    if (file.delete()) {
-                        cleaned.add(file.name)
-                    }
+                // 测速临时库残留立即清；其他命名残留超过 7 天才清，
+                // 避免误删正在进行的测速/下载临时文件。
+                val isLatencyTemp = file.name.startsWith("test_") || file.name.startsWith("batch_test_")
+                val isStaleResidue = nowMs - file.lastModified() > CacheMaintenance.TEMP_RESIDUE_MAX_AGE_MS
+                if ((isLatencyTemp || isStaleResidue) && file.delete()) {
+                    cleaned.add(file.name)
                 }
             }
 
