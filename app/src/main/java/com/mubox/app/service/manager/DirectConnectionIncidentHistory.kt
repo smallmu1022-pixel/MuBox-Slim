@@ -2,21 +2,33 @@ package com.mubox.app.service.manager
 
 import android.content.Context
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class DirectConnectionIncident(
+    @field:SerializedName("timestampEpochMs")
     val timestampEpochMs: Long,
+    @field:SerializedName("connectionId")
     val connectionId: String,
+    @field:SerializedName("uid")
     val uid: Int?,
+    @field:SerializedName("packageNames")
     val packageNames: List<String>,
+    @field:SerializedName("outbound")
     val outbound: String?,
+    @field:SerializedName("chain")
     val chain: List<String>,
+    @field:SerializedName("routeRuleHash")
     val routeRuleHash: String?,
+    @field:SerializedName("domainHash")
     val domainHash: String?,
+    @field:SerializedName("destinationHash")
     val destinationHash: String?,
+    @field:SerializedName("routeRuleSemantic")
     val routeRuleSemantic: String,
+    @field:SerializedName("attributionStatus")
     val attributionStatus: String
 )
 

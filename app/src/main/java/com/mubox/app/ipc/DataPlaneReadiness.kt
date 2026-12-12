@@ -1,4 +1,5 @@
 package com.mubox.app.ipc
+import com.google.gson.annotations.SerializedName
 
 import com.mubox.app.service.ServiceState
 import com.mubox.app.model.isRootSha256
@@ -33,41 +34,77 @@ enum class VpnLockdownStatus {
 }
 
 data class DataPlaneReadinessSnapshot(
+    @field:SerializedName("schemaVersion")
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    @field:SerializedName("status")
     val status: DataPlaneStatus = DataPlaneStatus.STOPPED,
+    @field:SerializedName("tunEstablished")
     val tunEstablished: Boolean = false,
+    @field:SerializedName("systemVpnTransport")
     val systemVpnTransport: Boolean = false,
+    @field:SerializedName("systemVpnOwnerStatus")
     val systemVpnOwnerStatus: VpnOwnerStatus = VpnOwnerStatus.UNKNOWN,
+    @field:SerializedName("coreReady")
     val coreReady: Boolean = false,
+    @field:SerializedName("selectorReady")
     val selectorReady: Boolean = false,
+    @field:SerializedName("recoveryActive")
     val recoveryActive: Boolean = false,
+    @field:SerializedName("routingScope")
     val routingScope: String = "unknown",
+    @field:SerializedName("lockdownStatus")
     val lockdownStatus: VpnLockdownStatus = VpnLockdownStatus.UNKNOWN,
+    @field:SerializedName("foreignVpnDetected")
     val foreignVpnDetected: Boolean = false,
+    @field:SerializedName("ownedVpnNetworkLost")
     val ownedVpnNetworkLost: Boolean = false,
+    @field:SerializedName("ownedVpnNetworkHandle")
     val ownedVpnNetworkHandle: Long = 0L,
+    @field:SerializedName("observedVpnNetworkHandle")
     val observedVpnNetworkHandle: Long = 0L,
+    @field:SerializedName("rootPid")
     val rootPid: Int = 0,
+    @field:SerializedName("rootFdCount")
     val rootFdCount: Int = 0,
+    @field:SerializedName("rootRuntimeSessionId")
     val rootRuntimeSessionId: String = "",
+    @field:SerializedName("rootRuleRevision")
     val rootRuleRevision: Long = 0L,
+    @field:SerializedName("rootRoutingGeneration")
     val rootRoutingGeneration: Long = 0L,
+    @field:SerializedName("rootConfigSha256")
     val rootConfigSha256: String = "",
+    @field:SerializedName("rootSidecarSha256")
     val rootSidecarSha256: String = "",
+    @field:SerializedName("rootStaticPlanSha256")
     val rootStaticPlanSha256: String = "",
+    @field:SerializedName("rootAppRoutingSha256")
     val rootAppRoutingSha256: String = "",
+    @field:SerializedName("rootResolvedPlanSha256")
     val rootResolvedPlanSha256: String = "",
+    @field:SerializedName("rootWatchdogReady")
     val rootWatchdogReady: Boolean = false,
+    @field:SerializedName("rootRulesInstalled")
     val rootRulesInstalled: Boolean = false,
+    @field:SerializedName("lastReadinessReason")
     val lastReadinessReason: String = "",
+    @field:SerializedName("updatedAtElapsedMs")
     val updatedAtElapsedMs: Long = 0L,
+    @field:SerializedName("serviceInstanceId")
     val serviceInstanceId: String = "",
+    @field:SerializedName("generation")
     val generation: Long = 0L,
+    @field:SerializedName("vpnSessionId")
     val vpnSessionId: Long = 0L
 ) {
+    @Suppress("UNNECESSARY_SAFE_CALL", "USELESS_ELVIS")
     fun normalized(): DataPlaneReadinessSnapshot = copy(
         schemaVersion = schemaVersion.coerceAtLeast(0),
-        routingScope = routingScope.ifBlank { "unknown" },
+        // Gson 反射可把缺失/改名字段写成 null，绕过 Kotlin 非空类型
+        status = status ?: DataPlaneStatus.STOPPED,
+        systemVpnOwnerStatus = systemVpnOwnerStatus ?: VpnOwnerStatus.UNKNOWN,
+        lockdownStatus = lockdownStatus ?: VpnLockdownStatus.UNKNOWN,
+        routingScope = routingScope?.ifBlank { "unknown" } ?: "unknown",
         ownedVpnNetworkHandle = ownedVpnNetworkHandle.coerceAtLeast(0L),
         observedVpnNetworkHandle = observedVpnNetworkHandle.coerceAtLeast(0L),
         rootPid = rootPid.coerceAtLeast(0),

@@ -128,21 +128,37 @@ object VpnStateStore {
     )
 
     data class AppliedPerAppPolicySnapshot(
+        @field:SerializedName("revision")
         val revision: Long = 0L,
+        @field:SerializedName("mode")
         val mode: String = "",
+        @field:SerializedName("digest")
         val digest: String = "",
+        @field:SerializedName("capturedCount")
         val capturedCount: Int = 0,
+        @field:SerializedName("excludedCount")
         val excludedCount: Int = 0,
+        @field:SerializedName("appliedAtElapsedMs")
         val appliedAtElapsedMs: Long = 0L,
+        @field:SerializedName("serviceInstanceId")
         val serviceInstanceId: String = "",
+        @field:SerializedName("runtimeGeneration")
         val runtimeGeneration: Long = 0L,
+        @field:SerializedName("requestId")
         val requestId: String = "",
+        @field:SerializedName("configDigest")
         val configDigest: String = "",
+        @field:SerializedName("appRoutingDigest")
         val appRoutingDigest: String = "",
+        @field:SerializedName("sidecarFileSha256")
         val sidecarFileSha256: String = "",
+        @field:SerializedName("staticPlanSha256")
         val staticPlanSha256: String = "",
+        @field:SerializedName("rootRoutingAppSha256")
         val rootRoutingAppSha256: String = "",
+        @field:SerializedName("resolvedPlanSha256")
         val resolvedPlanSha256: String = "",
+        @field:SerializedName("rootRuntimeSessionId")
         val rootRuntimeSessionId: String = ""
     )
 

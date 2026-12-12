@@ -2,6 +2,7 @@ package com.mubox.app.utils.dns
 
 import android.util.Log
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.tencent.mmkv.MMKV
 
 class DnsResolveStore private constructor() {
@@ -24,9 +25,13 @@ class DnsResolveStore private constructor() {
     }
 
     data class ResolvedEntry(
+        @field:SerializedName("ip")
         val ip: String,
+        @field:SerializedName("resolvedAt")
         val resolvedAt: Long,
+        @field:SerializedName("ttlSeconds")
         val ttlSeconds: Int = DEFAULT_TTL_SECONDS,
+        @field:SerializedName("source")
         val source: String = "doh"
     ) {
         fun isExpired(): Boolean {

@@ -29,16 +29,19 @@ class RootPlatformInterface(
         private const val TAG = "RootPlatformInterface"
         private const val LINUX_SO_MARK = 36
 
-        private fun resolveGetSocketMarkMethod(): Method = runCatching {
+        // API 37 可能拦截 SoonBlockedPrivateApi 反射（审计 P2-15，
+        // 真机未核实）：解析失败不能让整个 Root 接口构造崩溃，
+        // 返回 null 后 protect() 明确失败并打日志，等真机验证定性。
+        private fun resolveGetSocketMarkMethod(): Method? = runCatching {
             Os::class.java.getDeclaredMethod(
                 "getsockoptInt",
                 FileDescriptor::class.java,
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType
             )
-        }.getOrElse { error ->
-            throw IllegalStateException("Reading SO_MARK is unavailable", error)
-        }
+        }.onFailure { error ->
+            Log.e(TAG, "Reading SO_MARK unavailable (reflection blocked?)", error)
+        }.getOrNull()
     }
 
     private val appContext = context.applicationContext
@@ -56,9 +59,10 @@ class RootPlatformInterface(
         callbacks = object : PlatformInterfaceImpl.Callbacks {
             override fun protect(fd: Int): Boolean = runCatching {
                 val network = findBestPhysicalNetwork() ?: return@runCatching false
+                val method = getSocketMarkMethod ?: return@runCatching false
                 ParcelFileDescriptor.fromFd(fd).use { descriptor ->
                     network.bindSocket(descriptor.fileDescriptor)
-                    val currentMark = (getSocketMarkMethod.invoke(
+                    val currentMark = (method.invoke(
                         null,
                         descriptor.fileDescriptor,
                         OsConstants.SOL_SOCKET,

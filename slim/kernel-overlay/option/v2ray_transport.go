@@ -136,9 +136,9 @@ type V2RayXHTTPOptions struct {
 	Path string                     `json:"path,omitempty"`
 	// Mode is one of "packet-up", "stream-up", "stream-one".
 	// Empty or "auto" is resolved by effectiveMode (mihomo EffectiveMode):
-	// an explicit mode always wins; otherwise REALITY without a
-	// download-settings block means stream-one, REALITY with one means
-	// stream-up, and anything else means packet-up.
+	// an explicit mode always wins; otherwise REALITY with a
+	// download-settings block means stream-up, and anything else
+	// (including REALITY without one) means packet-up.
 	Mode string `json:"mode,omitempty"`
 	// Headers are forwarded verbatim to every outbound HTTP request.
 	Headers badoption.HTTPHeader `json:"headers,omitempty"`

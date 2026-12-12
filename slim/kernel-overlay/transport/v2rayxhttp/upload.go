@@ -40,10 +40,12 @@ func checkResponse(resp *http.Response) error {
 // unblocks. This keeps a CDN / middlebox that buffers response headers from
 // stalling the dial goroutine.
 type readyReader struct {
-	once sync.Once
-	ch   chan struct{}
-	rc   io.ReadCloser
-	err  error
+	once      sync.Once
+	closeOnce sync.Once
+	ch        chan struct{}
+	rc        io.ReadCloser
+	err       error
+	closeErr  error
 }
 
 func newReadyReader() *readyReader {
@@ -75,17 +77,37 @@ func (r *readyReader) Read(p []byte) (int, error) {
 	return r.rc.Read(p)
 }
 
+// Close releases the body if it has arrived, or fails the reader so a
+// body that arrives later is rejected (set returns false and the
+// background goroutine closes it). It is idempotent and race-safe
+// against a concurrent set: if set wins the once while Close is in the
+// not-ready branch, fail blocks until set completes and then no-ops, so
+// Close re-checks and closes the body set just delivered instead of
+// leaking it (audit 5).
 func (r *readyReader) Close() error {
-	select {
-	case <-r.ch:
-		if r.err != nil {
-			return nil
+	r.closeOnce.Do(func() {
+		select {
+		case <-r.ch:
+			if r.err == nil && r.rc != nil {
+				r.closeErr = r.rc.Close()
+			}
+		default:
+			r.fail(io.ErrClosedPipe)
+			// fail either recorded the error (ch closed, err set:
+			// a later set is rejected and its caller closes the
+			// body) or blocked on the once until a concurrent set
+			// delivered the body (ch closed, rc set: close it
+			// here, nobody else owns it).
+			select {
+			case <-r.ch:
+				if r.err == nil && r.rc != nil {
+					r.closeErr = r.rc.Close()
+				}
+			default:
+			}
 		}
-		return r.rc.Close()
-	default:
-		r.fail(io.ErrClosedPipe)
-		return nil
-	}
+	})
+	return r.closeErr
 }
 
 // openDownload opens the download (GET) stream and returns as soon as the
@@ -105,7 +127,14 @@ func (r *readyReader) Close() error {
 // one dead H2 connection must not retire the whole pool). The entry is
 // picked BEFORE the dial starts — GotConn fires during Do, before Do
 // returns, so Do's return value would arrive too late.
-func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, *poolEntry, error) {
+//
+// The download request runs on a context derived from the Client (core)
+// context, NOT from the dial context (audit 5): a dial-context
+// cancellation must not kill an established download stream, but core
+// shutdown must. The returned cancel func ends the download context; the
+// caller wires it into the conn's onClose so conn Close cancels it too.
+// On error the cancel has already been called and nil is returned.
+func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadCloser, *poolEntry, context.CancelFunc, error) {
 	pool := c.httpClient
 	rawURL := c.sessionURL(sessionID, 0, false)
 	baseHeaders := c.headers
@@ -128,7 +157,7 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	}
 	request, err := c.buildRequestWithMeta(http.MethodGet, rawURL, nil, true, baseHeaders, host, sessionID, "", false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rr := newReadyReader()
 	connected := make(chan struct{})
@@ -137,15 +166,21 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	trace := &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
 	}
-	// Detach the download GET from the dial context (Xray client.go):
-	// a dial-context cancellation must not kill the in-flight download
-	// stream; the select below still returns promptly on ctx.Done().
-	request = request.WithContext(httptrace.WithClientTrace(context.WithoutCancel(ctx), trace))
+	// Derive the download GET from the Client (core) context, not the
+	// dial context (audit 5): a dial-context cancellation must not kill
+	// the in-flight download stream (the select below still returns
+	// promptly on ctx.Done()), but core shutdown must end it — the old
+	// context.WithoutCancel(ctx) detached it from both, so a download
+	// stream outlived the core. The caller cancels downloadCancel from
+	// the conn's onClose.
+	downloadCtx, downloadCancel := context.WithCancel(c.ctx)
+	request = request.WithContext(httptrace.WithClientTrace(downloadCtx, trace))
 	// Pick the entry up front (see the comment above): the goroutine
 	// runs doOn on it, and the entry is known before GotConn fires.
 	entry, _ := pool.pickEntry()
 	if entry == nil {
-		return nil, nil, E.New("xhttp: transport pool closed or exhausted")
+		downloadCancel()
+		return nil, nil, nil, E.New("xhttp: transport pool closed or exhausted")
 	}
 	go func() {
 		resp, err := pool.doOn(entry, request)
@@ -174,14 +209,25 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 	}()
 	select {
 	case <-connected:
-		return rr, entry, nil
+		return rr, entry, downloadCancel, nil
 	case <-rr.ch:
 		if rr.err != nil {
-			return nil, entry, rr.err
+			downloadCancel()
+			return nil, entry, nil, rr.err
 		}
-		return rr, entry, nil
+		return rr, entry, downloadCancel, nil
 	case <-ctx.Done():
-		return nil, entry, ctx.Err()
+		// Dial cancelled before the download was handed to a conn:
+		// reclaim the background stream instead of abandoning it
+		// (audit 5). Cancelling downloadCtx aborts the in-flight
+		// request; rr.Close covers the races around it — if the
+		// body already arrived it is closed here, and if it arrives
+		// later set() is rejected and the goroutine above closes
+		// it. Without this the background success leaked resp.Body
+		// with nobody left to close it.
+		downloadCancel()
+		_ = rr.Close()
+		return nil, entry, nil, ctx.Err()
 	}
 }
 
@@ -375,7 +421,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // download pool / URL / Host when DownloadSettings is present (another
 // server and its own TLS config included).
 func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, error) {
-	download, entry, err := c.openDownload(ctx, sessionID)
+	download, entry, downloadCancel, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -383,6 +429,10 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 	reqCtx, reqCancel := context.WithCancel(c.ctx)
 	conn := newXHTTPConn(c.serverAddr, download, uploadWriter, func() {
 		reqCancel()
+		// Conn Close also ends the download context (audit 5), so a
+		// download whose headers have not arrived yet is aborted
+		// instead of lingering until the pool header timeout.
+		downloadCancel()
 	})
 	// The download side uses the download pool when present, else the
 	// main pool (same selection as openDownload). Retire only the entry
@@ -419,7 +469,7 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 // The upload side is a packetWriter that buffers writes and emits ordered
 // POST packets.
 func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (net.Conn, error) {
-	download, entry, err := c.openDownload(ctx, sessionID)
+	download, entry, downloadCancel, err := c.openDownload(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +494,15 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (
 		// Graceful flush of any buffered remainder; the packet writer
 		// bounds each POST attempt, so this cannot hang indefinitely.
 		_ = writer.Close()
+		// Conn Close also ends the download context (audit 5).
+		downloadCancel()
 	})
+	// An upload (packet) failure must tear the conn down so the read
+	// side unblocks with the real cause instead of hanging on the
+	// download stream forever (audit 6, parity with stream-up's
+	// conn.fail above). setOnFail also fires if the writer already
+	// failed before this wiring.
+	writer.setOnFail(conn.fail)
 	conn.onTransportError = onTransportError
 	return conn, nil
 }

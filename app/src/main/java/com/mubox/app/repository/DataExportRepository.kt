@@ -27,6 +27,9 @@ class DataExportRepository(context: Context) {
         private const val MAX_IMPORT_JSON_BYTES = 15 * 1024 * 1024
         private const val MAX_IMPORT_PROFILE_COUNT = 64
 
+        internal fun isSafeProfileId(profileId: String): Boolean =
+            profileId.matches(Regex("[A-Za-z0-9._-]+")) && !profileId.contains("..")
+
         @Volatile
         private var instance: DataExportRepository? = null
 
@@ -66,6 +69,16 @@ class DataExportRepository(context: Context) {
     private val configDir: File
         get() = File(context.filesDir, "configs").also { it.mkdirs() }
 
+    // 备份文件可被篡改，profile.id 含 ../ 时会路径穿越覆写沙盒内其他文件
+    internal fun safeConfigFile(profileId: String): File {
+        require(isSafeProfileId(profileId)) { "Invalid profile id in backup" }
+        val file = File(configDir, "$profileId.json")
+        require(file.canonicalPath.startsWith(configDir.canonicalPath + File.separator)) {
+            "Invalid profile id in backup"
+        }
+        return file
+    }
+
     suspend fun exportAllData(): Result<String> = withContext(Dispatchers.IO) {
         try {
 
@@ -77,7 +90,7 @@ class DataExportRepository(context: Context) {
 
             val profileExportDataList = profiles.mapNotNull { profile ->
                 try {
-                    val configFile = File(configDir, "${profile.id}.json")
+                    val configFile = safeConfigFile(profile.id)
                     if (configFile.exists()) {
                         val configJson = configFile.readText()
                         val config = gson.fromJson(configJson, SingBoxConfig::class.java)
@@ -362,7 +375,7 @@ class DataExportRepository(context: Context) {
             throw Exception("Profile already exists")
         }
 
-        val configFile = File(configDir, "${profile.id}.json")
+        val configFile = safeConfigFile(profile.id)
         val oldConfigText = configFile.takeIf { it.exists() }?.readText()
         try {
             ConfigRepository.writeTextFileAtomically(configFile, gson.toJson(config))

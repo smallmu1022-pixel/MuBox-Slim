@@ -2,26 +2,43 @@ package com.mubox.app.service.manager
 
 import android.content.Context
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import java.io.File
 
 internal data class ConnectionIncidentSnapshot(
+    @field:SerializedName("timestampEpochMs")
     val timestampEpochMs: Long,
+    @field:SerializedName("elapsedRealtimeMs")
     val elapsedRealtimeMs: Long,
+    @field:SerializedName("mode")
     val mode: String,
+    @field:SerializedName("reason")
     val reason: String,
+    @field:SerializedName("closeReason")
     val closeReason: String,
+    @field:SerializedName("closeSucceeded")
     val closeSucceeded: Boolean,
+    @field:SerializedName("activeConnections")
     val activeConnections: Int,
+    @field:SerializedName("newConnectionsInWindow")
     val newConnectionsInWindow: Int,
+    @field:SerializedName("creationRatePerSecond")
     val creationRatePerSecond: Double,
+    @field:SerializedName("uid")
     val uid: Int?,
+    @field:SerializedName("packageNames")
     val packageNames: List<String>,
+    @field:SerializedName("inbound")
     val inbound: String?,
+    @field:SerializedName("source")
     val source: String?,
+    @field:SerializedName("outboundCounts")
     val outboundCounts: Map<String, Int>,
+    @field:SerializedName("chainCounts")
     val chainCounts: Map<String, Int>,
+    @field:SerializedName("protocolCounts")
     val protocolCounts: Map<String, Int>
 )
 

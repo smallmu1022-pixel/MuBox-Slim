@@ -3,10 +3,13 @@ package v2rayxhttp
 import (
 	"context"
 	"errors"
+	"io"
 	"sort"
 	"sync"
 	"testing"
 	"time"
+
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 type recordedPacket struct {
@@ -351,5 +354,176 @@ func TestPacketWriterCloseWaitsForInflight(t *testing.T) {
 	defer sender.mu.Unlock()
 	if len(sender.packets) != 1 || sender.packets[0].payload != "abcd" {
 		t.Fatalf("packets = %v, want the single in-flight packet delivered", sender.packets)
+	}
+}
+
+// Audit 13: a single large Write fills several chunks at once and leaves
+// a partial tail. Taking the last full chunk consumed the flush signal
+// (flushDue=false, no timer armed), so the tail used to sit unsent until
+// the next Write. It must now flush on its own via the re-armed timer,
+// with no further Write and no Close.
+func TestPacketWriterTailFlushesWithoutNextWrite(t *testing.T) {
+	ctx := context.Background()
+	sender := &fakeSender{failSeq: -1}
+	w := newPacketWriter(sender.send, ctx, 4, 30*time.Millisecond, 16)
+	// 10 bytes = two full 4-byte chunks plus a 2-byte tail, all from one
+	// Write, so no flush timer was ever armed by Write itself.
+	if _, err := w.Write([]byte("abcdefghij")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if got := sender.snapshot(); len(got) == 3 {
+			sort.Slice(got, func(i, j int) bool { return got[i].seq < got[j].seq })
+			for i, want := range []string{"abcd", "efgh", "ij"} {
+				if got[i].seq != int64(i) || got[i].payload != want {
+					t.Fatalf("packet %d = %+v, want seq %d payload %q", i, got[i], i, want)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tail was not flushed without a next Write, packets = %v", sender.snapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// Audit 6: a packet-send failure must propagate to the conn (onFail ->
+// conn.fail, the wiring in dialDownloadWithUpload) so a Read blocked on
+// the download stream unblocks with the real cause instead of hanging.
+func TestPacketWriterOnFailPropagatesToConnRead(t *testing.T) {
+	boom := errors.New("boom")
+	sender := &fakeSender{failSeq: 0, failErr: boom}
+	w := newPacketWriter(sender.send, context.Background(), 4, time.Millisecond, 16)
+	// A download pipe that never yields data: Read blocks until the
+	// upload failure tears the conn down.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	conn := newXHTTPConn(M.Socksaddr{}, pr, w, nil)
+	w.setOnFail(conn.fail)
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := conn.Read(make([]byte, 16))
+		readErr <- err
+	}()
+	if _, err := conn.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case err := <-readErr:
+		if !errors.Is(err, boom) {
+			t.Fatalf("Read err = %v, want %v", err, boom)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Read did not unblock after the packet send failed")
+	}
+	_ = conn.Close()
+}
+
+// Audit 6, callback bookkeeping: onFail fires exactly once with the
+// first error, a callback registered after the failure still fires, and
+// registering nil is a no-op.
+func TestPacketWriterOnFailExactlyOnceAndLateRegistration(t *testing.T) {
+	errA := errors.New("first")
+	errB := errors.New("second")
+
+	// Registered before the failure: only the first error is delivered.
+	sender := &fakeSender{failSeq: -1}
+	w := newPacketWriter(sender.send, context.Background(), 4, time.Millisecond, 16)
+	got := make(chan error, 2)
+	w.setOnFail(func(err error) { got <- err })
+	w.fail(errA)
+	w.fail(errB)
+	select {
+	case err := <-got:
+		if !errors.Is(err, errA) {
+			t.Fatalf("onFail err = %v, want %v", err, errA)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("onFail was not called")
+	}
+	select {
+	case err := <-got:
+		t.Fatalf("onFail called twice, second err = %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := w.Close(); !errors.Is(err, errA) {
+		t.Fatalf("Close err = %v, want %v", err, errA)
+	}
+
+	// Registered after the failure: fires immediately with the
+	// recorded error.
+	w2 := newPacketWriter(sender.send, context.Background(), 4, time.Millisecond, 16)
+	w2.fail(errB)
+	got2 := make(chan error, 1)
+	w2.setOnFail(func(err error) { got2 <- err })
+	select {
+	case err := <-got2:
+		if !errors.Is(err, errB) {
+			t.Fatalf("late onFail err = %v, want %v", err, errB)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late-registered onFail was not called")
+	}
+	if err := w2.Close(); !errors.Is(err, errB) {
+		t.Fatalf("Close err = %v, want %v", err, errB)
+	}
+
+	// Nil callback: no panic, writer still closes cleanly.
+	w3 := newPacketWriter(sender.send, context.Background(), 4, time.Millisecond, 16)
+	w3.setOnFail(nil)
+	if err := w3.Close(); err != nil {
+		t.Fatalf("Close err = %v, want nil", err)
+	}
+}
+
+// Audit 9 (packet part): extreme configured values are clamped to the
+// defensive caps, the byte-budget product is capped even when each
+// factor is individually plausible, and defaults / normal / at-cap
+// configurations are unchanged.
+func TestPacketWriterConfigClamps(t *testing.T) {
+	cases := []struct {
+		name         string
+		maxPost      int
+		interval     time.Duration
+		buffered     int
+		wantMaxPost  int
+		wantInterval time.Duration
+		wantBuffered int
+		wantBudget   int
+	}{
+		{"defaults", 0, 0, 0, 1 << 20, 30 * time.Millisecond, 30, 30 << 20},
+		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 1 << 20},
+		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, maxPacketBufferedBytes},
+		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, maxPacketBufferedBytes},
+		{"extreme", 1 << 30, time.Hour, 1 << 30, maxPacketPostBytes, maxPacketInterval, maxBufferedPostsCap, maxPacketBufferedBytes},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeSender{failSeq: -1}
+			w := newPacketWriter(sender.send, context.Background(), tc.maxPost, tc.interval, tc.buffered)
+			if w.maxPost != tc.wantMaxPost {
+				t.Fatalf("maxPost = %d, want %d", w.maxPost, tc.wantMaxPost)
+			}
+			if w.interval != tc.wantInterval {
+				t.Fatalf("interval = %v, want %v", w.interval, tc.wantInterval)
+			}
+			if w.maxInFlight != tc.wantBuffered {
+				t.Fatalf("maxInFlight = %d, want %d", w.maxInFlight, tc.wantBuffered)
+			}
+			if cap(w.slots) != tc.wantBuffered {
+				t.Fatalf("cap(slots) = %d, want %d", cap(w.slots), tc.wantBuffered)
+			}
+			if w.maxBuffered != tc.wantBudget {
+				t.Fatalf("maxBuffered = %d, want %d", w.maxBuffered, tc.wantBudget)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
 	}
 }

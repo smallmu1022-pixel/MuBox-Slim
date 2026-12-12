@@ -124,6 +124,42 @@ func parseIntRange(s, fallback string) (intRange, error) {
 	return intRange{minVal, maxVal}, nil
 }
 
+// Upper bounds for subscription-supplied numeric options. A hostile or
+// broken subscription config must not be able to OOM / panic the app
+// with an extreme value (GB-sized padding strings, a session id with
+// millions of characters, a keepalive period that overflows
+// time.Duration). The caps sit far above every sane configuration
+// (defaults: padding 100-1000, stream-up server secs 20-80, session id
+// length ~8-36, keepalive 45 s), so normal configs are untouched.
+const (
+	maxPaddingBytes         = 10000
+	maxStreamUpServerSecs   = 3600
+	maxSessionIDLength      = 128
+	maxHKeepAlivePeriodSecs = 3600
+)
+
+// clampIntRange caps both ends of r at max. The caller guarantees
+// max > 0 and r.min <= r.max, so the result stays a valid range.
+func clampIntRange(r intRange, max int) intRange {
+	if r.min > max {
+		r.min = max
+	}
+	if r.max > max {
+		r.max = max
+	}
+	return r
+}
+
+// clampIntMax caps v at max, leaving smaller (including negative)
+// values untouched: a negative HKeepAlivePeriod means "disabled" and
+// must survive clamping.
+func clampIntMax(v, max int) int {
+	if v > max {
+		return max
+	}
+	return v
+}
+
 // random picks a value in [min, max]. A zero range returns 0.
 func (r intRange) random() int {
 	if r.max <= r.min {
@@ -242,6 +278,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if strings.TrimSpace(options.XPaddingBytes) != "" && padding.max <= 0 {
 		return nil, E.New("xhttp: x_padding_bytes must be > 0")
 	}
+	padding = clampIntRange(padding, maxPaddingBytes)
 
 	// Placement / obfs options (Xray config.go GetNormalized*Placement):
 	// an unknown placement, a missing key where Xray defines no default,
@@ -258,6 +295,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if err != nil {
 		return nil, E.Cause(err, "parse sc_stream_up_server_secs")
 	}
+	streamUpServerSecs = clampIntRange(streamUpServerSecs, maxStreamUpServerSecs)
 
 	// uplink_http_method (Xray GetNormalizedUplinkHTTPMethod): empty
 	// means POST. Xray allows GET only in packet-up mode; any non-POST
@@ -270,6 +308,14 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if uplinkMethod != http.MethodPost && mode != ModePacketUp {
 		return nil, E.New("xhttp: uplink_http_method " + uplinkMethod + " requires packet-up mode")
 	}
+
+	// Clamp the numeric options that are consumed from the stored
+	// options copy (session id generation per dial, H2 keepalive in
+	// the transport factory below) before validation / use, so an
+	// extreme subscription value cannot allocate unbounded memory or
+	// overflow time.Duration. Normal values pass through unchanged.
+	options.SessionIDLength = clampIntMax(options.SessionIDLength, maxSessionIDLength)
+	options.HKeepAlivePeriod = clampIntMax(options.HKeepAlivePeriod, maxHKeepAlivePeriodSecs)
 
 	// session_id_table / session_id_length (Xray GenerateSessionID):
 	// both empty means the default UUID v4 session id. A table without a
@@ -491,13 +537,13 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	if dialer == nil {
 		warm = nil
 	}
-	client.httpClient = newTransportPool(newRoundTripper, warm)
+	client.httpClient = newTransportPool(ctx, newRoundTripper, warm)
 	if options.DownloadSettings != nil {
 		dlWarm := client.warmDownloadStandby
 		if dialer == nil {
 			dlWarm = nil
 		}
-		client.downloadPool = newTransportPool(downloadRoundTripper, dlWarm)
+		client.downloadPool = newTransportPool(ctx, downloadRoundTripper, dlWarm)
 	}
 	return client, nil
 }
@@ -920,24 +966,33 @@ func (c *Client) uplinkHTTPMethod() string {
 	return c.uplinkMethod
 }
 
-// Close releases idle connections. It must NOT be terminal: sing-box
+// Close closes both pools (main and download): their maintainer
+// goroutines stop, entries are dropped with warm cleared, and idle
+// connections are released. It is idempotent.
+//
+// Close must NOT be terminal while the outbound ctx is alive: sing-box
 // calls InterfaceUpdated -> transport.Close() on every network switch
 // (protocol/vless/outbound.go) and keeps dialing on the SAME Client
 // afterwards — upstream v2rayhttp.Close() only resets the transport for
-// exactly this reason. The old implementation cancelled the client
+// exactly this reason. An earlier implementation cancelled the client
 // context and closed both pools behind closeOnce, so after the first
 // switch every later dial failed "transport pool closed or exhausted"
 // forever while DialContext kept being called (verified on device
 // 2026-12-09 02:44:43: 185 errors, zero recovery until a manual VPN
-// restart). With idle-only release the next dial prunes the broken
-// entry and builds a fresh transport on the new interface. In-flight
-// requests are not aborted here; they fail naturally at the TCP level
-// and are retried by fresh dials. The client context is the outbound's
-// context and is cancelled at core shutdown, so nothing is leaked.
+// restart). So pool.Close is a reset: the next pick revives the pool
+// with fresh entries on the new interface. The terminal signal is the
+// outbound ctx — both pools are bound to it, their maintainers exit
+// when it is done, and no pick revives a pool after that, so an
+// outbound removed without a final Close no longer leaks maintainer
+// goroutines probing every 30 s. In-flight requests are not aborted
+// here; they fail naturally at the TCP level and are retried by fresh
+// dials.
 func (c *Client) Close() error {
-	c.httpClient.CloseIdleConnections()
+	if c.httpClient != nil {
+		c.httpClient.Close()
+	}
 	if c.downloadPool != nil {
-		c.downloadPool.CloseIdleConnections()
+		c.downloadPool.Close()
 	}
 	return nil
 }

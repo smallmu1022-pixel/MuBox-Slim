@@ -126,7 +126,7 @@ internal fun parseHeadersFromEditor(text: String): Map<String, String>? {
 // Applies update to the XHTTP downloadSettings block, creating it when
 // needed and dropping it entirely when every field ends up empty, so a
 // node without download settings stays clean (auto + Reality then
-// resolves to stream-one, not stream-up).
+// resolves to packet-up, not stream-up).
 internal fun updateDownloadSettings(
     current: XHTTPDownloadSettings?,
     update: (XHTTPDownloadSettings) -> XHTTPDownloadSettings
