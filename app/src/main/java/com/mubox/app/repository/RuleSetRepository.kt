@@ -11,6 +11,7 @@ import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.RuleSet
 import com.mubox.app.model.RuleSetType
+import com.mubox.app.utils.CacheMaintenance
 import com.mubox.app.utils.NetworkClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -459,6 +460,36 @@ class RuleSetRepository(context: Context) {
                     cacheReady
                 }
             }
+        }
+    }
+
+    /**
+     * 清理规则集缓存孤儿文件：设置里已删除的规则集留下的 .srs/.source，
+     * 以及过期的下载临时文件。设置里还在的规则集（含停用的）文件一律不动，
+     * 已启用的更不动。删除失败只记日志。调用方在 IO 线程执行。
+     */
+    suspend fun sweepOrphanedRuleSetFiles() {
+        try {
+            val settings = settingsRepository.settings.first()
+            val expected = settings.ruleSets.flatMap { ruleSet ->
+                val name = ruleSetCacheFileName(ruleSet.tag)
+                listOf(name, "$name.source")
+            }.toSet()
+            val files = ruleSetDir.listFiles { file -> file.isFile } ?: return
+            val orphans = CacheMaintenance.orphanRuleSetFileNames(
+                files = files.map { it.name to it.lastModified() },
+                expectedFileNames = expected,
+                nowMs = System.currentTimeMillis()
+            )
+            var cleaned = 0
+            orphans.forEach { name ->
+                if (File(ruleSetDir, name).delete()) cleaned++
+            }
+            if (cleaned > 0) {
+                Log.i(TAG, "Cleaned $cleaned orphaned rule set cache files")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to sweep orphaned rule set files", e)
         }
     }
 

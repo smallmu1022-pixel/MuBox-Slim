@@ -11,6 +11,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import com.mubox.app.ipc.VpnStateStore
+import com.mubox.app.utils.CacheMaintenance
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -325,6 +326,15 @@ internal fun isTrafficDateToday(dateKey: String, todayKey: String): Boolean {
     return false
 }
 
+/** 本地日期 key（"YYYY-M-D"，不补零，与 getTodayKey 同格式）。 */
+internal fun trafficDateKey(
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault()
+): String {
+    val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+    return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}"
+}
+
 /** 今日 0 点的毫秒（本地时区）。 */
 internal fun trafficPeriodStartMillis(
     period: TrafficPeriod,
@@ -464,7 +474,8 @@ internal class TrafficSnapshotFileStore(
                 base = stored.traffic.takeIf { stored.monthKey == deltas.monthKey }.orEmpty(),
                 deltas = deltas.traffic
             ),
-            daily = mergeDailyStats(stored.daily, deltas.daily),
+            daily = mergeDailyStats(stored.daily, deltas.daily)
+                .filterKeys { dateKey -> isTrafficDateToday(dateKey, trafficDateKey()) },
             monthKey = deltas.monthKey,
             allTimeTraffic = mergeNodeStats(
                 base = stored.allTimeTraffic
@@ -891,6 +902,27 @@ class TrafficRepository private constructor(context: Context) {
     init {
         lastKnownClearTimestamp = VpnStateStore.getTrafficClearTimestamp()
         loadSnapshotLocked()
+        startMidnightClearScheduler()
+    }
+
+    /**
+     * 凌晨自动清零（刘 2026-12-12 要求）：进程存活期间，睡到下一个本地
+     * 午夜后主动跑一次落盘——persistCurrentSnapshot 里的日/月变更检查会
+     * 清掉昨日按日记录（内存 + 磁盘文件，mergeDeltas 同步过滤），
+     * 主页“今日代理流量”下一次 30 秒刷新即归零，不需要进统计页面。
+     * 一天只醒一次，不轮询、不用 AlarmManager（不唤醒设备）；
+     * 进程被杀/设备休眠错过午夜时，下次启动或下一次流量事件靠原有
+     * 懒检查兜底。月度 trafficMap（节点“本月 X”）只在跨月时由
+     * checkMonthChangedLocked 清，跨天不清。
+     */
+    private fun startMidnightClearScheduler() {
+        saveScope.launch {
+            while (true) {
+                delay(CacheMaintenance.millisUntilNextMidnight(System.currentTimeMillis()) + 2_000L)
+                runCatching { persistCurrentSnapshot() }
+                    .onFailure { Log.w(TAG, "Midnight traffic clear failed", it) }
+            }
+        }
     }
 
     private fun loadSnapshotLocked() {
@@ -1033,9 +1065,9 @@ class TrafficRepository private constructor(context: Context) {
         val currentClearTimestamp = VpnStateStore.getTrafficClearTimestamp()
         val deltas = synchronized(statsLock) {
             checkCrossProcessClearLocked(currentClearTimestamp)
-            checkMonthChangedLocked(getCurrentMonthKey())
-            checkDayChangedLocked(getTodayKey())
-            if (pendingTrafficDeltas.isEmpty() && pendingAllTimeTrafficDeltas.isEmpty() &&
+            val periodChanged = checkMonthChangedLocked(getCurrentMonthKey()) ||
+                checkDayChangedLocked(getTodayKey())
+            if (!periodChanged && pendingTrafficDeltas.isEmpty() && pendingAllTimeTrafficDeltas.isEmpty() &&
                 pendingAllTimeAppTrafficDeltas.isEmpty() &&
                 pendingAllTimeProxyUploadBytes == 0L &&
                 pendingAllTimeProxyDownloadBytes == 0L &&
@@ -1350,12 +1382,13 @@ class TrafficRepository private constructor(context: Context) {
         }
     }
 
-    private fun checkMonthChangedLocked(currentMonthKey: String) {
-        if (currentMonthKey == lastKnownMonthKey) return
+    private fun checkMonthChangedLocked(currentMonthKey: String): Boolean {
+        if (currentMonthKey == lastKnownMonthKey) return false
         Log.i(TAG, "Month changed ($lastKnownMonthKey -> $currentMonthKey), resetting monthly traffic")
         trafficMap.clear()
         pendingTrafficDeltas.clear()
         lastKnownMonthKey = currentMonthKey
+        return true
     }
 
     /**
@@ -1363,12 +1396,13 @@ class TrafficRepository private constructor(context: Context) {
      * 触发即删掉按日记录里昨天及更早的记录（内存 + 待落盘增量）；全部累计表、
      * 月度 trafficMap 不动——节点列表“本月 X”改读 trafficMap（见
      * getMonthlyNodeTraffic），不受日清影响。调用点与
-     * checkMonthChangedLocked 相同（记流量、读统计、落盘合并），都是懒触发：
-     * 整夜无流量事件时，旧记录留到下一次流量事件或打开统计页（reload 时
-     * loadSnapshotLocked 也会按天过滤）才消失。
+     * checkMonthChangedLocked 相同（记流量、读统计、落盘合并）；
+     * 另有凌晨定时任务（刘 2026-12-12 要求）主动触发，不依赖进统计页面：
+     * 进程存活时午夜后自动清内存并落盘；进程被杀时下次启动靠
+     * loadSnapshotLocked 的按天过滤兜底。
      */
-    private fun checkDayChangedLocked(currentDayKey: String) {
-        if (currentDayKey == lastKnownDayKey) return
+    private fun checkDayChangedLocked(currentDayKey: String): Boolean {
+        if (currentDayKey == lastKnownDayKey) return false
         Log.i(TAG, "Day changed ($lastKnownDayKey -> $currentDayKey), clearing yesterday daily records")
         val iterator = dailyRecords.keys.iterator()
         while (iterator.hasNext()) {
@@ -1379,6 +1413,7 @@ class TrafficRepository private constructor(context: Context) {
             if (!isTrafficDateToday(pendingIterator.next(), currentDayKey)) pendingIterator.remove()
         }
         lastKnownDayKey = currentDayKey
+        return true
     }
 
     private fun removeNonTodayDailyRecords(

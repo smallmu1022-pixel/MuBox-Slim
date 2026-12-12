@@ -20,6 +20,7 @@ import com.mubox.app.repository.MeteredNodeConfigGuard
 import com.mubox.app.repository.RuleSetRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.service.notification.VpnNotificationManager
+import com.mubox.app.utils.CacheMaintenance
 import com.mubox.app.utils.LocalNetworkPermission
 import com.mubox.app.utils.perf.PerfTracer
 import kotlinx.coroutines.*
@@ -208,6 +209,12 @@ class StartupManager(
                 stepStart = SystemClock.elapsedRealtime()
                 coreManager.cleanCacheDb()
                 log("[STEP] cleanCacheDb: ${SystemClock.elapsedRealtime() - stepStart}ms")
+            } else {
+                // 不全清的启动路径（恢复/自动切换等）也要守住 cache.db 上限：
+                // 核心尚未启动，此时删超限文件安全；未超限保留，不影响 DNS 缓存。
+                stepStart = SystemClock.elapsedRealtime()
+                CacheMaintenance.trimCacheDbIfOversized(context.filesDir)
+                log("[STEP] trimCacheDbIfOversized: ${SystemClock.elapsedRealtime() - stepStart}ms")
             }
 
             val proxyPort = initResult.settings.proxyPort
