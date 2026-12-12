@@ -466,6 +466,8 @@
     <string name="node_detail_detour_proxy">前置代理</string>
     <string name="node_detail_detour_proxy_subtitle">可多选，自动优选最低延迟</string>
     <string name="node_detail_detour_auto_selected">已选 %1$d 个 · 自动优选最低延迟</string>
+    <string name="node_detail_detour_selected_count">已选 %1$d 个</string>
+    <string name="node_detail_detour_auto_hint">连接时自动选延迟最低</string>
     <string name="node_detail_detour_tag">前置代理标签 (高级)</string>
     <string name="node_detail_detour_tag_subtitle">手动填写出站标签；留空禁用</string>
     <string name="node_detail_auto_selection_eligible">参与自动探测与切换</string>

@@ -472,6 +472,8 @@
     <string name="node_detail_detour_proxy">Detour Proxy</string>
     <string name="node_detail_detour_proxy_subtitle">Multi-select, auto-picks lowest latency</string>
     <string name="node_detail_detour_auto_selected">%1$d selected · auto lowest latency</string>
+    <string name="node_detail_detour_selected_count">%1$d selected</string>
+    <string name="node_detail_detour_auto_hint">Auto-picks lowest latency on connect</string>
     <string name="node_detail_detour_tag">Detour Tag (Advanced)</string>
     <string name="node_detail_detour_tag_subtitle">Manual outbound tag; leave empty to disable</string>
     <string name="node_detail_auto_selection_eligible">Include in automatic probing and switching</string>

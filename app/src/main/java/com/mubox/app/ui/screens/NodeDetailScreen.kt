@@ -1192,6 +1192,7 @@ fun NodeDetailScreen(
                                         detours = newRefs.takeIf { it.size > 1 }
                                     )
                                 },
+                                enableLatencyTest = true,
                                 onDismiss = { showDetourNodeDialog = false }
                             )
                         }
