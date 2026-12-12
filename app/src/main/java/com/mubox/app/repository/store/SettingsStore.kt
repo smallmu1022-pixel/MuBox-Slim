@@ -360,6 +360,7 @@ class SettingsStore private constructor(context: Context) {
         }
     }
 
+    private val appContext: Context = context.applicationContext
     private val database = AppDatabase.getInstance(context)
     private val settingsDao = database.settingsDao()
 
@@ -369,6 +370,9 @@ class SettingsStore private constructor(context: Context) {
 
     private val writeMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // 加载失败（已有数据但解析异常）时禁止整份写回，避免默认值永久覆盖原设置
+    @Volatile private var loadFailed: Boolean = false
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -389,6 +393,7 @@ class SettingsStore private constructor(context: Context) {
                 val loaded = gson.fromJson(entity.data, AppSettings::class.java)
                 if (loaded != null) {
                     val migrated = migrateSettings(entity.version, loaded)
+                    loadFailed = false
                     _settings.value = migrated
                     if (shouldPersistMigratedSettings(entity.version, loaded, migrated)) {
                         saveSettingsInternal(migrated)
@@ -399,9 +404,18 @@ class SettingsStore private constructor(context: Context) {
                 }
             }
 
+            if (entity != null) {
+                // 有数据但解析为 null：视为加载失败，备份原文且禁止写回覆盖
+                loadFailed = true
+                backupRawSettings(entity.data)
+                Log.e(TAG, "Settings data present but unparsable; write-back disabled")
+                return
+            }
+            loadFailed = false
             Log.i(TAG, "No existing settings, using defaults")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load settings", e)
+            loadFailed = true
+            Log.e(TAG, "Failed to load settings; write-back disabled", e)
         }
     }
 
@@ -426,7 +440,17 @@ class SettingsStore private constructor(context: Context) {
         }
     }
 
+    private fun backupRawSettings(raw: String) {
+        runCatching {
+            java.io.File(appContext.filesDir, "settings_load_failed_backup.json").writeText(raw)
+        }.onFailure { Log.e(TAG, "Failed to backup raw settings", it) }
+    }
+
     private suspend fun saveSettingsLocked(settings: AppSettings): Boolean {
+        if (loadFailed) {
+            Log.e(TAG, "Refusing to overwrite settings after load failure")
+            return false
+        }
         try {
             val startTime = System.currentTimeMillis()
             val json = gson.toJson(settings)

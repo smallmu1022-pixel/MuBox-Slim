@@ -392,6 +392,8 @@ internal fun ConfigRepository.applyActiveProfileNodes(
     profileId: String,
     nodes: List<NodeUi>,
     targetNodeId: String? = null) {
+    // 快速切配置时旧配置的异步加载可能后完成；已不是当前配置就丢弃，防止串台覆盖
+    if (_activeProfileId.value != profileId) return
     _nodes.value = nodes
     val currentActiveId = _activeNodeId.value
     _activeNodeId.value = when {

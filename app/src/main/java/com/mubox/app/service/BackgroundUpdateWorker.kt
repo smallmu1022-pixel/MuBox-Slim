@@ -11,6 +11,7 @@ import com.mubox.app.model.ProfileType
 import com.mubox.app.model.RuleSetType
 import com.mubox.app.model.SubscriptionUpdateResult
 import com.mubox.app.repository.*
+import com.mubox.app.repository.awaitInitialProfilesLoaded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -203,6 +204,8 @@ class BackgroundUpdateWorker(
                 cancelLegacyWorks(appContext)
                 val configRepository = ConfigRepository.getInstance(appContext)
                 val settingsRepository = SettingsRepository.getInstance(appContext)
+                // 冷启动时 profiles 异步加载未完成会拿到空列表，误判无订阅并取消周期任务
+                configRepository.awaitInitialProfilesLoaded()
                 val profiles = configRepository.profiles.first()
                 val settings = settingsRepository.settings.first()
 
@@ -274,6 +277,7 @@ class BackgroundUpdateWorker(
         // 第一阶段失败也不跳过第二阶段——两阶段相互独立。
         try {
             val configRepository = ConfigRepository.getInstance(applicationContext)
+            configRepository.awaitInitialProfilesLoaded()
             val profiles = configRepository.profiles.first()
             profiles
                 .filter { it.type == ProfileType.Subscription && it.enabled }

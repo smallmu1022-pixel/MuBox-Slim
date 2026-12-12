@@ -182,8 +182,8 @@ object OutboundFixer {
                 !isIpLiteral(xhttpHost) &&
                 (xhttpSni.isBlank() || isIpLiteral(xhttpSni) || (server.isNotBlank() && xhttpSni.equals(server, true)))
             val shouldFixXhttpAlpn = tlsForXhttp != null && tlsForXhttp.alpn.isNullOrEmpty()
-            // XHTTP mode defaults to "auto" (Reality -> stream-one, otherwise
-            // packet-up) when the node does not specify one.
+            // XHTTP mode defaults to "auto" (auto+Reality+downloadSettings -> stream-up,
+            // otherwise packet-up) when the node does not specify one.
             val normalizedMode = transport.mode?.trim()?.takeIf { it.isNotEmpty() } ?: "auto"
             val shouldFixXhttpMode = normalizedMode != transport.mode
 

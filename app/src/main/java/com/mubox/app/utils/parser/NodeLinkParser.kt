@@ -134,7 +134,7 @@ class NodeLinkParser(internal val gson: Gson) {
             }
         }
         // 空对象 {} 解析出来 5 个字段全空：Go 侧 options.DownloadSettings
-        // != nil 即判 stream-up，会把 auto+Reality 从 stream-one 误翻成
+        // != nil 即判 stream-up，会把 auto+Reality 从 packet-up 误翻成
         // stream-up；全空的 tls {} 同理会让下载腿走明文。所以这里归一为
         // null（与导出端的 hasValue 守门对称），只留真正有内容的块。
         val downloadSettings = parsedDownloadSettings?.takeIf { ds ->
