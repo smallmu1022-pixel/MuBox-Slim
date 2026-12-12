@@ -412,6 +412,10 @@ data class Outbound(
     @JsonAdapter(NullSafeJsonPrimitiveAdapter::class)
     @SerializedName("version") val version: JsonPrimitive? = null,
     @SerializedName("detour") val detour: String? = null,
+    // 前置代理多选（自动优选最低延迟）：存多个节点引用（profileId::节点名），
+    // 运行配置生成时展开为 urltest 组并剥离本字段，不进 sing-box 配置。
+    // 单选仍用 detour，旧数据兼容；两者同时存在时 detours 优先。
+    @SerializedName("detours") val detours: List<String>? = null,
 
     @SerializedName("username") val username: String? = null,
     @JsonAdapter(StringListJsonAdapter::class)
@@ -420,6 +424,11 @@ data class Outbound(
     @JsonAdapter(HttpHeaderMapJsonAdapter::class)
     @SerializedName("headers") val headers: Map<String, String>? = null
 )
+
+/** 前置代理有效引用列表：多选 detours 优先，旧单选 detour 兼容为单元素。 */
+fun Outbound.effectiveDetourRefs(): List<String> =
+    detours?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()?.takeIf { it.isNotEmpty() }
+        ?: listOfNotNull(detour?.trim()?.takeIf { it.isNotEmpty() })
 
 @Keep
 data class WireGuardPeer(

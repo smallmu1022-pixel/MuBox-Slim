@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -87,7 +88,8 @@ fun NodeCard(
     isTesting: Boolean = false,
     trafficUsed: Long = 0,
     showLatency: Boolean = true,
-    showActions: Boolean = true
+    showActions: Boolean = true,
+    multiSelect: Boolean = false
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val listInteractionSource = remember { MutableInteractionSource() }
@@ -125,12 +127,16 @@ fun NodeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                SelectedPulseIndicator(
-                    selected = isSelected,
-                    hasDetour = hasDetour,
-                    animationLabel = "node_list_selected",
-                    isSwitching = isSwitching
-                )
+                if (multiSelect) {
+                    MultiSelectCheckIndicator(selected = isSelected)
+                } else {
+                    SelectedPulseIndicator(
+                        selected = isSelected,
+                        hasDetour = hasDetour,
+                        animationLabel = "node_list_selected",
+                        isSwitching = isSwitching
+                    )
+                }
 
                 Spacer(modifier = Modifier.width(16.dp))
 
@@ -169,11 +175,10 @@ fun NodeCard(
                             val latencyColor = remember(latency) {
                                 when {
                                     latency == null -> placeholderColor
-                                    latency < 0 -> Color.Red
-                                    latency <= 100 -> Color(0xFF00BFA5) // Teal: <=100ms
-                                    latency <= 200 -> Color(0xFF4CAF50) // Green: <=200ms
-                                    latency <= 500 -> Color(0xFFFF9800) // Orange: <=500ms
-                                    else -> Color.Red // Red: >500ms
+                                    latency < 0 -> placeholderColor // 超时灰显
+                                    latency < 100 -> Color(0xFF3DDC84)
+                                    latency <= 200 -> Color(0xFFFFC857)
+                                    else -> Color(0xFFFF7B72)
                                 }
                             }
                             val timeoutText = stringResource(R.string.common_timeout)
@@ -377,6 +382,33 @@ private fun BreathingDot(animationLabel: String, color: Color) {
 }
 
 @Composable
+internal fun MultiSelectCheckIndicator(selected: Boolean, slotSize: Dp = 24.dp) {
+    Box(
+        modifier = Modifier
+            .size(slotSize)
+            .background(
+                if (selected) Color(0xFF3DDC84) else Color.Transparent,
+                CircleShape
+            )
+            .border(
+                width = 2.dp,
+                color = if (selected) Color(0xFF3DDC84) else MaterialTheme.colorScheme.outline,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = Color(0xFF06281A),
+                modifier = Modifier.size(slotSize * 0.65f)
+            )
+        }
+    }
+}
+
+@Composable
 internal fun SelectedPulseIndicator(
     selected: Boolean,
     animationLabel: String,
@@ -437,7 +469,8 @@ fun NodeGridCard(
     isTesting: Boolean = false,
     trafficUsed: Long = 0,
     showLatency: Boolean = true,
-    showActions: Boolean = true
+    showActions: Boolean = true,
+    multiSelect: Boolean = false
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val gridInteractionSource = remember { MutableInteractionSource() }
@@ -496,13 +529,17 @@ fun NodeGridCard(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                SelectedPulseIndicator(
-                    selected = isSelected,
-                    animationLabel = "node_grid_selected",
-                    hasDetour = hasDetour,
-                    isSwitching = isSwitching,
-                    slotSize = 16.dp
-                )
+                if (multiSelect) {
+                    MultiSelectCheckIndicator(selected = isSelected, slotSize = 20.dp)
+                } else {
+                    SelectedPulseIndicator(
+                        selected = isSelected,
+                        animationLabel = "node_grid_selected",
+                        hasDetour = hasDetour,
+                        isSwitching = isSwitching,
+                        slotSize = 16.dp
+                    )
+                }
             }
 
             // Protocol & Latency
@@ -538,11 +575,10 @@ fun NodeGridCard(
                     val latencyColor = remember(latency) {
                         when {
                             latency == null -> placeholderColor
-                            latency < 0 -> Color.Red
-                            latency <= 100 -> Color(0xFF00BFA5)
-                            latency <= 200 -> Color(0xFF4CAF50)
-                            latency <= 500 -> Color(0xFFFF9800)
-                            else -> Color.Red
+                            latency < 0 -> placeholderColor // 超时灰显
+                            latency < 100 -> Color(0xFF3DDC84)
+                            latency <= 200 -> Color(0xFFFFC857)
+                            else -> Color(0xFFFF7B72)
                         }
                     }
                     val timeoutText = stringResource(R.string.common_timeout)

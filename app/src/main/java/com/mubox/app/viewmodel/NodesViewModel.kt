@@ -250,6 +250,56 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 前置代理选择器测速：测指定节点集合（可跨配置），不改排序/自定义顺序。 */
+    fun testLatencyForNodes(nodeIds: List<String>) {
+        if (_isTesting.value) {
+            testingJob?.cancel()
+            testingJob = null
+            _isTesting.value = false
+            _testingNodeIds.value = emptySet()
+            _testProgress.value = null
+            return
+        }
+        val targetIds = nodeIds.distinct()
+        if (targetIds.isEmpty()) return
+        testingJob = viewModelScope.launch {
+            _isTesting.value = true
+            _testingNodeIds.value = targetIds.toSet()
+            val completedCount = AtomicInteger(0)
+            val successCount = AtomicInteger(0)
+            val timeoutCount = AtomicInteger(0)
+            val ipv6OnlyCount = AtomicInteger(0)
+            _testProgress.value = Pair(0, targetIds.size)
+            try {
+                configRepository.testAllNodesLatency(targetNodeIds = targetIds, useAllNodes = true) { finishedNodeId, latencyMs ->
+                    _testingNodeIds.update { it - finishedNodeId }
+                    val completed = completedCount.incrementAndGet()
+                    when {
+                        latencyMs > 0 -> successCount.incrementAndGet()
+                        latencyMs == PingResultCode.IPV6_ONLY -> ipv6OnlyCount.incrementAndGet()
+                        else -> timeoutCount.incrementAndGet()
+                    }
+                    _testProgress.value = Pair(completed, targetIds.size)
+                }
+                emitToast(
+                    buildLatencyTestSummary(
+                        context = getApplication<Application>(),
+                        successCount = successCount.get(),
+                        timeoutCount = timeoutCount.get(),
+                        ipv6OnlyCount = ipv6OnlyCount.get()
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed during picker latency test", e)
+            } finally {
+                _isTesting.value = false
+                _testingNodeIds.value = emptySet()
+                _testProgress.value = null
+                testingJob = null
+            }
+        }
+    }
+
     fun testAllLatency() {
         if (_isTesting.value) {
             testingJob?.cancel()

@@ -5,6 +5,7 @@ package com.mubox.app.repository
 import com.mubox.app.model.DnsRule
 import com.mubox.app.model.Endpoint
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.model.SingBoxConfig
 
 private fun rewriteTagReference(value: String?, oldTag: String, newTag: String?): String? =
@@ -46,12 +47,16 @@ private fun rewriteOutboundTag(outbound: Outbound, oldTag: String, newTag: Strin
         ?: if (outbound.outbounds != null && newTag == null) listOf("direct") else null
     val default = if (outbound.default == oldTag) newTag ?: members?.firstOrNull() else outbound.default
     val tag = if (outbound.tag == oldTag && newTag != null) newTag else outbound.tag
-    val detour = rewriteTagReference(outbound.detour, oldTag, newTag)?.takeUnless { it == tag }
+    val detourRefs = outbound.effectiveDetourRefs()
+        .mapNotNull { rewriteTagReference(it, oldTag, newTag) }
+        .filter { it != tag }
+        .distinct()
     return outbound.copy(
         tag = tag,
         outbounds = members,
         default = default,
-        detour = detour
+        detour = detourRefs.singleOrNull(),
+        detours = detourRefs.takeIf { it.size > 1 }
     )
 }
 

@@ -22,6 +22,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -197,10 +198,12 @@ fun InputDialog(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
     isConfirmEnabled: (String) -> Boolean = { true },
+    sensitive: Boolean = false,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var text by rememberSaveable(initialValue) { mutableStateOf(initialValue) }
+    var sensitiveVisible by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val scrollState = rememberScrollState()
     val textFieldShape = RoundedCornerShape(16.dp)
@@ -231,6 +234,11 @@ fun InputDialog(
                 singleLine = singleLine,
                 minLines = minLines,
                 maxLines = maxLines,
+                visualTransformation = if (sensitive && !sensitiveVisible) {
+                    PasswordVisualTransformation()
+                } else {
+                    VisualTransformation.None
+                },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface
                 ),
@@ -242,7 +250,11 @@ fun InputDialog(
                         innerTextField = innerTextField,
                         enabled = true,
                         singleLine = singleLine,
-                        visualTransformation = VisualTransformation.None,
+                        visualTransformation = if (sensitive && !sensitiveVisible) {
+                            PasswordVisualTransformation()
+                        } else {
+                            VisualTransformation.None
+                        },
                         interactionSource = interactionSource,
                         placeholder = {
                             Text(
@@ -281,6 +293,16 @@ fun InputDialog(
                     )
                 }
             )
+
+            if (sensitive) {
+                TextButton(onClick = { sensitiveVisible = !sensitiveVisible }) {
+                    Text(
+                        stringResource(
+                            if (sensitiveVisible) R.string.common_hide else R.string.common_show
+                        )
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 

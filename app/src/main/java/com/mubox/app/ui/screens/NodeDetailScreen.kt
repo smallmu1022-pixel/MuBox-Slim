@@ -63,6 +63,7 @@ import com.google.gson.Gson
 import com.mubox.app.model.EchConfig
 import com.mubox.app.model.MultiplexConfig
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.model.RealityConfig
 import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
@@ -1123,18 +1124,19 @@ fun NodeDetailScreen(
                     SectionHeader(stringResource(R.string.node_detail_common_settings))
                     StandardCard {
                         val noneText = stringResource(R.string.common_none)
-                        val selectedNode = resolveNodeByStoredValue(outbound.detour)
+                        val detourRefs = outbound.effectiveDetourRefs()
+                        val selectedDetourNodes = detourRefs.mapNotNull { resolveNodeByStoredValue(it) }
                         val detourSelectionText = when {
-                            outbound.detour.isNullOrBlank() -> noneText
-                            selectedNode != null -> {
-                                val profileName = profiles.firstOrNull { it.id == selectedNode.sourceProfileId }?.name
+                            detourRefs.isEmpty() -> noneText
+                            selectedDetourNodes.isNotEmpty() -> selectedDetourNodes.joinToString("、") { detourNode ->
+                                val profileName = profiles.firstOrNull { it.id == detourNode.sourceProfileId }?.name
                                 if (profileName.isNullOrBlank()) {
-                                    selectedNode.name
+                                    detourNode.name
                                 } else {
-                                    "${selectedNode.name} ($profileName)"
+                                    "${detourNode.name} ($profileName)"
                                 }
                             }
-                            else -> outbound.detour
+                            else -> detourRefs.joinToString("、")
                         }
                         val detourNodesForSelection = (allNodes.takeIf { it.isNotEmpty() } ?: nodes)
                             .filterNot {
@@ -1145,7 +1147,14 @@ fun NodeDetailScreen(
                         SettingItem(
                             title = stringResource(R.string.node_detail_detour_proxy),
                             value = detourSelectionText,
-                            subtitle = stringResource(R.string.node_detail_detour_proxy_subtitle),
+                            subtitle = if (detourRefs.size > 1) {
+                                stringResource(
+                                    R.string.node_detail_detour_auto_selected,
+                                    detourRefs.size
+                                )
+                            } else {
+                                stringResource(R.string.node_detail_detour_proxy_subtitle)
+                            },
                             icon = Icons.Rounded.Route,
                             onClick = { showDetourNodeDialog = true }
                         )
@@ -1160,24 +1169,48 @@ fun NodeDetailScreen(
                                 profiles = profiles,
                                 allNodes = detourNodesForSelection,
                                 displayedNodes = filteredDetourNodes,
-                                selectedNodeId = selectedNode?.id,
-                                onSelectNone = { editingOutbound = outbound.copy(detour = null) },
+                                selectedNodeId = selectedDetourNodes.firstOrNull()?.id,
+                                selectedNodeIds = selectedDetourNodes.mapTo(mutableSetOf()) { it.id },
+                                onSelectNone = {
+                                    editingOutbound = outbound.copy(detour = null, detours = null)
+                                },
                                 onSelectNode = { detourNode ->
                                     editingOutbound = outbound.copy(
-                                        detour = toNodeRef(detourNode.sourceProfileId, detourNode.name)
+                                        detour = toNodeRef(detourNode.sourceProfileId, detourNode.name),
+                                        detours = null
                                     )
                                 },
+                                onToggleNode = { detourNode ->
+                                    val ref = toNodeRef(detourNode.sourceProfileId, detourNode.name)
+                                    val newRefs = if (ref in detourRefs) {
+                                        detourRefs - ref
+                                    } else {
+                                        detourRefs + ref
+                                    }
+                                    editingOutbound = outbound.copy(
+                                        detour = newRefs.singleOrNull(),
+                                        detours = newRefs.takeIf { it.size > 1 }
+                                    )
+                                },
+                                enableLatencyTest = true,
                                 onDismiss = { showDetourNodeDialog = false }
                             )
                         }
 
-                        EditableTextItem(
-                            title = stringResource(R.string.node_detail_detour_tag),
-                            value = outbound.detour ?: "",
-                            icon = Icons.Rounded.Route,
-                            subtitle = stringResource(R.string.node_detail_detour_tag_subtitle),
-                            onValueChange = { editingOutbound = outbound.copy(detour = if (it.isEmpty()) null else it) }
-                        )
+                        if (detourRefs.size <= 1) {
+                            EditableTextItem(
+                                title = stringResource(R.string.node_detail_detour_tag),
+                                value = outbound.detour ?: "",
+                                icon = Icons.Rounded.Route,
+                                subtitle = stringResource(R.string.node_detail_detour_tag_subtitle),
+                                onValueChange = {
+                                    editingOutbound = outbound.copy(
+                                        detour = if (it.isEmpty()) null else it,
+                                        detours = null
+                                    )
+                                }
+                            )
+                        }
                         if (!isCreateMode) {
                             SettingSwitchItem(
                                 title = stringResource(R.string.node_detail_metered_protection),

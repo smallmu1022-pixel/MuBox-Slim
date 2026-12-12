@@ -41,6 +41,7 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_uuid),
             value = outbound.uuid ?: "",
             icon = Icons.Rounded.Person,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(uuid = it) }
         )
 
@@ -69,6 +70,7 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_password),
             value = outbound.password ?: "",
             icon = Icons.Rounded.Password,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(password = it) }
         )
     }
@@ -79,6 +81,7 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_password),
             value = outbound.password ?: "",
             icon = Icons.Rounded.Password,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(password = it) }
         )
         EditableTextItem(
@@ -105,6 +108,7 @@ internal fun NodeProtocolFields(
                 title = stringResource(R.string.node_detail_obfs_password),
                 value = outbound.obfs.password ?: "",
                 icon = Icons.Rounded.Key,
+                sensitive = true,
                 onValueChange = { editingOutbound = outbound.copy(obfs = outbound.obfs.copy(password = it)) }
             )
         }
@@ -146,6 +150,7 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_password),
             value = outbound.password ?: "",
             icon = Icons.Rounded.Password,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(password = it) }
         )
         EditableTextItem(
@@ -181,12 +186,14 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_username_optional),
             value = outbound.username ?: "",
             icon = Icons.Rounded.Person,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(username = if (it.isEmpty()) null else it) }
         )
         EditableTextItem(
             title = stringResource(R.string.node_detail_password_optional),
             value = outbound.password ?: "",
             icon = Icons.Rounded.Password,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(password = if (it.isEmpty()) null else it) }
         )
     }
@@ -197,12 +204,14 @@ internal fun NodeProtocolFields(
             title = stringResource(R.string.node_detail_username_optional),
             value = outbound.username ?: "",
             icon = Icons.Rounded.Person,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(username = if (it.isEmpty()) null else it) }
         )
         EditableTextItem(
             title = stringResource(R.string.node_detail_password_optional),
             value = outbound.password ?: "",
             icon = Icons.Rounded.Password,
+            sensitive = true,
             onValueChange = { editingOutbound = outbound.copy(password = if (it.isEmpty()) null else it) }
         )
     }

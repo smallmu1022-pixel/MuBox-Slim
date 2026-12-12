@@ -46,9 +46,12 @@ internal fun ConfigRepository.stripInternalMetadata(config: SingBoxConfig): Sing
 }
 
 internal fun ConfigRepository.stripInternalMetadata(outbound: Outbound): Outbound {
-    val tls = outbound.tls ?: return outbound
-    val ech = tls.ech ?: return outbound
-    return outbound.copy(tls = tls.copy(ech = ech.copy(dnsServer = null)))
+    // detours 是 App 内部多选存储字段，运行配置生成时已展开为 urltest 组，
+    // 绝不能带进 sing-box 配置 JSON。
+    val stripped = if (outbound.detours != null) outbound.copy(detours = null) else outbound
+    val tls = stripped.tls ?: return stripped
+    val ech = tls.ech ?: return stripped
+    return stripped.copy(tls = tls.copy(ech = ech.copy(dnsServer = null)))
 }
 
 internal suspend fun ConfigRepository.preResolveDomainsForProfile(

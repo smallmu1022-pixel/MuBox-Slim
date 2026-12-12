@@ -386,16 +386,13 @@ fun FloatingPageHeader(
 
         if (actions != null) {
             Spacer(modifier = Modifier.width(8.dp))
-            val actionShape = if (circularAction) CircleShape else RoundedCornerShape(percent = 50)
+            // actions 可含确认按钮+菜单两个控件：宽度随内容展开（最小 48dp），
+            // 标题区 weight 自动收缩省略，小屏不重叠不挤压。
+            val actionShape = RoundedCornerShape(percent = 50)
             Row(
                 modifier = Modifier
-                    .then(
-                        if (circularAction) {
-                            Modifier.size(48.dp)
-                        } else {
-                            Modifier.height(48.dp)
-                        }
-                    )
+                    .height(48.dp)
+                    .widthIn(min = 48.dp)
                     .liquidGlassIconButtonPanel(
                         shape = actionShape,
                         shadowElevation = 6.dp
