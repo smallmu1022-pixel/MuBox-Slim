@@ -127,17 +127,23 @@ class KernelSelectionTrackerTest {
     }
 
     @Test
-    fun confirmationTimeoutButAlreadySwitchedCountsAsSuccess() = runBlocking {
-        // 内核实际已是目标节点（ack 在 revision 边界前到达，await 等不到），
-        // 超时复查 currentSelection 应判定成功而不是回滚误报。
-        SelectorManager.recordKernelSelection("PROXY", "target-node")
-
+    fun confirmationTimeoutButLateAckCountsAsSuccess() = runBlocking {
+        // 内核已切过去但 ack 迟到：主确认超时后宽限复查应判定成功，
+        // 而不是回滚误报。旧 observation 仍不能确认（见 SelectorManagerTest）。
+        SelectorManager.clear()
         val result = SelectorManager.switchNodeWithCommand(
             groupTag = "PROXY",
             nodeTag = "target-node",
             allowedOutboundTags = listOf("target-node", "other-node"),
             confirmationTimeoutMs = 30L,
-            commandProvider = { { _, _ -> } }
+            commandProvider = {
+                { group, tag ->
+                    Thread {
+                        Thread.sleep(80L)
+                        SelectorManager.recordKernelSelection(group, tag)
+                    }.start()
+                }
+            }
         )
 
         assertTrue(result is SelectorManager.SwitchResult.Success)
@@ -145,6 +151,7 @@ class KernelSelectionTrackerTest {
 
     @Test
     fun confirmationTimeoutAndNotSwitchedStillNeedsRestart() = runBlocking {
+        SelectorManager.clear()
         SelectorManager.recordKernelSelection("PROXY", "old-node")
 
         val result = SelectorManager.switchNodeWithCommand(

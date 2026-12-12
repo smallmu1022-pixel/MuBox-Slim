@@ -59,6 +59,12 @@ internal class KernelSelectionTracker {
     fun currentSelection(groupTag: String): String? =
         observations[groupTag]?.value?.selectedTag
 
+    /** 本次请求之后到达的最新选择；旧 observation 不能确认新请求。 */
+    fun currentSelectionAfter(groupTag: String, afterRevision: Long): String? =
+        observations[groupTag]?.value
+            ?.takeIf { it.revision > afterRevision }
+            ?.selectedTag
+
     fun clear() {
         observations.clear()
     }
@@ -167,15 +173,25 @@ object SelectorManager {
                 afterRevision = beforeRevision,
                 timeoutMs = confirmationTimeoutMs
             )
-            // 确认超时/不匹配先复查实际选择：内核可能已切过去只是 ack 慢
-            // 或 ack 在 revision 边界被过滤，实际已是目标就按成功，不回滚不误报。
+            // 确认超时先复查实际选择：内核可能已切过去只是 ack 慢。只认本次
+            // 请求之后到达的 ack（旧 observation 不能确认新请求），先看快照、
+            // 再给一个短宽限等迟到 ack；实际已是目标就按成功，不回滚不误报。
             val actual = if (awaited?.trim() == nodeTag.trim()) {
                 awaited
-            } else {
-                kernelSelectionTracker.currentSelection(groupTag)
+            } else if (awaited == null) {
+                val rechecked = kernelSelectionTracker
+                    .currentSelectionAfter(groupTag, beforeRevision)
                     ?.takeIf { it.trim() == nodeTag.trim() }
                     ?.let { nodeTag }
-                    ?: awaited
+                    ?: kernelSelectionTracker.awaitSelection(
+                        groupTag = groupTag,
+                        expectedTag = nodeTag,
+                        afterRevision = beforeRevision,
+                        timeoutMs = CONFIRMATION_RECHECK_MS
+                    )?.takeIf { it.trim() == nodeTag.trim() }?.let { nodeTag }
+                rechecked ?: awaited
+            } else {
+                awaited
             }
             currentCoroutineContext().ensureActive()
             when (actual) {
@@ -228,4 +244,5 @@ object SelectorManager {
     }
 
     internal const val SELECTION_CONFIRMATION_TIMEOUT_MS = 2_500L
+    internal const val CONFIRMATION_RECHECK_MS = 500L
 }
