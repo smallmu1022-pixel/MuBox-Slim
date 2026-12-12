@@ -283,7 +283,13 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
             "vless", "trojan", "hysteria2", "anytls", "http", "socks"
         )
         val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
-            .map { it.substringAfter("::") }.toSet()
+            .mapNotNull { ref ->
+                when {
+                    "::" !in ref -> ref
+                    ref.substringBefore("::") == profileId -> ref.substringAfter("::")
+                    else -> null
+                }
+            }.toSet()
 
         val validOutbounds = outbounds.filter {
             it.type in proxyTypes && it.tag !in detourTags
@@ -351,7 +357,13 @@ internal fun ConfigRepository.extractNodesFromConfigSync(
         "vless", "trojan", "hysteria2", "anytls", "http", "socks"
     )
     val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
-            .map { it.substringAfter("::") }.toSet()
+        .mapNotNull { ref ->
+            when {
+                "::" !in ref -> ref
+                ref.substringBefore("::") == profileId -> ref.substringAfter("::")
+                else -> null
+            }
+        }.toSet()
 
     val validOutbounds = outbounds.filter {
         it.type in proxyTypes && it.tag !in detourTags

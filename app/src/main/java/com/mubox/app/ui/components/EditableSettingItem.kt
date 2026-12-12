@@ -46,13 +46,8 @@ fun EditableTextItem(
         )
     }
 
-    SettingItem(
-        title = title,
-        value = displayValue,
-        subtitle = subtitle,
-        icon = icon,
-        onClick = { showDialog = true },
-        trailing = if (sensitive && value.isNotEmpty()) {
+    val eyeTrailing: @Composable (() -> Unit)? =
+        if (sensitive && value.isNotEmpty()) {
             {
                 IconButton(onClick = { sensitiveVisible = !sensitiveVisible }) {
                     Icon(
@@ -70,6 +65,14 @@ fun EditableTextItem(
         } else {
             null
         }
+
+    SettingItem(
+        title = title,
+        value = displayValue,
+        subtitle = subtitle,
+        icon = icon,
+        onClick = { showDialog = true },
+        trailing = eyeTrailing
     )
 }
 

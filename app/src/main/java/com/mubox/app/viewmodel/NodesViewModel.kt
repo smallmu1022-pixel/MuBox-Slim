@@ -271,7 +271,7 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
             val ipv6OnlyCount = AtomicInteger(0)
             _testProgress.value = Pair(0, targetIds.size)
             try {
-                configRepository.testAllNodesLatency(targetNodeIds = targetIds) { finishedNodeId, latencyMs ->
+                configRepository.testAllNodesLatency(targetNodeIds = targetIds, useAllNodes = true) { finishedNodeId, latencyMs ->
                     _testingNodeIds.update { it - finishedNodeId }
                     val completed = completedCount.incrementAndGet()
                     when {

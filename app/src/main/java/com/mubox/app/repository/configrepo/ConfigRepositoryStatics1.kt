@@ -264,6 +264,7 @@ internal class RuntimeOutboundDependencyResolver(
             }
         }
         val distinctMembers = memberTags.filter { it != runtimeTag }.distinct()
+        var detourAutoGroup: Outbound? = null
         val resolvedDetour = when {
             distinctMembers.isEmpty() -> null
             distinctMembers.size == 1 -> distinctMembers.single()
@@ -271,7 +272,7 @@ internal class RuntimeOutboundDependencyResolver(
                 // 多选前置代理：合成 urltest 组自动优选最低延迟。
                 val groupTag = buildDetourAutoGroupTag(runtimeTag, usedTags)
                 usedTags.add(groupTag)
-                resolvedOutbounds[profileId to "__detour_auto__$runtimeTag"] = Outbound(
+                detourAutoGroup = Outbound(
                     type = "urltest",
                     tag = groupTag,
                     outbounds = distinctMembers,
@@ -283,6 +284,7 @@ internal class RuntimeOutboundDependencyResolver(
             }
         }
         val groupSafeSource = resolveGroupReferences(profileId, source) ?: return blockOutbound(key)
+        detourAutoGroup?.let { resolvedOutbounds[profileId to "__detour_auto__$runtimeTag"] = it }
         resolvedOutbounds[key] = groupSafeSource.copy(tag = runtimeTag, detour = resolvedDetour, detours = null)
         resolving.remove(key)
         return runtimeTag

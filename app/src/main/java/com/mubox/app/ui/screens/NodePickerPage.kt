@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.ViewCompact
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -354,7 +353,7 @@ internal fun NodePickerPage(
                         name = stringResource(R.string.common_none),
                         subtitle = stringResource(R.string.node_picker_no_detour),
                         isSelected = !isAutoSelectionEnabled &&
-                            if (selectedNodeIds != null) selectedNodeIds.isEmpty() else selectedNodeId == null,
+                            (if (selectedNodeIds != null) selectedNodeIds.isEmpty() else selectedNodeId == null),
                         onClick = {
                             onSelectNone()
                             if (selectedNodeIds == null) onDismiss()
@@ -392,7 +391,7 @@ internal fun NodePickerPage(
             } else {
                 items(visibleNodes, key = { it.id + "|" + it.name }) { node ->
                     val isSelected = !isAutoSelectionEnabled &&
-                        if (selectedNodeIds != null) node.id in selectedNodeIds else node.id == selectedNodeId
+                        (if (selectedNodeIds != null) node.id in selectedNodeIds else node.id == selectedNodeId)
                     val onClick = {
                         if (selectedNodeIds != null && onToggleNode != null) {
                             onToggleNode(node)
