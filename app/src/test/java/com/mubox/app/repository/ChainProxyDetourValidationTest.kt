@@ -96,4 +96,21 @@ class ChainProxyDetourValidationTest {
         val node = Outbound(type = "socks", tag = "exit", detour = null)
         assertNull(stripUnresolvedCrossProfileDetourForValidation(node).detour)
     }
+
+    @Test
+    fun parseProxyChainLinesCleansPrefixesAndSkipsUnparseable() {
+        val parsed = parseProxyChainLines(
+            listOf("- vless://node-a", "\"trojan://node-b\"", "`socks://node-c`", "junk", "  ")
+        ) { line ->
+            if ("://" in line) {
+                Outbound(type = line.substringBefore("://"), tag = line)
+            } else {
+                null
+            }
+        }
+        assertEquals(
+            listOf("vless://node-a", "trojan://node-b", "socks://node-c"),
+            parsed.map { it.tag }
+        )
+    }
 }

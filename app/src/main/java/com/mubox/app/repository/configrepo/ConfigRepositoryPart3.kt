@@ -213,19 +213,7 @@ internal fun ConfigRepository.parseSubscriptionResponse(content: String): SingBo
             val decoded = tryDecodeBase64(normalizedContent) ?: normalizedContent
 
             val decodedLines = decoded.trim().lines().filter { it.isNotBlank() }
-            val outbounds = mutableListOf<Outbound>()
-
-            for (line in decodedLines) {
-                val cleanedLine = line.trim()
-                    .removePrefix("- ")
-                    .removePrefix("\"")
-                    .trim()
-                    .trim('`', '"', '\'')
-                val outbound = parseNodeLink(cleanedLine)
-                if (outbound != null) {
-                    outbounds.add(outbound)
-                }
-            }
+            val outbounds = parseProxyChainLines(decodedLines)
 
             if (outbounds.isNotEmpty()) {
                 return SingBoxConfig(
@@ -239,6 +227,26 @@ internal fun ConfigRepository.parseSubscriptionResponse(content: String): SingBo
 
     return null
 }
+
+/**
+ * 逐行解析节点链接（订阅明文/Base64 解码后的行）：清理 YAML 列表前缀与
+ * 引号后交给 [parse]，解析不了的行跳过。顶层函数便于单元测试注入假解析器；
+ * 本文件 package 为 com.mubox.app.repository，与调用点同包，无需 import。
+ */
+internal fun parseProxyChainLines(
+    lines: List<String>,
+    parse: (String) -> Outbound?
+): List<Outbound> = lines.mapNotNull { line ->
+    val cleanedLine = line.trim()
+        .removePrefix("- ")
+        .removePrefix("\"")
+        .trim()
+        .trim('`', '"', '\'')
+    if (cleanedLine.isBlank()) null else parse(cleanedLine)
+}
+
+internal fun ConfigRepository.parseProxyChainLines(lines: List<String>): List<Outbound> =
+    parseProxyChainLines(lines) { parseNodeLink(it) }
 
 internal fun ConfigRepository.parseNodeLink(link: String): Outbound? {
     return nodeLinkParser.parse(link)
