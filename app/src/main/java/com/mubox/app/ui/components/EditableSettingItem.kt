@@ -5,6 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import com.mubox.app.R
@@ -15,15 +20,24 @@ fun EditableTextItem(
     value: String,
     onValueChange: (String) -> Unit,
     icon: ImageVector? = null,
-    subtitle: String? = null
+    subtitle: String? = null,
+    sensitive: Boolean = false
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    // 凭据默认打码，点眼睛临时明文；离开页面自动恢复（remember 不持久化）。
+    var sensitiveVisible by remember { mutableStateOf(false) }
+    val displayValue = if (sensitive && !sensitiveVisible && value.isNotEmpty()) {
+        "•".repeat(value.length.coerceIn(8, 16))
+    } else {
+        value
+    }
 
     if (showDialog) {
         InputDialog(
             title = stringResource(R.string.common_edit_title, title),
             initialValue = value,
             confirmText = stringResource(R.string.common_ok),
+            sensitive = sensitive,
             onConfirm = {
                 onValueChange(it)
                 showDialog = false
@@ -34,10 +48,28 @@ fun EditableTextItem(
 
     SettingItem(
         title = title,
-        value = value,
+        value = displayValue,
         subtitle = subtitle,
         icon = icon,
-        onClick = { showDialog = true }
+        onClick = { showDialog = true },
+        trailing = if (sensitive && value.isNotEmpty()) {
+            {
+                IconButton(onClick = { sensitiveVisible = !sensitiveVisible }) {
+                    Icon(
+                        imageVector = if (sensitiveVisible) {
+                            Icons.Rounded.VisibilityOff
+                        } else {
+                            Icons.Rounded.Visibility
+                        },
+                        contentDescription = stringResource(
+                            if (sensitiveVisible) R.string.common_hide else R.string.common_show
+                        )
+                    )
+                }
+            }
+        } else {
+            null
+        }
     )
 }
 

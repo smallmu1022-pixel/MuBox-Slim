@@ -9,6 +9,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import com.mubox.app.model.*
+import com.mubox.app.model.effectiveDetourRefs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -247,21 +248,42 @@ internal class RuntimeOutboundDependencyResolver(
         }
         val runtimeTag = allocateRuntimeTag(key)
         resolving.add(key)
-        val detour = source.detour?.takeIf { it.isNotBlank() }
-        if (detour != null && isProtectedReference(profileId, detour)) {
+        val detourRefs = source.effectiveDetourRefs()
+        if (detourRefs.any { isProtectedReference(profileId, it) }) {
             return blockOutbound(key)
         }
-        val detourKey = detour?.let { resolveReference(profileId, it) }
-        if (detour != null && detourKey == null && !isExternalRuntimeReference(detour)) {
-            return blockOutbound(key)
+        val memberTags = mutableListOf<String>()
+        for (ref in detourRefs) {
+            val detourKey = resolveReference(profileId, ref)
+            if (detourKey == null) {
+                if (isExternalRuntimeReference(ref)) memberTags.add(ref) else return blockOutbound(key)
+            } else {
+                val resolved = resolveOutbound(detourKey)
+                if (resolved == null || detourKey in blockedOutbounds) return blockOutbound(key)
+                memberTags.add(resolved)
+            }
         }
-        val resolvedDetour = detourKey?.let { resolveOutbound(it) }
-            ?: detour?.takeIf(::isExternalRuntimeReference)
-        if (detourKey in blockedOutbounds) {
-            return blockOutbound(key)
+        val distinctMembers = memberTags.filter { it != runtimeTag }.distinct()
+        val resolvedDetour = when {
+            distinctMembers.isEmpty() -> null
+            distinctMembers.size == 1 -> distinctMembers.single()
+            else -> {
+                // 多选前置代理：合成 urltest 组自动优选最低延迟。
+                val groupTag = buildDetourAutoGroupTag(runtimeTag, usedTags)
+                usedTags.add(groupTag)
+                resolvedOutbounds[profileId to "__detour_auto__$runtimeTag"] = Outbound(
+                    type = "urltest",
+                    tag = groupTag,
+                    outbounds = distinctMembers,
+                    interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
+                    tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
+                    interruptExistConnections = false
+                )
+                groupTag
+            }
         }
         val groupSafeSource = resolveGroupReferences(profileId, source) ?: return blockOutbound(key)
-        resolvedOutbounds[key] = groupSafeSource.copy(tag = runtimeTag, detour = resolvedDetour)
+        resolvedOutbounds[key] = groupSafeSource.copy(tag = runtimeTag, detour = resolvedDetour, detours = null)
         resolving.remove(key)
         return runtimeTag
     }

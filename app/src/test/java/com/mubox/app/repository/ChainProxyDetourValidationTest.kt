@@ -1,6 +1,7 @@
 package com.mubox.app.repository
 
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.effectiveDetourRefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -51,6 +52,43 @@ class ChainProxyDetourValidationTest {
     fun sameProfileDetourIsNotStripped() {
         val node = Outbound(type = "socks", tag = "exit", detour = "local-entry")
         assertEquals("local-entry", stripUnresolvedCrossProfileDetourForValidation(node).detour)
+    }
+
+    @Test
+    fun multiDetourRefsSurviveValidationStripping() {
+        val exitNode = Outbound(
+            type = "socks",
+            tag = "static-exit",
+            server = "203.0.113.10",
+            serverPort = 8022,
+            detours = listOf("airport::node-a", "airport::node-b")
+        )
+        assertEquals(listOf("airport::node-a", "airport::node-b"), exitNode.effectiveDetourRefs())
+        val copy = stripUnresolvedCrossProfileDetourForValidation(exitNode)
+        assertNull(copy.detour)
+        assertNull(copy.detours)
+        // 原节点多选引用不变，生成末尾展开 urltest 组。
+        assertEquals(2, exitNode.effectiveDetourRefs().size)
+        assertTrue("static-exit" in simulateFilterValidTags(listOf(copy)))
+    }
+
+    @Test
+    fun legacySingleDetourIsOneRefAndDetoursTakePriority() {
+        val legacy = Outbound(type = "socks", tag = "exit", detour = "airport::node-a")
+        assertEquals(listOf("airport::node-a"), legacy.effectiveDetourRefs())
+        val both = legacy.copy(detours = listOf("airport::node-b", "airport::node-c"))
+        assertEquals(listOf("airport::node-b", "airport::node-c"), both.effectiveDetourRefs())
+        val blank = Outbound(type = "socks", tag = "exit", detours = listOf("", " "))
+        assertTrue(blank.effectiveDetourRefs().isEmpty())
+    }
+
+    @Test
+    fun detourAutoGroupTagAvoidsExistingTags() {
+        assertEquals("detour-auto-exit", buildDetourAutoGroupTag("exit", setOf("exit")))
+        assertEquals(
+            "detour-auto-exit-2",
+            buildDetourAutoGroupTag("exit", setOf("detour-auto-exit"))
+        )
     }
 
     @Test

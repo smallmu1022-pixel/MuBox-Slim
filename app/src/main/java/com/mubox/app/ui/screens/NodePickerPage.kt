@@ -88,6 +88,9 @@ internal fun NodePickerPage(
     onSelectAuto: (() -> Unit)? = null,
     onSelectNone: (() -> Unit)? = null,
     onSelectNode: (NodeUi) -> Unit,
+    // 多选模式（前置代理）：点选切换勾选不关闭页面，selectedNodeIds 为已选集合。
+    selectedNodeIds: Set<String>? = null,
+    onToggleNode: ((NodeUi) -> Unit)? = null,
     onDismiss: () -> Unit,
     viewModel: NodesViewModel = viewModel()
 ) {
@@ -311,10 +314,11 @@ internal fun NodePickerPage(
                     NodePickerSpecialCard(
                         name = stringResource(R.string.common_none),
                         subtitle = stringResource(R.string.node_picker_no_detour),
-                        isSelected = !isAutoSelectionEnabled && selectedNodeId == null,
+                        isSelected = !isAutoSelectionEnabled &&
+                            if (selectedNodeIds != null) selectedNodeIds.isEmpty() else selectedNodeId == null,
                         onClick = {
                             onSelectNone()
-                            onDismiss()
+                            if (selectedNodeIds == null) onDismiss()
                         }
                     )
                 }
@@ -348,10 +352,15 @@ internal fun NodePickerPage(
                 }
             } else {
                 items(visibleNodes, key = { it.id + "|" + it.name }) { node ->
-                    val isSelected = !isAutoSelectionEnabled && node.id == selectedNodeId
+                    val isSelected = !isAutoSelectionEnabled &&
+                        if (selectedNodeIds != null) node.id in selectedNodeIds else node.id == selectedNodeId
                     val onClick = {
-                        onSelectNode(node)
-                        onDismiss()
+                        if (selectedNodeIds != null && onToggleNode != null) {
+                            onToggleNode(node)
+                        } else {
+                            onSelectNode(node)
+                            onDismiss()
+                        }
                     }
                     if (nodeColumnCount == 1) {
                         NodeCard(

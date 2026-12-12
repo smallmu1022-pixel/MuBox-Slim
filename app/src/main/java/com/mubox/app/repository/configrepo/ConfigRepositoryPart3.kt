@@ -6,6 +6,7 @@ import android.util.Base64
 import android.util.Log
 import com.mubox.app.R
 import com.mubox.app.model.*
+import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.utils.parser.NodeLinkParser
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -281,7 +282,8 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
         val proxyTypes = setOf(
             "vless", "trojan", "hysteria2", "anytls", "http", "socks"
         )
-        val detourTags = outbounds.mapNotNull { it.detour }.toSet()
+        val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
+            .map { it.substringAfter("::") }.toSet()
 
         val validOutbounds = outbounds.filter {
             it.type in proxyTypes && it.tag !in detourTags
@@ -348,7 +350,8 @@ internal fun ConfigRepository.extractNodesFromConfigSync(
     val proxyTypes = setOf(
         "vless", "trojan", "hysteria2", "anytls", "http", "socks"
     )
-    val detourTags = outbounds.mapNotNull { it.detour }.toSet()
+    val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
+            .map { it.substringAfter("::") }.toSet()
 
     val validOutbounds = outbounds.filter {
         it.type in proxyTypes && it.tag !in detourTags
@@ -403,7 +406,7 @@ internal fun ConfigRepository.createNodeUi(
         trafficUsed = trafficRepo.getMonthlyTotal(id),
         autoSelectionEligible = isNodeAutoSelectionEligible(id) && !meteredProtected,
         meteredProtected = meteredProtected,
-        hasDetour = !outbound.detour.isNullOrBlank(),
+        hasDetour = outbound.effectiveDetourRefs().isNotEmpty(),
         tags = buildList {
             outbound.tls?.let {
                 if (it.enabled == true) add("TLS")

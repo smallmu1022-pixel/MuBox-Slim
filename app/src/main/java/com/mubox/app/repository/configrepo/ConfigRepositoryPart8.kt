@@ -4,6 +4,7 @@ package com.mubox.app.repository
 
 import android.util.Log
 import com.mubox.app.model.*
+import com.mubox.app.model.effectiveDetourRefs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -15,12 +16,23 @@ import kotlinx.coroutines.flow.*
  * 仍由 buildRunOutbounds 末尾的归一化校验兜底，真失效引用不会被放过。
  */
 internal fun stripUnresolvedCrossProfileDetourForValidation(outbound: Outbound): Outbound {
-    val detour = outbound.detour
-    return if (!detour.isNullOrBlank() && detour.contains("::")) {
-        outbound.copy(detour = null)
+    val refs = outbound.effectiveDetourRefs()
+    // 多选引用在运行配置生成末尾才展开为 urltest 组，校验阶段一律剥离；
+    // 单选跨配置引用同理。原 outbound 不变，存在性由末尾校验兜底。
+    return if (refs.size > 1 || refs.any { it.contains("::") }) {
+        outbound.copy(detour = null, detours = null)
     } else {
         outbound
     }
+}
+
+/** 前置代理多选展开的 urltest 组 tag，避开已有 tag。 */
+internal fun buildDetourAutoGroupTag(ownerTag: String, existingTags: Set<String>): String {
+    val base = "detour-auto-$ownerTag"
+    if (base !in existingTags) return base
+    var index = 2
+    while ("$base-$index" in existingTags) index++
+    return "$base-$index"
 }
 
 internal fun ConfigRepository.buildRunEndpoints(
@@ -274,7 +286,7 @@ internal fun ConfigRepository.buildRunOutbounds(
                 else -> {}
             }
         }
-    fixedOutbounds.mapNotNull { it.detour }.forEach { detourValue ->
+    fixedOutbounds.flatMap { it.effectiveDetourRefs() }.forEach { detourValue ->
         resolveNodeRefToId(detourValue)?.let { requiredNodeIds.add(it) }
     }
     if (settings.resolvedTrafficCaptureMode() == TrafficCaptureMode.ROOT_TRANSPARENT) {
@@ -552,16 +564,45 @@ internal fun ConfigRepository.buildRunOutbounds(
     // 1) Normalize detour node refs to runtime tag
     // 2) Filter out non-existent references in Selector/URLTest
     // 3) Validate detour target exists
+    val detourAutoGroups = mutableListOf<Outbound>()
+    val detourGroupTags = fixedOutbounds.mapTo(mutableSetOf()) { it.tag } + runtimeEndpointTags
     val detourNormalizedOutbounds = fixedOutbounds.map { outbound ->
-        val detourValue = outbound.detour
-        if (detourValue.isNullOrBlank()) return@map outbound
-        val mappedDetourTag = nodeTagResolver(detourValue)
-        if (mappedDetourTag != null && mappedDetourTag != detourValue) {
-            outbound.copy(detour = mappedDetourTag)
-        } else {
-            outbound
+        val refs = outbound.effectiveDetourRefs()
+        if (refs.isEmpty()) return@map outbound.copy(detours = null)
+        if (refs.size == 1) {
+            val mappedDetourTag = nodeTagResolver(refs.single())
+            return@map outbound.copy(detour = mappedDetourTag ?: refs.single(), detours = null)
         }
-    }
+        // 多选：全部引用必须可解析（订阅更新改名/删节点时明确报错，不静默丢弃），
+        // 展开为 urltest 组自动优选最低延迟，出口 detour 指向该组。
+        val memberTags = refs.map { ref ->
+            nodeTagResolver(ref) ?: throw IllegalStateException(
+                "运行出站「${outbound.tag}」的前置代理「$ref」不存在，请重新选择前置代理"
+            )
+        }.filter { it != outbound.tag }.distinct()
+        when {
+            memberTags.isEmpty() -> throw IllegalStateException(
+                "运行出站「${outbound.tag}」的前置代理形成自引用，请重新选择前置代理"
+            )
+            memberTags.size == 1 -> outbound.copy(detour = memberTags.single(), detours = null)
+            else -> {
+                val groupTag = buildDetourAutoGroupTag(outbound.tag, detourGroupTags)
+                detourGroupTags.add(groupTag)
+                detourAutoGroups.add(
+                    Outbound(
+                        type = "urltest",
+                        tag = groupTag,
+                        outbounds = memberTags,
+                        url = AppSettings.requireLatencyTestUrl(settings.latencyTestUrl),
+                        interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
+                        tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
+                        interruptExistConnections = false
+                    )
+                )
+                outbound.copy(detour = groupTag, detours = null)
+            }
+        }
+    } + detourAutoGroups
 
     val selectorSafeOutbounds = applySelectorSafeOutbounds(detourNormalizedOutbounds, runtimeEndpointTags)
 

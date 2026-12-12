@@ -17,6 +17,8 @@
     <!-- Common -->
     <string name="common_confirm">确认</string>
     <string name="common_cancel">取消</string>
+    <string name="common_show">显示</string>
+    <string name="common_hide">隐藏</string>
     <string name="common_save">保存</string>
     <string name="common_delete">删除</string>
     <string name="common_delete_confirm">确定要删除“%s”吗？此操作无法撤销。</string>
@@ -462,7 +464,8 @@
     <string name="node_detail_max_streams">最大流数</string>
     <string name="node_detail_padding">填充</string>
     <string name="node_detail_detour_proxy">前置代理</string>
-    <string name="node_detail_detour_proxy_subtitle">从所有配置中选择一个代理节点</string>
+    <string name="node_detail_detour_proxy_subtitle">可多选，自动优选最低延迟</string>
+    <string name="node_detail_detour_auto_selected">已选 %1$d 个 · 自动优选最低延迟</string>
     <string name="node_detail_detour_tag">前置代理标签 (高级)</string>
     <string name="node_detail_detour_tag_subtitle">手动填写出站标签；留空禁用</string>
     <string name="node_detail_auto_selection_eligible">参与自动探测与切换</string>

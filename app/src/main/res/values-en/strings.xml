@@ -17,6 +17,8 @@
     <!-- Common -->
     <string name="common_confirm">Confirm</string>
     <string name="common_cancel">Cancel</string>
+    <string name="common_show">Show</string>
+    <string name="common_hide">Hide</string>
     <string name="common_save">Save</string>
     <string name="common_delete">Delete</string>
     <string name="common_delete_confirm">Delete “%s”? This action cannot be undone.</string>
@@ -468,7 +470,8 @@
     <string name="node_detail_max_streams">Max Streams</string>
     <string name="node_detail_padding">Padding</string>
     <string name="node_detail_detour_proxy">Detour Proxy</string>
-    <string name="node_detail_detour_proxy_subtitle">Select a proxy node from all profiles</string>
+    <string name="node_detail_detour_proxy_subtitle">Multi-select, auto-picks lowest latency</string>
+    <string name="node_detail_detour_auto_selected">%1$d selected · auto lowest latency</string>
     <string name="node_detail_detour_tag">Detour Tag (Advanced)</string>
     <string name="node_detail_detour_tag_subtitle">Manual outbound tag; leave empty to disable</string>
     <string name="node_detail_auto_selection_eligible">Include in automatic probing and switching</string>

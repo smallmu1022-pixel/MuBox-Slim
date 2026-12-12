@@ -109,8 +109,10 @@ fun SettingItem(
             Spacer(modifier = Modifier.width(16.dp))
         }
 
+        // 标题列必须占 weight：副标题横滚 Text 会撑满固有宽度，
+        // 标题列无 weight 时右侧 value 被挤到 0 宽看不见（前置代理已选节点不显示）。
         val titleModifier = if (value != null) {
-            Modifier.padding(end = 8.dp)
+            Modifier.weight(1f).padding(end = 8.dp)
         } else {
             Modifier.weight(1f).padding(end = 12.dp)
         }

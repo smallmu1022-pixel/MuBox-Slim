@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.NodeUi
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.model.RuleSetOutboundMode
 import com.mubox.app.model.SingBoxConfig
 
@@ -162,8 +163,10 @@ internal object MeteredNodeConfigGuard {
                 if (includeDeclaredNodes && protectedTag(outbound.tag) != null) {
                     add("运行出站仍包含受保护节点「${outbound.tag}」")
                 }
-                protectedTag(outbound.detour)?.let { tag ->
-                    add("出站「${outbound.tag}」的前置代理引用「$tag」")
+                outbound.effectiveDetourRefs().forEach { ref ->
+                    protectedTag(ref)?.let { tag ->
+                        add("出站「${outbound.tag}」的前置代理引用「$tag」")
+                    }
                 }
                 if (includeGroupReferences && outbound.type.lowercase() in groupTypes) {
                     outbound.outbounds.orEmpty().mapNotNull(protectedReference).forEach { tag ->
@@ -236,8 +239,10 @@ internal object MeteredNodeConfigGuard {
 
         return buildList {
             config.outbounds.orEmpty().forEach { outbound ->
-                protectedTag(outbound.detour)?.let { tag ->
-                    add("出站「${outbound.tag}」的前置代理引用「$tag」")
+                outbound.effectiveDetourRefs().forEach { ref ->
+                    protectedTag(ref)?.let { tag ->
+                        add("出站「${outbound.tag}」的前置代理引用「$tag」")
+                    }
                 }
                 if (outbound.type.lowercase() in groupTypes) {
                     outbound.outbounds.orEmpty().mapNotNull(::protectedTag).forEach { tag ->
