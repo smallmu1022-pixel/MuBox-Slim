@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -185,11 +186,21 @@ internal fun NodePickerPage(
         title = title,
         onDismiss = onDismiss,
         actions = {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .wrapContentSize(Alignment.TopEnd)
+                    .wrapContentSize(Alignment.TopEnd),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (selectedNodeIds != null) {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = stringResource(R.string.common_confirm),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            Box {
                 IconButton(
                     onClick = { showMoreMenu = true },
                     modifier = Modifier.fillMaxSize()
@@ -270,6 +281,7 @@ internal fun NodePickerPage(
                         colors = liquidGlassDropdownMenuItemColors()
                     )
                 }
+            }
             }
         },
         supportingContentHeight = supportingContentHeight,
@@ -436,24 +448,15 @@ internal fun NodePickerPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(
-                            R.string.node_detail_detour_selected_count,
-                            selectedNodeIds.size
-                        ),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(R.string.node_detail_detour_auto_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Button(onClick = onDismiss) {
-                    Text(stringResource(R.string.common_confirm))
-                }
+                Text(
+                    text = stringResource(
+                        R.string.node_detail_detour_selected_count,
+                        selectedNodeIds.size
+                    ) + " · " + stringResource(R.string.node_detail_detour_auto_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         }
