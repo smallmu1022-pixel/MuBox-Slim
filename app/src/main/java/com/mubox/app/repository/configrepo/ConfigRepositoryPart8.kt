@@ -565,7 +565,7 @@ internal fun ConfigRepository.buildRunOutbounds(
     // 2) Filter out non-existent references in Selector/URLTest
     // 3) Validate detour target exists
     val detourAutoGroups = mutableListOf<Outbound>()
-    val detourGroupTags = fixedOutbounds.mapTo(mutableSetOf()) { it.tag } + runtimeEndpointTags
+    val detourGroupTags = (fixedOutbounds.map { it.tag } + runtimeEndpointTags).toMutableSet()
     val detourNormalizedOutbounds = fixedOutbounds.map { outbound ->
         val refs = outbound.effectiveDetourRefs()
         if (refs.isEmpty()) return@map outbound.copy(detours = null)
