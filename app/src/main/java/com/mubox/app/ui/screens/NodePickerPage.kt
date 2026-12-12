@@ -187,13 +187,14 @@ internal fun NodePickerPage(
         onDismiss = onDismiss,
         actions = {
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .wrapContentSize(Alignment.TopEnd),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (selectedNodeIds != null) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(48.dp)
+                    ) {
                         Text(
                             text = stringResource(R.string.common_confirm),
                             fontWeight = FontWeight.Bold
@@ -203,7 +204,7 @@ internal fun NodePickerPage(
             Box {
                 IconButton(
                     onClick = { showMoreMenu = true },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
