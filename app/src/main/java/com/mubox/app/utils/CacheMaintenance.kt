@@ -20,7 +20,7 @@ internal object CacheMaintenance {
     private const val TAG = "CacheMaintenance"
 
     /** cache.db 上限：超过就在下次 VPN 启动前删掉重建（运行中绝不删）。 */
-    internal const val CACHE_DB_MAX_BYTES = 16L * 1024 * 1024
+    internal const val CACHE_DB_MAX_BYTES = 8L * 1024 * 1024
 
     /** cacheDir/singbox_temp 里非测速命名的残留，超过这个年龄才删。 */
     internal const val TEMP_RESIDUE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000

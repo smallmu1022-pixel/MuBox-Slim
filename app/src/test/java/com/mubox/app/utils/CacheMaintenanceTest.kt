@@ -35,7 +35,7 @@ class CacheMaintenanceTest {
             assertFalse(CacheMaintenance.trimCacheDbIfOversized(dir))
             assertTrue(cacheDb.isFile)
 
-            // 稀疏文件模拟超限，不真写 16MB
+            // 稀疏文件模拟超限，不真写 8MB
             java.io.RandomAccessFile(cacheDb, "rw").use {
                 it.setLength(CacheMaintenance.CACHE_DB_MAX_BYTES + 1)
             }
