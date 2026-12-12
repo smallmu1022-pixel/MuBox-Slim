@@ -382,7 +382,6 @@ private fun BreathingDot(animationLabel: String, color: Color) {
 }
 
 @Composable
-@Composable
 internal fun MultiSelectCheckIndicator(selected: Boolean, slotSize: Dp = 24.dp) {
     Box(
         modifier = Modifier
@@ -409,6 +408,7 @@ internal fun MultiSelectCheckIndicator(selected: Boolean, slotSize: Dp = 24.dp) 
     }
 }
 
+@Composable
 internal fun SelectedPulseIndicator(
     selected: Boolean,
     animationLabel: String,
