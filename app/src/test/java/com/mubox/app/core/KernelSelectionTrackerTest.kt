@@ -115,6 +115,50 @@ class KernelSelectionTrackerTest {
     }
 
     @Test
+    fun currentSelectionReturnsLatestRegardlessOfRevision() {
+        val tracker = KernelSelectionTracker()
+        assertNull(tracker.currentSelection("PROXY"))
+
+        tracker.record("PROXY", "old-node")
+        tracker.record("PROXY", "new-node")
+
+        assertEquals("new-node", tracker.currentSelection("PROXY"))
+        assertNull(tracker.currentSelection("P:profile"))
+    }
+
+    @Test
+    fun confirmationTimeoutButAlreadySwitchedCountsAsSuccess() = runBlocking {
+        // 内核实际已是目标节点（ack 在 revision 边界前到达，await 等不到），
+        // 超时复查 currentSelection 应判定成功而不是回滚误报。
+        SelectorManager.recordKernelSelection("PROXY", "target-node")
+
+        val result = SelectorManager.switchNodeWithCommand(
+            groupTag = "PROXY",
+            nodeTag = "target-node",
+            allowedOutboundTags = listOf("target-node", "other-node"),
+            confirmationTimeoutMs = 30L,
+            commandProvider = { { _, _ -> } }
+        )
+
+        assertTrue(result is SelectorManager.SwitchResult.Success)
+    }
+
+    @Test
+    fun confirmationTimeoutAndNotSwitchedStillNeedsRestart() = runBlocking {
+        SelectorManager.recordKernelSelection("PROXY", "old-node")
+
+        val result = SelectorManager.switchNodeWithCommand(
+            groupTag = "PROXY",
+            nodeTag = "target-node",
+            allowedOutboundTags = listOf("target-node", "old-node"),
+            confirmationTimeoutMs = 30L,
+            commandProvider = { { _, _ -> } }
+        )
+
+        assertTrue(result is SelectorManager.SwitchResult.NeedRestart)
+    }
+
+    @Test
     fun preservesProxyAckWhenFollowingGroupArrivesBeforeCollectorStarts() = runBlocking {
         val tracker = KernelSelectionTracker()
         val revision = tracker.currentRevision()

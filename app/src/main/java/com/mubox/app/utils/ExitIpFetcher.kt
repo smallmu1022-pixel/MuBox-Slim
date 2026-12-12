@@ -18,6 +18,12 @@ object ExitIpFetcher {
 
     private val gson = Gson()
 
+    /**
+     * 自动拉取失败后的重试等待阶梯（毫秒）：共重试 2 次、总计 3 次尝试。
+     * 切节点冷启动时核心热身很快，短阶梯比一次等 3 秒更早命中。
+     */
+    internal fun retryDelaysMs(): List<Long> = listOf(800L, 2_000L)
+
     suspend fun fetchExitIp(proxyPort: Int): String? {
         if (proxyPort <= 0) return null
         val request = Request.Builder()
@@ -27,10 +33,10 @@ object ExitIpFetcher {
         return runCatching {
             NetworkClient.createClientWithProxy(
                 proxyPort = proxyPort,
-                connectTimeoutSeconds = 8,
-                readTimeoutSeconds = 8,
-                writeTimeoutSeconds = 8,
-                callTimeoutSeconds = 12
+                connectTimeoutSeconds = 4,
+                readTimeoutSeconds = 4,
+                writeTimeoutSeconds = 4,
+                callTimeoutSeconds = 6
             ).newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val body = response.body.string()

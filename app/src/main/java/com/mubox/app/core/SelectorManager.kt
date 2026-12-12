@@ -55,6 +55,10 @@ internal class KernelSelectionTracker {
         return if (confirmed != null) expectedTag else latestSelection
     }
 
+    /** 当前已知的最新选择（不限 revision），确认超时后复查实际选择用。 */
+    fun currentSelection(groupTag: String): String? =
+        observations[groupTag]?.value?.selectedTag
+
     fun clear() {
         observations.clear()
     }
@@ -157,12 +161,22 @@ object SelectorManager {
         try {
             command(groupTag, nodeTag)
             currentCoroutineContext().ensureActive()
-            val actual = kernelSelectionTracker.awaitSelection(
+            val awaited = kernelSelectionTracker.awaitSelection(
                 groupTag = groupTag,
                 expectedTag = nodeTag,
                 afterRevision = beforeRevision,
                 timeoutMs = confirmationTimeoutMs
             )
+            // 确认超时/不匹配先复查实际选择：内核可能已切过去只是 ack 慢
+            // 或 ack 在 revision 边界被过滤，实际已是目标就按成功，不回滚不误报。
+            val actual = if (awaited?.trim() == nodeTag.trim()) {
+                awaited
+            } else {
+                kernelSelectionTracker.currentSelection(groupTag)
+                    ?.takeIf { it.trim() == nodeTag.trim() }
+                    ?.let { nodeTag }
+                    ?: awaited
+            }
             currentCoroutineContext().ensureActive()
             when (actual) {
                 nodeTag -> {
