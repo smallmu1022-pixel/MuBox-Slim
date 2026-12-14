@@ -59,8 +59,11 @@ object ExitIpFetcher {
      */
     internal fun attemptTimeouts(): List<AttemptTimeouts> = listOf(
         AttemptTimeouts(connectSeconds = 4, readSeconds = 4, writeSeconds = 4, callSeconds = 6),
-        AttemptTimeouts(connectSeconds = 8, readSeconds = 8, writeSeconds = 8, callSeconds = 12),
-        AttemptTimeouts(connectSeconds = 10, readSeconds = 10, writeSeconds = 10, callSeconds = 15)
+        // read 必须与 call 对齐：CONNECT/TLS 等待阶段无字节流动，
+        // 由 readTimeout 封顶而非 callTimeout，read 小于核心 10 秒
+        // DNS exchange 时 call 预算用不上、仍会被提前掐死。
+        AttemptTimeouts(connectSeconds = 8, readSeconds = 12, writeSeconds = 8, callSeconds = 12),
+        AttemptTimeouts(connectSeconds = 10, readSeconds = 15, writeSeconds = 10, callSeconds = 15)
     )
 
     /**
