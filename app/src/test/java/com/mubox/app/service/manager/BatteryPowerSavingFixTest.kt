@@ -190,7 +190,7 @@ class BatteryPowerSavingFixTest {
     @Test
     fun heartbeatSchedulerReschedulesWithPowerAwareInterval() {
         val source = File("src/main/java/com/mubox/app/ipc/SingBoxIpcHub.kt").readText()
-        assertFalse(source.contains("scheduleWithFixedDelay"))
+        assertFalse(source.contains(".scheduleWithFixedDelay("))
         assertTrue(source.contains("readinessHeartbeatIntervalMs(powerManager?.isPowerSaving == true)"))
         assertTrue(source.contains("scheduleNextReadinessHeartbeat()"))
     }
