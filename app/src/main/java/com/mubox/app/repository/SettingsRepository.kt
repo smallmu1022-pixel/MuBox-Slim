@@ -871,8 +871,7 @@ class SettingsRepository(context: Context) {
                 a.path == b.path &&
                 a.outboundMode == b.outboundMode &&
                 a.outboundValue == b.outboundValue &&
-                a.inbounds == b.inbounds &&
-                a.autoUpdateInterval == b.autoUpdateInterval
+                a.inbounds == b.inbounds
         }
 
         /**
