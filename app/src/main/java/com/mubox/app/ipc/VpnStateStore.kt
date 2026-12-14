@@ -71,6 +71,7 @@ object VpnStateStore {
     private const val SNAPSHOT_JSON_GENERATION = "generation"
     private const val SNAPSHOT_JSON_STATE_ORDINAL = "stateOrdinal"
     private const val SNAPSHOT_JSON_ACTIVE_LABEL = "activeLabel"
+    private const val SNAPSHOT_JSON_CHAIN_LABEL = "chainLabel"
     private const val SNAPSHOT_JSON_LAST_ERROR = "lastError"
     private const val SNAPSHOT_JSON_MANUALLY_STOPPED = "manuallyStopped"
     private const val SNAPSHOT_JSON_READINESS = "readiness"
@@ -174,7 +175,9 @@ object VpnStateStore {
         @field:SerializedName(SNAPSHOT_JSON_MANUALLY_STOPPED)
         val manuallyStopped: Boolean = false,
         @field:SerializedName(SNAPSHOT_JSON_READINESS)
-        val readiness: DataPlaneReadinessSnapshot = DataPlaneReadinessSnapshot.stopped()
+        val readiness: DataPlaneReadinessSnapshot = DataPlaneReadinessSnapshot.stopped(),
+        @field:SerializedName(SNAPSHOT_JSON_CHAIN_LABEL)
+        val chainLabel: String = ""
     )
 
     private val mmkv: MMKV by lazy {
@@ -232,6 +235,14 @@ object VpnStateStore {
         updateRuntimeStateSnapshot(activeLabel = label.orEmpty())
     }
 
+    fun getChainLabel(): String {
+        return readRuntimeStateSnapshot()?.chainLabel.orEmpty()
+    }
+
+    fun setChainLabel(label: String?) {
+        updateRuntimeStateSnapshot(chainLabel = label.orEmpty())
+    }
+
     fun getSelectedNodeLabel(): String = mmkv.decodeString(KEY_SELECTED_NODE_LABEL, "") ?: ""
 
     fun setSelectedNodeLabel(label: String?) {
@@ -274,7 +285,8 @@ object VpnStateStore {
         activeLabel: String? = null,
         lastError: String? = null,
         manuallyStopped: Boolean? = null,
-        readiness: DataPlaneReadinessSnapshot? = null
+        readiness: DataPlaneReadinessSnapshot? = null,
+        chainLabel: String? = null
     ): RuntimeStateSnapshot {
         return transformRuntimeStateSnapshot { current ->
             current.copy(
@@ -282,7 +294,8 @@ object VpnStateStore {
                 activeLabel = activeLabel ?: current.activeLabel,
                 lastError = lastError ?: current.lastError,
                 manuallyStopped = manuallyStopped ?: current.manuallyStopped,
-                readiness = readiness ?: current.readiness
+                readiness = readiness ?: current.readiness,
+                chainLabel = chainLabel ?: current.chainLabel
             )
         }
     }
@@ -408,6 +421,11 @@ object VpnStateStore {
                 ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }
                 ?.asBoolean
                 ?: return@runCatching null
+            // 旧快照无此 key：缺省空串，不能像必填字段那样整份判 null。
+            val chainLabelValue = snapshot.get(SNAPSHOT_JSON_CHAIN_LABEL)
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                ?.asString
+                .orEmpty()
             val readinessValue = snapshot.get(SNAPSHOT_JSON_READINESS)
                 ?.takeIf { it.isJsonObject }
                 ?.let { gson.fromJson(it, DataPlaneReadinessSnapshot::class.java) }
@@ -419,7 +437,8 @@ object VpnStateStore {
                     activeLabel = activeLabelValue,
                     lastError = lastErrorValue,
                     manuallyStopped = manuallyStoppedValue,
-                    readiness = readinessValue
+                    readiness = readinessValue,
+                    chainLabel = chainLabelValue
                 )
             )
         }.onFailure { error ->
@@ -429,12 +448,19 @@ object VpnStateStore {
 
     internal fun normalizeRuntimeStateSnapshot(snapshot: RuntimeStateSnapshot): RuntimeStateSnapshot {
         val generation = snapshot.generation.coerceAtLeast(0L)
+        val stateOrdinal = ServiceState.values().getOrNull(snapshot.stateOrdinal)?.ordinal
+            ?: ServiceState.STOPPED.ordinal
         return snapshot.copy(
             generation = generation,
-            stateOrdinal = ServiceState.values().getOrNull(snapshot.stateOrdinal)?.ordinal
-                ?: ServiceState.STOPPED.ordinal,
+            stateOrdinal = stateOrdinal,
             activeLabel = snapshot.activeLabel.orEmpty(),
             lastError = snapshot.lastError.orEmpty(),
+            // 链式前置只在连接期间有意义：STOPPED 快照一律清零，防旧标签残留到下次启动。
+            chainLabel = if (stateOrdinal == ServiceState.STOPPED.ordinal) {
+                ""
+            } else {
+                snapshot.chainLabel.orEmpty()
+            },
             readiness = snapshot.readiness.normalized().copy(generation = generation)
         )
     }
@@ -836,6 +862,7 @@ object VpnStateStore {
                 current.copy(
                     stateOrdinal = ServiceState.STOPPED.ordinal,
                     activeLabel = "",
+                    chainLabel = "",
                     lastError = if (preserveLastError) current.lastError else "",
                     readiness = DataPlaneReadinessSnapshot.stopped(current.readiness.serviceInstanceId)
                 )
