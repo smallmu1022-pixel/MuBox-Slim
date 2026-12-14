@@ -40,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +108,8 @@ fun DashboardScreen(
     val nodes by viewModel.nodes.collectAsStateWithLifecycle()
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val runtimeNodeLabel by SingBoxRemote.activeLabel.collectAsStateWithLifecycle()
+    // 链式代理当前前置节点显示名（空串=无链式）；自动换节点时服务层更新此流，小字行随之同步
+    val chainLabel by SingBoxRemote.chainLabel.collectAsStateWithLifecycle()
 
     val nodesForSelector by nodesViewModel.nodes.collectAsStateWithLifecycle()
     val rawNodesForSelector by nodesViewModel.rawNodes.collectAsStateWithLifecycle()
@@ -384,16 +388,42 @@ fun DashboardScreen(
                 val isRunning = connectionState == ConnectionState.Connected ||
                     connectionState == ConnectionState.Connecting
                 val toggleConnection = { viewModel.toggleConnection() }
-                BigToggle(
-                    isRunning = isRunning,
-                    onClick = {
-                        if (!isRunning && LocalNetworkPermission.requiresLocalNetworkAccess(settings)) {
-                            requestLocalNetworkPermission(toggleConnection)
-                        } else {
-                            toggleConnection()
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    BigToggle(
+                        isRunning = isRunning,
+                        onClick = {
+                            if (!isRunning && LocalNetworkPermission.requiresLocalNetworkAccess(settings)) {
+                                requestLocalNetworkPermission(toggleConnection)
+                            } else {
+                                toggleConnection()
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // 链式小字行：启动按钮正下方居中，只在链式连接时显示当前前置节点；
+                    // 固定高度槽位常驻，无链式时留空，避免小字出现/消失时按钮跳动。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(20.dp)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isRunning && chainLabel.isNotBlank()) {
+                            Text(
+                                text = stringResource(
+                                    R.string.dashboard_chain_proxy_label,
+                                    chainLabel
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
-                )
+                }
             }
 
             // 3. Stats & Quick Actions
