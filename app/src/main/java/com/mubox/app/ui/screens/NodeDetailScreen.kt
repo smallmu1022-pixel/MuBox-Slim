@@ -64,6 +64,7 @@ import com.mubox.app.model.EchConfig
 import com.mubox.app.model.MultiplexConfig
 import com.mubox.app.model.Outbound
 import com.mubox.app.model.effectiveDetourRefs
+import com.mubox.app.model.isSelectorOrUrlTestGroup
 import com.mubox.app.model.RealityConfig
 import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
@@ -1146,6 +1147,8 @@ fun NodeDetailScreen(
                                     it.sourceProfileId == (node?.sourceProfileId ?: activeProfileId)
                             }
 
+                        // 分组节点内核不支持前置代理，隐藏入口防误设（生成侧同样忽略）。
+                        if (!outbound.isSelectorOrUrlTestGroup()) {
                         SettingItem(
                             title = stringResource(R.string.node_detail_detour_proxy),
                             value = detourSelectionText,
@@ -1212,6 +1215,7 @@ fun NodeDetailScreen(
                                     )
                                 }
                             )
+                        }
                         }
                         if (!isCreateMode) {
                             SettingSwitchItem(

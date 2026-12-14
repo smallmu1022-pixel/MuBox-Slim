@@ -5,6 +5,7 @@ package com.mubox.app.repository
 import android.util.Log
 import com.mubox.app.model.*
 import com.mubox.app.model.effectiveDetourRefs
+import com.mubox.app.model.isSelectorOrUrlTestGroup
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -286,7 +287,9 @@ internal fun ConfigRepository.buildRunOutbounds(
                 else -> {}
             }
         }
-    fixedOutbounds.flatMap { it.effectiveDetourRefs() }.forEach { detourValue ->
+    // 分组前置不生效，不为其拉入跨配置节点。
+    fixedOutbounds.filterNot { it.isSelectorOrUrlTestGroup() }
+        .flatMap { it.effectiveDetourRefs() }.forEach { detourValue ->
         resolveNodeRefToId(detourValue)?.let { requiredNodeIds.add(it) }
     }
     if (settings.resolvedTrafficCaptureMode() == TrafficCaptureMode.ROOT_TRANSPARENT) {
@@ -568,6 +571,10 @@ internal fun ConfigRepository.buildRunOutbounds(
     val detourAutoGroups = mutableListOf<Outbound>()
     val detourGroupTags = (fixedOutbounds.map { it.tag } + runtimeEndpointTags).toMutableSet()
     val detourNormalizedOutbounds = fixedOutbounds.map { outbound ->
+        // 分组无 dial 字段：忽略存量前置引用，不展开 detour-auto 孤儿组。
+        if (outbound.isSelectorOrUrlTestGroup()) {
+            return@map outbound.copy(detour = null, detours = null)
+        }
         val refs = outbound.effectiveDetourRefs()
         if (refs.isEmpty()) return@map outbound.copy(detours = null)
         if (refs.size == 1) {

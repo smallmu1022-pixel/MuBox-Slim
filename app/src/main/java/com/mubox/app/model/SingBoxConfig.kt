@@ -432,6 +432,14 @@ fun Outbound.effectiveDetourRefs(): List<String> =
     detours?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()?.takeIf { it.isNotEmpty() }
         ?: listOfNotNull(detour?.trim()?.takeIf { it.isNotEmpty() })
 
+/**
+ * selector/urltest 分组无 dial 字段，内核不支持给分组设前置代理（detour）。
+ * UI 入口与运行配置生成共用此判据：分组的前置引用一律忽略，
+ * 避免多选时生成无人引用的 detour-auto 孤儿组周期探测耗电。
+ */
+fun Outbound.isSelectorOrUrlTestGroup(): Boolean =
+    type.lowercase() in setOf("selector", "urltest", "url-test")
+
 @Keep
 data class WireGuardPeer(
     @SerializedName(value = "address", alternate = ["server"]) val server: String? = null,

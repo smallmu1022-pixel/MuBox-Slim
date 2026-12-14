@@ -7,6 +7,7 @@ import android.util.Log
 import com.mubox.app.R
 import com.mubox.app.model.*
 import com.mubox.app.model.effectiveDetourRefs
+import com.mubox.app.model.isSelectorOrUrlTestGroup
 import com.mubox.app.utils.parser.NodeLinkParser
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -290,7 +291,8 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
         val proxyTypes = setOf(
             "vless", "trojan", "hysteria2", "anytls", "http", "socks"
         )
-        val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
+        val detourTags = outbounds.filterNot { it.isSelectorOrUrlTestGroup() }
+        .flatMap { it.effectiveDetourRefs() }
             .mapNotNull { ref ->
                 when {
                     "::" !in ref -> ref
@@ -364,7 +366,8 @@ internal fun ConfigRepository.extractNodesFromConfigSync(
     val proxyTypes = setOf(
         "vless", "trojan", "hysteria2", "anytls", "http", "socks"
     )
-    val detourTags = outbounds.flatMap { it.effectiveDetourRefs() }
+    val detourTags = outbounds.filterNot { it.isSelectorOrUrlTestGroup() }
+        .flatMap { it.effectiveDetourRefs() }
         .mapNotNull { ref ->
             when {
                 "::" !in ref -> ref

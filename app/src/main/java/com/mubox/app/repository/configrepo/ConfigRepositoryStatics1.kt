@@ -12,6 +12,7 @@ import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import com.mubox.app.model.*
 import com.mubox.app.model.effectiveDetourRefs
+import com.mubox.app.model.isSelectorOrUrlTestGroup
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -256,7 +257,12 @@ internal class RuntimeOutboundDependencyResolver(
         }
         val runtimeTag = allocateRuntimeTag(key)
         resolving.add(key)
-        val detourRefs = source.effectiveDetourRefs()
+        // 分组前置不生效：不拉入引用、不合成 detour-auto 孤儿组。
+        val detourRefs = if (source.isSelectorOrUrlTestGroup()) {
+            emptyList()
+        } else {
+            source.effectiveDetourRefs()
+        }
         if (detourRefs.any { isProtectedReference(profileId, it) }) {
             return blockOutbound(key)
         }

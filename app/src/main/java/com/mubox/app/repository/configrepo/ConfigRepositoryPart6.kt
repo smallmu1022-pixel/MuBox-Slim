@@ -5,6 +5,7 @@ package com.mubox.app.repository
 import android.util.Log
 import com.google.gson.JsonParser
 import com.mubox.app.model.*
+import com.mubox.app.model.isSelectorOrUrlTestGroup
 import com.mubox.app.repository.config.OutboundFixer
 import com.mubox.app.utils.dns.DnsResolver
 import java.io.File
@@ -60,8 +61,7 @@ internal fun stripRuntimeInternalMetadata(outbound: Outbound): Outbound {
     // 绝不能带进 sing-box 配置 JSON。selector/urltest 的 detour 内核不支持
     // （分组无 dial 字段），生成侧保留引用供拉入/校验，JSON 边界在此剥离，
     // 避免存量分组前置让 checkConfig/启动直接失败。
-    val isGroup = outbound.type == "selector" || outbound.type == "urltest" ||
-        outbound.type == "url-test"
+    val isGroup = outbound.isSelectorOrUrlTestGroup()
     var stripped = outbound
     if (stripped.detours != null || (isGroup && stripped.detour != null)) {
         stripped = stripped.copy(
