@@ -90,6 +90,7 @@
     <string name="dashboard_exit_ip_failed">获取失败</string>
     <string name="dashboard_exit_ip_show">显示 IP</string>
     <string name="dashboard_exit_ip_hide">隐藏 IP</string>
+    <string name="dashboard_chain_proxy_label">链式代理 · %1$s</string>
 
     <!-- Settings -->
     <string name="settings_title">设置</string>
