@@ -5,9 +5,11 @@ package com.mubox.app.service.manager
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.google.gson.Gson
 import com.mubox.app.R
 import com.mubox.app.core.SelectorManager
 import com.mubox.app.ipc.VpnStateStore
+import com.mubox.app.model.SingBoxConfig
 import com.mubox.app.repository.*
 import com.mubox.app.repository.LogRepository
 import com.mubox.app.repository.NodeProtectionStore
@@ -17,8 +19,12 @@ import com.mubox.app.service.resolveRuntimeNodeLabel
 import io.nekohasekai.libbox.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.selects.select
+
+/** chainLabel 的 running_config 指纹检查节流：GROUP 推送 500ms 一次，不必每推都 stat。 */
+private const val CHAIN_CONFIG_CHECK_INTERVAL_MS = 1_000L
 
 internal suspend fun awaitCommandLogAttemptReady(
     signals: CommandManager.CommandLogAttemptSignals,
@@ -462,6 +468,10 @@ internal fun CommandManager.processGroups(groups: OutboundGroupIterator) {
         if (groupChanged) changed = true
     }
     changed = updateResolvedProxySelection() || changed
+    // 独立于 updateResolvedProxySelection 发布：出口不变、仅前置切换时
+    // realTimeNodeName 不变，挂在它的早退之后前置切换永远发不出去。
+    // 不并入 changed，避免为纯展示标签触发通知刷新；回调负责 IPC 发布。
+    updateChainLabel()
 
     if (changed) {
         callbacks?.requestNotificationUpdate(false)
@@ -685,6 +695,81 @@ internal fun CommandManager.updateResolvedProxySelection(): Boolean {
     return true
 }
 
+/**
+ * 链式代理前置显示名计算/判变/发布。当前实际出口 tag（PROXY 递归解析结果）
+ * 查缓存的 detour 映射：detour 是组 tag（多选 detour-auto）则查
+ * groupSelectedOutbounds 得当前前置，普通 tag 即单选前置，无 detour 为空串。
+ */
+internal fun CommandManager.updateChainLabel(): Boolean {
+    val exitTag = CommandManager.resolveConcreteGroupSelection("PROXY", groupSelectedOutbounds)
+        ?: return false
+    // 与出口节点发布同一口径：显式切换清理完成前不发布中间态，避免新前置配旧出口名。
+    if (SelectorManager.isSelectionPending()) return false
+    refreshChainConfigCacheIfNeeded(exitTag)
+    val label = CommandManager.resolveChainLabel(
+        exitTag = exitTag,
+        detourByExitTag = chainDetourByExitTag,
+        groupTags = chainGroupTags,
+        groupSelections = groupSelectedOutbounds,
+        resolveDisplayName = { frontTag -> resolveChainFrontDisplayName(frontTag) }
+    )
+    if (label == chainLabel) return false
+    chainLabel = label
+    callbacks?.onChainLabelChanged(label)
+    Log.i(CommandManager.TAG, "Chain label update: exit=$exitTag, front=$label")
+    return true
+}
+
+private fun CommandManager.resolveChainFrontDisplayName(frontTag: String): String? {
+    // ConfigRepository.resolveNodeNameFromOutboundTag 是 repository 包的 internal 扩展，
+    // 本文件已 wildcard import repository.*，服务侧可达（processConnections 同款用法）。
+    // :bg 进程的 lastTagToNodeName 可能未填充，再以跨进程 runtimeMappings 兜底；
+    // 两者都 miss 时纯函数剥 #后缀显示原 tag。
+    return runCatching {
+        ConfigRepository.getInstance(context).resolveNodeNameFromOutboundTag(frontTag)
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: NodeProtectionStore.runtimeMappings()[frontTag]?.nodeName?.takeIf { it.isNotBlank() }
+}
+
+private fun CommandManager.refreshChainConfigCacheIfNeeded(exitTag: String) {
+    val nowMs = SystemClock.elapsedRealtime()
+    // 出口 tag 不在缓存的 outbound 集合里说明配置已换（热切换/重连），立即查指纹；
+    // 否则按间隔节流 stat，GROUP 500ms 推送不每次碰文件系统。
+    if (exitTag in chainOutboundTags &&
+        nowMs - chainConfigCheckedAtMs < CHAIN_CONFIG_CHECK_INTERVAL_MS
+    ) {
+        return
+    }
+    chainConfigCheckedAtMs = nowMs
+    val configFile = File(
+        ServiceStateHolder.lastConfigPath
+            ?: File(context.filesDir, "running_config.json").absolutePath
+    )
+    val cacheKey = "${configFile.absolutePath}:${configFile.lastModified()}:${configFile.length()}"
+    if (cacheKey == chainConfigCacheKey) return
+    // 先记指纹再解析：文件损坏/写一半时不每推重读，写完后 mtime/长度变化自然重刷。
+    chainConfigCacheKey = cacheKey
+    val outbounds = runCatching {
+        Gson().fromJson(configFile.readText(), SingBoxConfig::class.java)?.outbounds.orEmpty()
+    }.onFailure { error ->
+        Log.w(CommandManager.TAG, "Failed to load running config for chain label: ${error.message}")
+    }.getOrDefault(emptyList())
+    if (outbounds.isEmpty()) return
+    chainOutboundTags = outbounds.mapTo(mutableSetOf()) { it.tag }
+    chainGroupTags = outbounds
+        .filter {
+            it.type.equals("selector", ignoreCase = true) ||
+                it.type.equals("urltest", ignoreCase = true) ||
+                it.type.equals("url-test", ignoreCase = true)
+        }
+        .mapTo(mutableSetOf()) { it.tag }
+    chainDetourByExitTag = outbounds
+        .mapNotNull { outbound ->
+            outbound.detour?.trim()?.takeIf { it.isNotEmpty() }?.let { outbound.tag to it }
+        }
+        .toMap()
+}
+
 @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth")
 internal fun CommandManager.processConnections(connections: Connections) {
     val iterator = connections.iterator()
@@ -771,6 +856,8 @@ internal fun CommandManager.cleanup() {
     stop()
     groupSelectedOutbounds.clear()
     realTimeNodeName = null
+    chainLabel = ""
+    chainConfigCheckedAtMs = 0L
     activeConnectionNode = null
     activeConnectionLabel = null
     recentConnectionIds = emptyList()
