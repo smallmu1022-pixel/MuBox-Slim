@@ -417,6 +417,23 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // to the connection (conn.fail) instead of being swallowed, so the next Read
 // / Write returns the real cause and the connection is torn down.
 //
+// The upload side uses the same bufferedPipe as stream-one (audit 11): the
+// unbuffered io.Pipe used here before lock-stepped every Write against the
+// HTTP/2 transport's consumption. The upload response is validated with
+// checkResponse like every other leg: a non-200 upload response (wrong path,
+// auth rejected, CDN error page) used to be silently parked on reqCtx.Done
+// while the download side hung, so the failure surfaced only as a stall.
+//
+// The dial also waits for the upload transport to be established (httptrace
+// GotConn, or the upload request returning) before handing out the conn,
+// mirroring dialStreamOne: previously it returned (conn, nil) immediately
+// even with a dead upload pool, and DialContext's retry never engaged. A
+// failure before establishment is returned as a dial error so the retry
+// runs on a fresh entry/session; a failure after establishment (including
+// a non-200 response whose headers arrive after GotConn) goes through
+// conn.fail. The wait is bounded by the pool header timeout inside doOn
+// and by the dial context.
+//
 // The download side goes through openDownload, which uses the separate
 // download pool / URL / Host when DownloadSettings is present (another
 // server and its own TLS config included).
@@ -425,7 +442,11 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 	if err != nil {
 		return nil, err
 	}
-	uploadReader, uploadWriter := io.Pipe()
+	// One pipe serves both ends, as in dialStreamOne: the request body
+	// reads from it and the conn writes to it. The concrete type is
+	// kept because the error paths call CloseWithError.
+	pipe := newBufferedPipe()
+	uploadReader, uploadWriter := pipe, pipe
 	reqCtx, reqCancel := context.WithCancel(c.ctx)
 	conn := newXHTTPConn(c.serverAddr, download, uploadWriter, func() {
 		reqCancel()
@@ -442,27 +463,88 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 		downloadPool = c.downloadPool
 	}
 	conn.onTransportError = func() { downloadPool.markBrokenEntry(entry) }
+	// Pick the upload entry up front and run doOn on it directly (the
+	// same pattern as openDownload / dialStreamOne), so the entry is
+	// known before GotConn fires.
+	uploadEntry, _ := c.httpClient.pickEntry()
+	if uploadEntry == nil {
+		reqCancel()
+		downloadCancel()
+		_ = download.Close()
+		return nil, E.New("xhttp: transport pool closed or exhausted")
+	}
+	// connected fires when the upload transport is established
+	// (GotConn) or the upload request returns (success or failure);
+	// the dial waits for it below. uploadErr records a failure that
+	// beat establishment, so the dial can return it instead of a
+	// stillborn conn. It is written before signalConnected on the
+	// failure path, so reading it after <-connected is race-free for
+	// that path; a failure after GotConn is delivered via conn.fail
+	// and never read here (the dial has already returned, or reads a
+	// nil uploadErr under uploadMu).
+	connected := make(chan struct{})
+	var connectedOnce sync.Once
+	signalConnected := func() { connectedOnce.Do(func() { close(connected) }) }
+	var uploadMu sync.Mutex
+	var uploadErr error
+	failUpload := func(err error) {
+		uploadMu.Lock()
+		if uploadErr == nil {
+			uploadErr = err
+		}
+		uploadMu.Unlock()
+		uploadWriter.CloseWithError(err)
+		conn.fail(err)
+		signalConnected()
+	}
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { signalConnected() },
+	}
 	go func() {
 		request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, 0, false), uploadReader, false, c.headers, c.host, sessionID, "", false)
 		if err != nil {
-			uploadReader.CloseWithError(err)
-			conn.fail(err)
+			failUpload(err)
 			return
 		}
-		request = request.WithContext(reqCtx)
-		resp, _, err := c.httpClient.Do(request)
+		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
+		resp, err := c.httpClient.doOn(uploadEntry, request)
 		if err != nil {
-			uploadReader.CloseWithError(err)
-			conn.fail(err)
+			failUpload(err)
 			return
 		}
+		if err := checkResponse(resp); err != nil {
+			// checkResponse already closed the body.
+			failUpload(err)
+			return
+		}
+		signalConnected()
 		defer resp.Body.Close()
 		// The upload response body is normally empty; it is closed when
 		// the request context ends (conn close) so the connection is
 		// released back to the transport pool.
 		<-reqCtx.Done()
 	}()
-	return conn, nil
+	select {
+	case <-connected:
+		uploadMu.Lock()
+		err := uploadErr
+		uploadMu.Unlock()
+		if err != nil {
+			// The upload failed before establishment: conn.fail has
+			// already torn the conn down (download closed, contexts
+			// cancelled). Return the error so DialContext retries
+			// with a fresh session instead of handing out a dead
+			// conn.
+			return nil, err
+		}
+		return conn, nil
+	case <-ctx.Done():
+		// Dial cancelled while waiting for establishment: tear the
+		// conn down so neither leg leaks (conn.Close cancels both
+		// request contexts and closes the download).
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
 }
 
 // dialDownloadWithUpload opens the download stream first (packet-up mode).

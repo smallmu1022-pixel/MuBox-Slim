@@ -14,6 +14,8 @@ import com.mubox.app.service.network.TrafficMonitor
 import io.nekohasekai.libbox.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
@@ -68,6 +70,29 @@ class CommandManager(
         internal const val COMMAND_LOG_HEARTBEAT_TIMEOUT_MS = 15_000L
         internal const val COMMAND_LOG_STABLE_WINDOW_MS = 30_000L
         internal const val BASE_COMMAND_HEARTBEAT_TIMEOUT_MS = 15_000L
+        // 省电 STATUS 推送间隔 10s，心跳超时须留足余量，否则夜间抖动会误判
+        // 通道丢失并触发全量恢复重建，把省电收益吃回去。
+        internal const val POWER_SAVING_BASE_COMMAND_HEARTBEAT_TIMEOUT_MS = 25_000L
+        internal const val POWER_SAVING_REBUILD_MAX_ATTEMPTS = 3
+
+        internal fun baseCommandHeartbeatTimeoutMs(powerSaving: Boolean): Long =
+            if (powerSaving) {
+                POWER_SAVING_BASE_COMMAND_HEARTBEAT_TIMEOUT_MS
+            } else {
+                BASE_COMMAND_HEARTBEAT_TIMEOUT_MS
+            }
+
+        /**
+         * 三路 base client 热替换时的回调 fencing：activeToken 为当前已安装
+         * client 的 token（0 = 启动期 client，未发生过热替换）；旧 client 在
+         * 被 disconnect 后迟到的 disconnected/推送回调 token 对不上，直接丢弃，
+         * 避免误报通道断开触发全量恢复、或连接事件被新旧两路重复处理。
+         * 新 client 在正式安装（swap）前推送的回调同样对不上，也会被丢弃，
+         * 此时旧 client 仍在工作，不丢数据。
+         */
+        internal fun acceptsBaseClientCallback(activeToken: Long, callbackToken: Long): Boolean =
+            activeToken == callbackToken
+
         internal val COMMAND_LOG_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
         internal val TARGETED_CLOSE_DISPATCHER = Dispatchers.IO.limitedParallelism(8)
 
@@ -103,8 +128,9 @@ class CommandManager(
         internal fun isBaseCommandChannelStale(
             lastHeartbeatMs: Long?,
             sessionStartedAtMs: Long,
-            nowMs: Long
-        ): Boolean = isCommandHeartbeatStale(lastHeartbeatMs ?: sessionStartedAtMs, nowMs)
+            nowMs: Long,
+            timeoutMs: Long = BASE_COMMAND_HEARTBEAT_TIMEOUT_MS
+        ): Boolean = isCommandHeartbeatStale(lastHeartbeatMs ?: sessionStartedAtMs, nowMs, timeoutMs)
 
         internal fun dispatchKernelLog(
             message: String,
@@ -154,15 +180,162 @@ class CommandManager(
         private set
 
     /**
-     * 省电降频开关：只改标志位。命令通道的推送间隔是建 client 时的
-     * CommandClientOptions（创建后不可改），新间隔在下次创建 client
-     *（启动/重连）时生效；已在跑的 client 保持创建时的间隔。
+     * 省电降频开关。命令通道的推送间隔是建 client 时的
+     * CommandClientOptions（创建后不可改），所以标志位变化时热替换三路
+     * base client（STATUS/GROUP/CONNECTIONS）使新间隔立即生效，而不是
+     * 等下次启动/重连——整夜不重连时旧实现等于从不降频。
+     * 热替换只换三路 base client：日志通道、session generation、流量与
+     * 分组状态都不动，用户回前台退出省电时也不会闪 readiness。
      */
     fun setPowerSavingMode(enabled: Boolean) {
         if (isPowerSavingMode == enabled) return
         isPowerSavingMode = enabled
         Log.i(TAG, "Power saving mode changed: powerSaving=$enabled")
+        scheduleBaseClientRebuildForPowerSaving()
     }
+
+    private fun scheduleBaseClientRebuildForPowerSaving() {
+        val shouldSchedule = synchronized(runtimeAccess) {
+            activeCommandSessionGeneration > 0L && runtimeHandle != null &&
+                !controlRecoveryStopped && commandFdProvider == null &&
+                appliedBaseClientPowerSavingMode != isPowerSavingMode
+        }
+        // commandFdProvider != null 是 Root 模式：其通道走 FD 并行建连未经
+        // 验证，且 Root 侧目前不接省电回调；保持旧行为（下次重连生效），
+        // 不在这里冒险。VPN/Proxy 本地通道 commandFdProvider 恒为 null。
+        if (!shouldSchedule) return
+        serviceScope.launch(Dispatchers.IO) { rebuildBaseClientsForPowerSaving() }
+    }
+
+    /**
+     * make-before-break 热替换：先按目标间隔建好三路新 client，校验
+     * generation/标志位未变后一次性 swap 引用，再 disconnect 旧 client。
+     * 任一步失败都保留旧 client 继续工作（降频没生效但不断通道），
+     * 有限次退避重试；通道真死时仍有既有恢复路径兜底，且恢复重建会
+     * 直接按当前 isPowerSavingMode 建 client。
+     */
+    @Suppress("LongMethod", "CognitiveComplexMethod")
+    internal suspend fun rebuildBaseClientsForPowerSaving() {
+        baseClientRebuildMutex.withLock {
+            var attempt = 0
+            while (true) {
+                val plan = synchronized(runtimeAccess) {
+                    val generation = activeCommandSessionGeneration
+                    if (generation <= 0L || runtimeHandle == null ||
+                        controlRecoveryStopped || commandFdProvider != null
+                    ) {
+                        return@synchronized null
+                    }
+                    val target = isPowerSavingMode
+                    if (appliedBaseClientPowerSavingMode == target) return@synchronized null
+                    generation to target
+                } ?: return
+                val (generation, target) = plan
+                attempt += 1
+                val createdClients = mutableListOf<CommandClient>()
+                try {
+                    val statusToken = baseClientTokenSequence.incrementAndGet()
+                    val groupToken = baseClientTokenSequence.incrementAndGet()
+                    val connectionsToken = baseClientTokenSequence.incrementAndGet()
+                    val statusClient = createConnectedCommandClient(
+                        createClientHandler(generation, BaseCommandChannel.STATUS, statusToken),
+                        fdProvider = null
+                    ) {
+                        addCommand(Libbox.CommandStatus)
+                        statusInterval = statusIntervalNs(target)
+                    }
+                    createdClients += statusClient
+                    val groupClient = createConnectedCommandClient(
+                        createClientHandler(generation, BaseCommandChannel.GROUP, groupToken),
+                        fdProvider = null
+                    ) {
+                        addCommand(Libbox.CommandGroup)
+                        statusInterval = groupStatusIntervalNs(target)
+                    }
+                    createdClients += groupClient
+                    val connectionsClient = createConnectedCommandClient(
+                        createClientHandler(generation, BaseCommandChannel.CONNECTIONS, connectionsToken),
+                        fdProvider = null
+                    ) {
+                        addCommand(Libbox.CommandConnections)
+                        statusInterval = connectionsIntervalNs(target)
+                    }
+                    createdClients += connectionsClient
+                    val oldClients = synchronized(runtimeAccess) {
+                        val handle = runtimeHandle
+                        if (generation != activeCommandSessionGeneration || handle == null ||
+                            controlRecoveryStopped || isPowerSavingMode != target
+                        ) {
+                            null
+                        } else {
+                            val old = listOfNotNull(
+                                handle.statusClient,
+                                handle.groupClient,
+                                handle.connectionsClient
+                            )
+                            commandClient = statusClient
+                            commandClientGroup = groupClient
+                            commandClientConnections = connectionsClient
+                            runtimeHandle = handle.copy(
+                                statusClient = statusClient,
+                                groupClient = groupClient,
+                                connectionsClient = connectionsClient
+                            )
+                            activeBaseClientTokens[BaseCommandChannel.STATUS] = statusToken
+                            activeBaseClientTokens[BaseCommandChannel.GROUP] = groupToken
+                            activeBaseClientTokens[BaseCommandChannel.CONNECTIONS] = connectionsToken
+                            appliedBaseClientPowerSavingMode = target
+                            // 给新 STATUS client 一个完整心跳窗口：旧心跳可能已
+                            // 接近超时，而省电间隔下首推最长 10s 后才到。
+                            baseCommandHeartbeatAtMs[BaseCommandChannel.STATUS] =
+                                SystemClock.uptimeMillis()
+                            old
+                        }
+                    }
+                    if (oldClients == null) {
+                        createdClients.forEach { client -> runCatching { client.disconnect() } }
+                        Log.i(TAG, "Discarded stale base client rebuild generation=$generation")
+                        attempt = 0
+                        continue
+                    }
+                    SelectorManager.updateCommandClient(statusClient)
+                    oldClients.forEach { client ->
+                        runCatching { client.disconnect() }
+                            .onFailure { Log.w(TAG, "Failed to disconnect replaced base client", it) }
+                    }
+                    Log.i(
+                        TAG,
+                        "Base command clients rebuilt for powerSaving=$target " +
+                            "(status=${statusIntervalNs(target) / 1_000_000L}ms, " +
+                            "group=${groupStatusIntervalNs(target) / 1_000_000L}ms, " +
+                            "connections=${connectionsIntervalNs(target) / 1_000_000L}ms)"
+                    )
+                    attempt = 0
+                    // 循环复查：重建期间标志位又翻转时按最新目标再换一轮。
+                } catch (error: CancellationException) {
+                    createdClients.forEach { client -> runCatching { client.disconnect() } }
+                    throw error
+                } catch (error: Exception) {
+                    createdClients.forEach { client -> runCatching { client.disconnect() } }
+                    Log.w(
+                        TAG,
+                        "Base client rebuild for powerSaving=$target failed attempt=$attempt, " +
+                            "keeping existing clients",
+                        error
+                    )
+                    if (attempt >= POWER_SAVING_REBUILD_MAX_ATTEMPTS) return
+                    delay(commandLogReconnectDelay(attempt))
+                }
+            }
+        }
+    }
+
+    // 当前已安装三路 base client 的间隔模式；null = 尚未安装/已拆除。
+    // 与 isPowerSavingMode 不一致即需要热替换（见 setPowerSavingMode）。
+    internal var appliedBaseClientPowerSavingMode: Boolean? = null
+    internal val activeBaseClientTokens = mutableMapOf<BaseCommandChannel, Long>()
+    internal val baseClientTokenSequence = AtomicLong(0L)
+    internal val baseClientRebuildMutex = Mutex()
     internal var commandClient: CommandClient? = null
     internal var commandClientGroup: CommandClient? = null
     internal var commandClientLogs: CommandClient? = null
@@ -454,27 +627,30 @@ class CommandManager(
         val connectionsHandler = createClientHandler(generation, BaseCommandChannel.CONNECTIONS)
         val logHandler = createClientHandler(generation, channel = null)
         val createdClients = mutableListOf<CommandClient>()
+        // 一次捕获，避免建连期间省电标志翻转造成三路间隔不一致；
+        // 翻转后的差额由热替换在安装完成后补齐。
+        val powerSaving = isPowerSavingMode
         try {
             val statusClient = createConnectedCommandClient(statusHandler, fdProvider) {
                 addCommand(Libbox.CommandStatus)
-                statusInterval = statusIntervalNs(isPowerSavingMode)
+                statusInterval = statusIntervalNs(powerSaving)
             }
             createdClients += statusClient
-            Log.i(TAG, "CommandClient connected (Status, interval=${statusIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
+            Log.i(TAG, "CommandClient connected (Status, interval=${statusIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
 
             val groupClient = createConnectedCommandClient(groupHandler, fdProvider) {
                 addCommand(Libbox.CommandGroup)
-                statusInterval = groupStatusIntervalNs(isPowerSavingMode)
+                statusInterval = groupStatusIntervalNs(powerSaving)
             }
             createdClients += groupClient
-            Log.i(TAG, "CommandClient connected (Group, interval=${groupStatusIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
+            Log.i(TAG, "CommandClient connected (Group, interval=${groupStatusIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
 
             val connectionsClient = createConnectedCommandClient(connectionsHandler, fdProvider) {
                 addCommand(Libbox.CommandConnections)
-                statusInterval = connectionsIntervalNs(isPowerSavingMode)
+                statusInterval = connectionsIntervalNs(powerSaving)
             }
             createdClients += connectionsClient
-            Log.i(TAG, "CommandClient connected (Connections, interval=${connectionsIntervalNs(isPowerSavingMode) / 1_000_000L}ms, powerSaving=$isPowerSavingMode)")
+            Log.i(TAG, "CommandClient connected (Connections, interval=${connectionsIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
             synchronized(runtimeAccess) {
                 check(generation == activeCommandSessionGeneration) { "Command runtime changed during startup" }
                 commandClient = statusClient
@@ -488,7 +664,11 @@ class CommandManager(
                     logClient = null,
                     connectionsClient = connectionsClient
                 )
+                appliedBaseClientPowerSavingMode = powerSaving
+                activeBaseClientTokens.clear()
             }
+            // 建连期间省电标志若已翻转，安装的间隔与目标不一致，补一轮热替换。
+            if (isPowerSavingMode != powerSaving) scheduleBaseClientRebuildForPowerSaving()
         } catch (error: Exception) {
             createdClients.forEach { client -> runCatching { client.disconnect() } }
             throw error
@@ -742,6 +922,8 @@ class CommandManager(
             commandLogHeartbeatAtMs = 0L
             lastPublishedControlHealth = null
             commandClientLogs = null
+            appliedBaseClientPowerSavingMode = null
+            activeBaseClientTokens.clear()
             groupSelectedOutbounds.clear()
             generation
         }
@@ -798,6 +980,8 @@ class CommandManager(
             commandClientGroup = null
             commandClientLogs = null
             commandClientConnections = null
+            appliedBaseClientPowerSavingMode = null
+            activeBaseClientTokens.clear()
             groupSelectedOutbounds.clear()
             DetachedCommandRuntime(handle, supervisor, logReady)
         }

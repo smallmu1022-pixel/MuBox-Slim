@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.content.edit
 import com.google.gson.Gson
@@ -13,6 +14,7 @@ import com.google.gson.reflect.TypeToken
 import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.utils.CacheMaintenance
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -796,12 +798,36 @@ private fun writeTextFileAtomically(targetFile: File, content: String) {
     targetFile.parentFile?.mkdirs()
     val tempFile = File.createTempFile("${targetFile.name.take(64)}.", ".tmp", targetFile.parentFile)
     try {
-        tempFile.writeText(content, Charsets.UTF_8)
+        // rename 前 fsync 临时文件、rename 后 fsync 父目录：旧实现只
+        // writeText + rename，断电时快照文件可被截断。文件 fsync 失败
+        // 上抛，不把没落盘的写当成功。
+        FileOutputStream(tempFile).use { output ->
+            output.write(content.toByteArray(Charsets.UTF_8))
+            output.flush()
+            output.fd.sync()
+        }
         moveTempFileIntoPlace(tempFile, targetFile)
+        syncParentDirectory(targetFile)
     } finally {
         if (tempFile.isFile && !tempFile.delete()) {
             Log.w("TrafficSnapshotStore", "Failed to delete traffic temp file: ${tempFile.absolutePath}")
         }
+    }
+}
+
+/** fsync 目标文件所在目录，让 rename 的目录项变更落盘。尽力而为：失败只记日志。 */
+private fun syncParentDirectory(targetFile: File) {
+    val parent = targetFile.absoluteFile.parentFile ?: return
+    // JVM 单测 SDK_INT=0、API<21 无 Os：跳过目录 fsync（文件 fsync 已做）。
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
+    var fd: java.io.FileDescriptor? = null
+    try {
+        fd = Os.open(parent.absolutePath, OsConstants.O_RDONLY, 0)
+        Os.fsync(fd)
+    } catch (e: Exception) {
+        Log.w("TrafficSnapshotStore", "Failed to fsync traffic directory: ${parent.absolutePath}", e)
+    } finally {
+        fd?.let { runCatching { Os.close(it) } }
     }
 }
 

@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.actor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 import android.os.Handler
@@ -24,6 +26,13 @@ internal data class PhysicalNetworkCandidate<T>(
     val transportPriority: Int,
     val isCurrent: Boolean
 )
+
+/**
+ * 网络回调注册失败后的重试等待（毫秒）：attempt 从 0 起，返回 null 表示
+ * 退避耗尽、停止自动重试（下一次 start 仍会再试，见 registered 标志）。
+ */
+internal fun networkListenerRetryDelayMs(attempt: Int): Long? =
+    listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L).getOrNull(attempt)
 
 internal fun <T> selectPreferredPhysicalNetwork(candidates: List<PhysicalNetworkCandidate<T>>): T? {
     return candidates
@@ -45,6 +54,7 @@ object DefaultNetworkListener {
         class Start(val key: Any, val listener: (Network?) -> Unit) : NetworkMessage()
         class Stop(val key: Any) : NetworkMessage()
         class Set(val network: Network?) : NetworkMessage()
+        class RetryRegister(val generation: Long) : NetworkMessage()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -53,17 +63,55 @@ object DefaultNetworkListener {
     private val networkActor = scope.actor<NetworkMessage>(capacity = Channel.UNLIMITED) {
         val listeners = mutableMapOf<Any, (Network?) -> Unit>()
         var network: Network? = null
+        // 注册状态显式跟踪：旧实现只在 listeners 为空时 register() 一次，
+        // 注册失败（权限/TooManyRequests 等）后 listeners 非空，后续 start
+        // 永不重试，监听静默失效到进程重启。现在失败按退避自动重试，
+        // 退避耗尽后下一次 start 也会再试。
+        var registered = false
+        var retryAttempt = 0
+        var retryGeneration = 0L
+
+        fun scheduleRegisterRetry() {
+            val delayMs = networkListenerRetryDelayMs(retryAttempt)
+            if (delayMs == null) {
+                Log.w(TAG, "Network listener registration retries exhausted")
+                return
+            }
+            retryAttempt++
+            val generation = ++retryGeneration
+            scope.launch {
+                delay(delayMs)
+                enqueue(NetworkMessage.RetryRegister(generation))
+            }
+        }
+
+        fun tryRegister() {
+            if (registered) return
+            if (register()) {
+                registered = true
+                retryAttempt = 0
+                retryGeneration++
+            } else {
+                scheduleRegisterRetry()
+            }
+        }
 
         for (message in channel) when (message) {
             is NetworkMessage.Start -> {
-                if (listeners.isEmpty()) register()
                 listeners[message.key] = message.listener
+                if (!registered) tryRegister()
                 if (network != null) message.listener(network)
             }
             is NetworkMessage.Stop -> {
                 listeners.remove(message.key)
                 if (listeners.isEmpty()) {
-                    unregister()
+                    // 作废已排队的重试；未注册成功时没有回调可注销。
+                    retryGeneration++
+                    retryAttempt = 0
+                    if (registered) {
+                        unregister()
+                        registered = false
+                    }
                     network = null
                     underlyingNetwork = null
                 }
@@ -72,6 +120,14 @@ object DefaultNetworkListener {
                 if (!hasSameIdentity(network, message.network)) {
                     network = message.network
                     listeners.values.forEach { it(network) }
+                }
+            }
+            is NetworkMessage.RetryRegister -> {
+                if (message.generation == retryGeneration &&
+                    listeners.isNotEmpty() &&
+                    !registered
+                ) {
+                    tryRegister()
                 }
             }
         }
@@ -204,10 +260,11 @@ object DefaultNetworkListener {
         }
     }
 
-    private fun register() {
-        val cm = connectivityManagerRef?.get() ?: return
+    /** @return 是否注册成功；失败由 actor 按退避重试。 */
+    private fun register(): Boolean {
+        val cm = connectivityManagerRef?.get() ?: return false
         callbackGeneration.incrementAndGet()
-        try {
+        return try {
             when {
                 Build.VERSION.SDK_INT >= 31 -> {
                     cm.registerBestMatchingNetworkCallback(request, Callback, mainHandler)
@@ -221,8 +278,10 @@ object DefaultNetworkListener {
             }
             publishSelectedNetwork(selectBestPhysicalNetwork(cm))
             Log.i(TAG, "Network listener registered (SDK ${Build.VERSION.SDK_INT})")
+            true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to register network listener", e)
+            false
         }
     }
 

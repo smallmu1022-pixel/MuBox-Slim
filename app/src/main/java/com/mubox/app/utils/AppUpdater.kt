@@ -111,6 +111,23 @@ object AppUpdater {
         }
     }
 
+    /**
+     * 校验发布资产文件名：资产名来自远端 API，未校验直接拼路径时
+     * "../../x.apk" 可写出更新目录。只取最后一段文件名，并要求是
+     * .apk、无控制字符、长度合理；不合法返回 null，由调用方拒绝下载。
+     */
+    internal fun sanitizeUpdateFileName(assetName: String): String? {
+        val baseName = assetName.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (baseName.isEmpty() || baseName.length > 128) return null
+        if (baseName == "." || baseName == "..") return null
+        if (!baseName.endsWith(".apk", ignoreCase = true)) return null
+        if (baseName.any { it.isISOControl() }) return null
+        // ".apk" 本身没有主名；"..apk" 这类点开头也拒绝，避免隐藏文件。
+        if (baseName.removeSuffix(".apk").removeSuffix(".APK").isBlank()) return null
+        if (baseName.startsWith(".")) return null
+        return baseName
+    }
+
     private suspend fun downloadWithClient(
         context: Context,
         asset: AppUpdateChecker.ReleaseAsset,
@@ -118,8 +135,14 @@ object AppUpdater {
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val dir = updateDir(context)
-        val target = File(dir, asset.name)
-        val partial = File(dir, asset.name + ".part")
+        val fileName = sanitizeUpdateFileName(asset.name)
+            ?: throw IOException("Invalid update file name: ${asset.name}")
+        val target = File(dir, fileName)
+        val partial = File(dir, "$fileName.part")
+        // 双保险：规范化后仍须落在更新目录内。
+        require(target.canonicalFile.parentFile == dir.canonicalFile) {
+            "Invalid update file name: ${asset.name}"
+        }
         val client = if (proxyPort != null) {
             NetworkClient.createClientWithProxy(
                 proxyPort = proxyPort,

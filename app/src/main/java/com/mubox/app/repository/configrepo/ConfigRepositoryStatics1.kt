@@ -4,6 +4,8 @@ package com.mubox.app.repository
 
 import android.annotation.TargetApi
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -12,6 +14,7 @@ import com.mubox.app.model.*
 import com.mubox.app.model.effectiveDetourRefs
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
@@ -722,12 +725,37 @@ internal fun ConfigRepository.Companion.writeTextFileAtomically(targetFile: File
     val tempFile = createSiblingTempFile(targetFile)
 
     try {
-        tempFile.writeText(content, Charsets.UTF_8)
+        // rename 前先 fsync 临时文件、rename 后 fsync 父目录：旧实现只
+        // writeText + rename，断电/崩溃时目录项已指向新文件但数据页未
+        // 落盘，目标文件可被截断成空/半截。fsync 失败直接上抛，不把
+        // 没落盘的写当成功。
+        FileOutputStream(tempFile).use { output ->
+            output.write(content.toByteArray(Charsets.UTF_8))
+            output.flush()
+            output.fd.sync()
+        }
         moveTempFileIntoPlace(tempFile, targetFile)
+        syncParentDirectory(targetFile)
     } finally {
         if (tempFile.isFile && !tempFile.delete()) {
             Log.w(TAG, "Failed to delete config temp file: ${tempFile.absolutePath}")
         }
+    }
+}
+
+/** fsync 目标文件所在目录，让 rename 的目录项变更落盘。尽力而为：失败只记日志。 */
+internal fun ConfigRepository.Companion.syncParentDirectory(targetFile: File) {
+    val parent = targetFile.absoluteFile.parentFile ?: return
+    // JVM 单测 SDK_INT=0、API<21 无 Os：跳过目录 fsync（文件 fsync 已做）。
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
+    var fd: java.io.FileDescriptor? = null
+    try {
+        fd = Os.open(parent.absolutePath, OsConstants.O_RDONLY, 0)
+        Os.fsync(fd)
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to fsync config directory: ${parent.absolutePath}", e)
+    } finally {
+        fd?.let { runCatching { Os.close(it) } }
     }
 }
 

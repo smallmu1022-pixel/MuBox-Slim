@@ -17,6 +17,7 @@ import (
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -631,4 +632,71 @@ func TestClientCloseClosesBothPoolsAndRevives(t *testing.T) {
 	if e, _ := client.downloadPool.pickEntry(); e == nil {
 		t.Fatal("download pool pick after Close (ctx alive) = nil, want revived entry")
 	}
+}
+
+// Audit 27: an ALPN list with no TCP protocol this transport speaks
+// (h3-only) is rejected instead of silently downgrading to the
+// http/1.1 transport. Empty (defaults to h2), h2 and http/1.1 — alone
+// or alongside h3 — are accepted.
+func TestValidateALPN(t *testing.T) {
+	cases := []struct {
+		name   string
+		protos []string
+		ok     bool
+	}{
+		{"empty defaults to h2", nil, true},
+		{"h2", []string{"h2"}, true},
+		{"http/1.1 fallback", []string{"http/1.1"}, true},
+		{"browser list", []string{"h3", "h2", "http/1.1"}, true},
+		{"h3 with http/1.1", []string{"h3", "http/1.1"}, true},
+		{"h3 only", []string{"h3"}, false},
+		{"unknown only", []string{"spdy/3"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateALPN(tc.protos)
+			if tc.ok && err != nil {
+				t.Fatalf("validateALPN(%v) = %v, want nil", tc.protos, err)
+			}
+			if !tc.ok {
+				if err == nil {
+					t.Fatalf("validateALPN(%v) = nil, want rejection", tc.protos)
+				}
+				if !strings.Contains(err.Error(), "ALPN") {
+					t.Fatalf("err = %v, want it to name ALPN", err)
+				}
+			}
+		})
+	}
+}
+
+// Audit 27, integration: NewClient rejects an h3-only TLS config and
+// accepts the same config with h2 added.
+func TestNewClientRejectsH3OnlyALPN(t *testing.T) {
+	addr := M.ParseSocksaddr("example.com:443")
+	ctx := context.Background()
+	h3Only, err := tls.NewClient(ctx, logger.NOP(), "example.com", option.OutboundTLSOptions{
+		Enabled: true,
+		ALPN:    badoption.Listable[string]{"h3"},
+	})
+	if err != nil {
+		t.Fatalf("build h3-only tls config: %v", err)
+	}
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "packet-up"}, h3Only); err == nil {
+		t.Fatal("NewClient with h3-only ALPN must be rejected, not silently downgraded")
+	} else if !strings.Contains(err.Error(), "ALPN") {
+		t.Fatalf("NewClient err = %v, want an ALPN error", err)
+	}
+	withH2, err := tls.NewClient(ctx, logger.NOP(), "example.com", option.OutboundTLSOptions{
+		Enabled: true,
+		ALPN:    badoption.Listable[string]{"h3", "h2"},
+	})
+	if err != nil {
+		t.Fatalf("build h3+h2 tls config: %v", err)
+	}
+	c, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{Mode: "packet-up"}, withH2)
+	if err != nil {
+		t.Fatalf("NewClient with h3+h2 ALPN must be accepted: %v", err)
+	}
+	_ = c.(*Client).Close()
 }

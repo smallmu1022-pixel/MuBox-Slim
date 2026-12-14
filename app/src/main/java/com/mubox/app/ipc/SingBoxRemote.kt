@@ -38,7 +38,10 @@ object SingBoxRemote {
     private const val RECONNECT_BACKOFF_MAX = 60000L
 
     private const val CALLBACK_TIMEOUT_MS = 8_000L
-    private const val READINESS_WATCHDOG_INTERVAL_MS = 1_000L
+    // 与正常心跳 5s 对齐即可：1s 轮询只是重复检查同一份快照，
+    // 主进程留后台时整夜 3600 次/小时空转。省电心跳 30s 由
+    // MAX_READINESS_AGE_MS=65s 覆盖，看门狗粒度 5s 不影响判定。
+    private const val READINESS_WATCHDOG_INTERVAL_MS = 5_000L
 
     private val _state = MutableStateFlow(ServiceState.STOPPED)
     val state: StateFlow<ServiceState> = _state.asStateFlow()

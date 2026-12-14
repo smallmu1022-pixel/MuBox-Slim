@@ -89,21 +89,33 @@ func TestPacketWriterPartialBufferFlushesOnClose(t *testing.T) {
 	ctx := context.Background()
 	sender := &fakeSender{failSeq: -1}
 	w := newPacketWriter(sender.send, ctx, 1024, time.Second, 16)
+	// The first packet flushes immediately (audit 29: no spacing to
+	// honour before the first POST).
+	if _, err := w.Write([]byte("first")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(sender.snapshot()) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("first packet was not flushed immediately")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// A partial buffer written inside the min-posts interval must NOT
+	// be sent before the flush timer or Close.
 	if _, err := w.Write([]byte("partial")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	// Give the flusher a moment; a partial buffer must NOT be sent before
-	// the flush timer or Close.
 	time.Sleep(50 * time.Millisecond)
-	if got := sender.snapshot(); len(got) != 0 {
+	if got := sender.snapshot(); len(got) != 1 {
 		t.Fatalf("partial buffer sent early: %v", got)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	got := sender.snapshot()
-	if len(got) != 1 || got[0].payload != "partial" || got[0].seq != 0 {
-		t.Fatalf("packets = %v, want one partial packet seq 0", got)
+	if len(got) != 2 || got[1].payload != "partial" || got[1].seq != 1 {
+		t.Fatalf("packets = %v, want first + partial (seq 1) flushed by Close", got)
 	}
 }
 
@@ -525,5 +537,155 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 		})
+	}
+}
+
+// Audit 29: the first packet does not wait out the flush interval —
+// with a 1 s interval it must arrive far sooner than the timer.
+func TestPacketWriterFirstPacketFlushesImmediately(t *testing.T) {
+	sender := &fakeSender{failSeq: -1}
+	w := newPacketWriter(sender.send, context.Background(), 1024, time.Second, 16)
+	start := time.Now()
+	if _, err := w.Write([]byte("hello")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(sender.snapshot()) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("first packet still unsent after %v (interval is 1s)", time.Since(start))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// Audit 29: one Write larger than the whole byte budget is admitted in
+// chunks under backpressure instead of blowing through the cap: while
+// the sender is blocked, buffered + in-flight never exceeds the budget,
+// and the full payload is delivered in order once released.
+func TestPacketWriterOversizedWriteRespectsBudget(t *testing.T) {
+	blockCh := make(chan struct{})
+	sender := &fakeSender{failSeq: -1, blockCh: blockCh}
+	// maxPost 4, maxBufferedPosts 2 -> byte cap 8.
+	w := newPacketWriter(sender.send, context.Background(), 4, time.Millisecond, 2)
+	payload := []byte("abcdefghijkl") // 12 bytes > 8-byte cap
+	done := make(chan error, 1)
+	go func() {
+		n, err := w.Write(payload)
+		if err == nil && n != len(payload) {
+			err = errors.New("short write")
+		}
+		done <- err
+	}()
+	// Let the writer fill the budget and block.
+	time.Sleep(150 * time.Millisecond)
+	w.mu.Lock()
+	held := len(w.buf) + w.inflightBytes
+	w.mu.Unlock()
+	if held > w.maxBuffered {
+		t.Fatalf("buffered+inflight = %d, exceeds budget %d", held, w.maxBuffered)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("oversized Write returned while sender blocked, err=%v", err)
+	default:
+	}
+	close(blockCh)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("oversized Write did not complete after release")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	got := sender.snapshot()
+	sort.Slice(got, func(i, j int) bool { return got[i].seq < got[j].seq })
+	joined := ""
+	for _, pkt := range got {
+		joined += pkt.payload
+	}
+	if joined != string(payload) {
+		t.Fatalf("delivered %q, want %q (packets %v)", joined, payload, got)
+	}
+}
+
+// Audit 29: Close is bounded. A sender hung until its context ends
+// must not hold Close for the retry budget: after closeGrace the
+// writer cancels the upload context and Close returns.
+func TestPacketWriterCloseGraceCancelsHungSender(t *testing.T) {
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	w := newPacketWriter(sender, context.Background(), 4, time.Millisecond, 16)
+	w.closeGrace = 100 * time.Millisecond
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	start := time.Now()
+	err := w.Close()
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("Close with a hung sender must report an error")
+	}
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("Close returned in %v, before the grace expired", elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Close took %v, want bounded by ~closeGrace", elapsed)
+	}
+}
+
+// Audit 29: once Close has begun, a failed packet is not retried —
+// each retry would add up to postPacket's 30 s timeout to teardown.
+func TestPacketWriterNoRetryAfterCloseBegins(t *testing.T) {
+	boom := errors.New("boom")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	attempts := 0
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		attempts++
+		first := attempts == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+		}
+		return boom
+	}
+	w := newPacketWriter(sender, context.Background(), 4, time.Millisecond, 16)
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("packet never entered the sender")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+	// Let Close set the closing flag before the attempt fails.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case err := <-closed:
+		if !errors.Is(err, boom) {
+			t.Fatalf("Close err = %v, want %v", err, boom)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1 (no retry after Close began)", attempts)
 	}
 }

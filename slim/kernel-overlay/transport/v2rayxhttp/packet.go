@@ -30,7 +30,21 @@ import (
 type packetWriter struct {
 	// sender transmits one packet. It is Client.postPacket in production.
 	sender func(ctx context.Context, seq int64, payload []byte) error
-	ctx    context.Context
+	// ctx is a child of the Client (core) context passed to
+	// newPacketWriter. Close cancels it when the graceful-flush grace
+	// expires (audit 29), so a hung POST cannot block conn teardown
+	// for the full retry budget (3 attempts x 30 s). parentCtx is the
+	// core context itself: its cancellation fails the writer, and it
+	// is what Close reports — our own grace cancellation must not be
+	// mistaken for a core shutdown.
+	ctx       context.Context
+	parentCtx context.Context
+	cancel    context.CancelFunc
+	// closeGrace bounds how long Close waits for the flush + in-flight
+	// packets before cancelling ctx (and then how long it waits for
+	// the cancellation to unwind before giving up). A field, not just
+	// the constant, so tests can shrink it.
+	closeGrace time.Duration
 
 	maxPost     int
 	interval    time.Duration
@@ -86,6 +100,14 @@ const (
 	maxPacketInterval      = time.Second
 	maxBufferedPostsCap    = 128      // ~4x the 30-post default
 	maxPacketBufferedBytes = 64 << 20 // 64 MiB, ~2x the default budget
+	// packetCloseGrace bounds Close's graceful flush (audit 29). A
+	// healthy final POST completes in well under this even on a slow
+	// link; past it the conn is being torn down anyway, so cancelling
+	// the upload beats blocking teardown for up to ~90 s (3 attempts
+	// x postPacket's 30 s timeout). The tail packet may be dropped
+	// when the grace expires — that is the explicit tradeoff, and it
+	// only bites when the server has stopped answering.
+	packetCloseGrace = 5 * time.Second
 )
 
 func newPacketWriter(
@@ -132,9 +154,13 @@ func newPacketWriter(
 	if maxBuffered > maxPacketBufferedBytes {
 		maxBuffered = maxPacketBufferedBytes
 	}
+	childCtx, cancel := context.WithCancel(ctx)
 	w := &packetWriter{
 		sender:      sender,
-		ctx:         ctx,
+		ctx:         childCtx,
+		parentCtx:   ctx,
+		cancel:      cancel,
+		closeGrace:  packetCloseGrace,
 		maxPost:     maxPost,
 		interval:    interval,
 		maxBuffered: maxBuffered,
@@ -144,9 +170,13 @@ func newPacketWriter(
 	w.slots = make(chan struct{}, w.maxInFlight)
 	w.cond = sync.NewCond(&w.mu)
 	go w.run()
-	// Watch the context: cancellation fails the writer so a flusher idle
-	// in nextChunk (and any Writer blocked on backpressure) unblocks with
-	// the real cause instead of leaking the goroutine.
+	// Watch the parent (core) context: cancellation fails the writer so
+	// a flusher idle in nextChunk (and any Writer blocked on
+	// backpressure) unblocks with the real cause instead of leaking the
+	// goroutine. The child ctx is deliberately not watched: Close
+	// cancels it on grace expiry (audit 29), and that must not record
+	// a spurious context.Canceled failure or fire onFail into a conn
+	// that is already closing cleanly.
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -160,36 +190,84 @@ func newPacketWriter(
 // Write appends p to the upload buffer. When buffered + in-flight bytes
 // reach the cap it blocks until a POST completes (backpressure). It returns
 // an error if the writer failed or is closed.
+//
+// A single Write larger than the remaining budget is admitted in chunks
+// as space frees (audit 29): previously the cap was only checked before
+// appending, so one huge Write blew straight through the byte budget and
+// the buffer (plus the copies in nextChunk) grew without bound. A failure
+// or Close mid-Write returns the bytes admitted so far with the error.
+//
+// The first packet, and the first packet after an idle gap of at least
+// the min-posts interval, flushes immediately instead of waiting out the
+// flush timer (audit 29): the interval is a minimum spacing between
+// POSTs, and with no recent POST there is nothing to space from — the
+// old code added up to interval (30 ms default) of latency to the first
+// byte of every connection and every idle restart. Writes that arrive
+// inside the interval still coalesce behind the timer, and run() still
+// enforces the spacing at dispatch.
 func (w *packetWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for w.writeErr == nil && !w.closed && len(w.buf)+w.inflightBytes >= w.maxBuffered {
-		w.cond.Wait()
+	written := 0
+	for written < len(p) {
+		if w.writeErr != nil {
+			return written, w.writeErr
+		}
+		if w.closed {
+			return written, io.ErrClosedPipe
+		}
+		room := w.maxBuffered - (len(w.buf) + w.inflightBytes)
+		if room <= 0 {
+			// Make sure the flusher can drain what is buffered
+			// while this Write waits: wake it, and arm the flush
+			// timer if a partial buffer is sitting without one
+			// (e.g. maxBuffered < maxPost, so the buffer never
+			// reaches the full-chunk trigger on its own).
+			if len(w.buf) > 0 && !w.flushDue && w.timer == nil {
+				w.startFlushTimerLocked()
+			}
+			w.cond.Broadcast()
+			w.cond.Wait()
+			continue
+		}
+		n := len(p) - written
+		if n > room {
+			n = room
+		}
+		w.buf = append(w.buf, p[written:written+n]...)
+		written += n
+		switch {
+		case len(w.buf) >= w.maxPost:
+			w.cond.Broadcast()
+		case w.lastPost.IsZero() || time.Since(w.lastPost) >= w.interval:
+			// First packet ever, or first after an idle gap:
+			// no spacing to honour, flush now.
+			w.flushDue = true
+			w.cond.Broadcast()
+		case w.timer == nil:
+			w.startFlushTimerLocked()
+		default:
+			w.cond.Broadcast()
+		}
 	}
-	if w.writeErr != nil {
-		return 0, w.writeErr
-	}
-	if w.closed {
-		return 0, io.ErrClosedPipe
-	}
-	w.buf = append(w.buf, p...)
-	if len(w.buf) >= w.maxPost {
-		w.cond.Broadcast()
-	} else if w.timer == nil {
-		w.startFlushTimerLocked()
-	} else {
-		w.cond.Broadcast()
-	}
-	return len(p), nil
+	return written, nil
 }
 
 // Close flushes any buffered remainder, waits for the flusher and every
 // in-flight packet to finish, and returns the first send error, if any. A
-// cancelled context is reported even if the watcher had not recorded it
-// yet (closes the race between cancel and Close).
+// cancelled parent context is reported even if the watcher had not
+// recorded it yet (closes the race between cancel and Close).
+//
+// The wait is bounded (audit 29): if the flush has not finished within
+// closeGrace, the writer's child context is cancelled so in-flight POSTs
+// abort instead of holding conn teardown for the full retry budget
+// (~90 s worst case). If even the cancellation does not unwind within a
+// second grace (a sender ignoring its context), Close gives up and
+// returns an error; the goroutines finish whenever the sender returns.
+// The normal path — server answering — never touches either bound.
 func (w *packetWriter) Close() error {
 	w.mu.Lock()
 	if w.closed {
@@ -203,13 +281,41 @@ func (w *packetWriter) Close() error {
 	}
 	w.flushDue = true
 	w.cond.Broadcast()
+	grace := w.closeGrace
 	w.mu.Unlock()
-	<-w.done
+	if grace <= 0 {
+		grace = packetCloseGrace
+	}
+	timer := time.NewTimer(grace)
+	select {
+	case <-w.done:
+		timer.Stop()
+	case <-timer.C:
+		// Grace expired: abort the in-flight POSTs. sendWithRetry
+		// sees the cancelled child ctx and stops retrying; run()
+		// unwinds through its ctx selects.
+		w.cancel()
+		timer.Reset(grace)
+		select {
+		case <-w.done:
+			timer.Stop()
+		case <-timer.C:
+			// Sender ignored cancellation. Do not block teardown
+			// any longer; report the abandonment.
+			w.mu.Lock()
+			err := w.writeErr
+			w.mu.Unlock()
+			if err == nil {
+				err = io.ErrClosedPipe
+			}
+			return err
+		}
+	}
 	w.mu.Lock()
 	err := w.writeErr
 	w.mu.Unlock()
 	if err == nil {
-		err = w.ctx.Err()
+		err = w.parentCtx.Err()
 	}
 	return err
 }
@@ -347,6 +453,17 @@ func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
 		}
 		if w.ctx.Err() != nil {
 			return w.ctx.Err()
+		}
+		// Once Close has begun, do not start another attempt: the
+		// conn is going away, and each retry is up to postPacket's
+		// 30 s timeout of teardown latency (audit 29). The attempt
+		// already in flight when Close started still gets its full
+		// chance, bounded by Close's grace cancellation.
+		w.mu.Lock()
+		closing := w.closed
+		w.mu.Unlock()
+		if closing {
+			return err
 		}
 		if attempt < maxAttempts {
 			select {

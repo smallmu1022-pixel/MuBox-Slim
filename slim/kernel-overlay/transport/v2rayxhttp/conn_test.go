@@ -166,3 +166,79 @@ func TestIsTransportReadError(t *testing.T) {
 		}
 	}
 }
+
+// Audit 14: a deadline callback that fired but was blocked on mu while
+// the deadline was extended/cancelled must not kill the conn. Simulated
+// deterministically by invoking deadlineExpired with a stale generation.
+func TestConnStaleDeadlineGenerationIgnored(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	conn := newXHTTPConn(M.Socksaddr{}, pr, nil, nil)
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	conn.mu.Lock()
+	staleGen := conn.readGen
+	conn.mu.Unlock()
+	// Extend (new generation), then deliver the old timer's callback.
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Hour)); err != nil {
+		t.Fatalf("extend deadline: %v", err)
+	}
+	conn.deadlineExpired(staleGen, false)
+	if conn.closed.Load() {
+		t.Fatal("stale read-deadline callback closed the conn after extension")
+	}
+	if err := conn.loadErr(); err != nil {
+		t.Fatalf("stale callback recorded err %v, want nil", err)
+	}
+	// Same for a cancelled write deadline.
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("SetWriteDeadline: %v", err)
+	}
+	conn.mu.Lock()
+	staleWriteGen := conn.writeGen
+	conn.mu.Unlock()
+	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatalf("cancel write deadline: %v", err)
+	}
+	conn.deadlineExpired(staleWriteGen, true)
+	if conn.closed.Load() {
+		t.Fatal("stale write-deadline callback closed the conn after cancel")
+	}
+	// The current generation still expires the conn.
+	conn.mu.Lock()
+	currentGen := conn.readGen
+	conn.mu.Unlock()
+	conn.deadlineExpired(currentGen, false)
+	if !conn.closed.Load() {
+		t.Fatal("current-generation deadline did not close the conn")
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Read err = %v, want os.ErrDeadlineExceeded", err)
+	}
+}
+
+// Audit 14, integration: extending a deadline before it fires keeps the
+// conn usable past the original deadline.
+func TestConnExtendedDeadlineSurvives(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	conn := newXHTTPConn(M.Socksaddr{}, pr, nil, nil)
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("extend deadline: %v", err)
+	}
+	time.Sleep(90 * time.Millisecond)
+	if conn.closed.Load() {
+		t.Fatal("conn closed at the original deadline despite extension")
+	}
+	go func() { _, _ = pw.Write([]byte("x")) }()
+	buf := make([]byte, 1)
+	if _, err := conn.Read(buf); err != nil || buf[0] != 'x' {
+		t.Fatalf("Read = %q, %v; want x, nil", buf, err)
+	}
+}

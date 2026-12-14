@@ -406,6 +406,19 @@ internal suspend fun ConfigRepository.updateProfile(profileId: String): Subscrip
 
     val result = try {
         importFromSubscriptionUpdate(profile, updateRunId)
+    } catch (e: CancellationException) {
+        // 取消不吞：旧实现把取消当更新失败，继续写状态/排重置任务，
+        // updateAllProfiles 的 awaitAll 也感知不到取消。回滚已在
+        // importFromSubscriptionUpdate 内以 NonCancellable 完成；这里
+        // 只把状态从 Updating 复位后原样上抛。
+        updateProfileForCurrentRun(profileId, updateRunId) {
+            if (it.updateStatus == UpdateStatus.Updating) {
+                it.copy(updateStatus = UpdateStatus.Idle, updateStage = null)
+            } else {
+                it
+            }
+        }
+        throw e
     } catch (e: Exception) {
         SubscriptionUpdateResult.Failed(profile.name, e.message ?: "Subscription update failed")
     }
@@ -459,6 +472,45 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
     var previousConfigText: String? = null
     // 失败回滚用：本次更新删掉的节点延迟快照（内存最新值），写入配置后、删延迟前才取值。
     var removedLatencySnapshot: List<NodeLatencyEntity>? = null
+
+    // 失败/取消回滚：恢复旧配置文本与被删节点的延迟记录。取消路径下
+    // 调用方以 NonCancellable 包裹，否则回滚里的挂起写（Room）会立刻
+    // 再抛 CancellationException、回滚做一半。
+    suspend fun rollbackSubscriptionUpdate() {
+        previousConfigText?.let { oldText ->
+            runCatching {
+                val oldConfig = gson.fromJson(oldText, SingBoxConfig::class.java)
+                ConfigRepository.writeTextFileAtomically(File(configDir, "${profile.id}.json"), oldText)
+                cacheConfig(profile.id, oldConfig)
+                profileNodes[profile.id] = extractNodesFromConfigSync(oldConfig, profile.id)
+                updateAllNodesAndGroups()
+            }.onFailure { restoreError ->
+                Log.e(ConfigRepository.TAG, "Failed to restore previous config after subscription update failure", restoreError)
+            }
+        }
+        // 解析失败发生在拉取阶段、任何写操作之前，此时快照为 null，本分支不执行；
+        // 写配置/删延迟之后才失败时，把快照里的延迟记录写回内存与 Room。
+        removedLatencySnapshot?.let { snapshot ->
+            // 不用 runCatching 包挂起写：回滚中途被取消时 CE 不能被吞。
+            try {
+                nodeLatencyDao.insertAll(snapshot)
+                snapshot.forEach { entity ->
+                    savedNodeLatencies[entity.nodeId] = SavedNodeLatency(
+                        latencyMs = entity.latencyMs,
+                        testedAt = entity.testedAt,
+                        testMethod = entity.testMethod?.let { name ->
+                            runCatching { LatencyTestMethod.valueOf(name).normalized() }.getOrNull()
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (restoreError: Exception) {
+                Log.e(ConfigRepository.TAG, "Failed to restore node latencies after subscription update failure", restoreError)
+            }
+        }
+    }
+
     try {
         val oldNodes = profileNodes[profile.id]
             ?: loadConfig(profile.id)?.let { oldConfig ->
@@ -602,36 +654,13 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
             removedNodes = removedNodes,
             totalCount = newNodes.size
         )
+    } catch (e: CancellationException) {
+        // 取消不吞成 Failed：先在 NonCancellable 里把已写入的配置/已删
+        // 的延迟回滚完，再原样上抛，让调用方（awaitAll/Worker）感知取消。
+        withContext(NonCancellable) { rollbackSubscriptionUpdate() }
+        throw e
     } catch (e: Exception) {
-        previousConfigText?.let { oldText ->
-            runCatching {
-                val oldConfig = gson.fromJson(oldText, SingBoxConfig::class.java)
-                ConfigRepository.writeTextFileAtomically(File(configDir, "${profile.id}.json"), oldText)
-                cacheConfig(profile.id, oldConfig)
-                profileNodes[profile.id] = extractNodesFromConfigSync(oldConfig, profile.id)
-                updateAllNodesAndGroups()
-            }.onFailure { restoreError ->
-                Log.e(ConfigRepository.TAG, "Failed to restore previous config after subscription update failure", restoreError)
-            }
-        }
-        // 解析失败发生在拉取阶段、任何写操作之前，此时快照为 null，本分支不执行；
-        // 写配置/删延迟之后才失败时，把快照里的延迟记录写回内存与 Room。
-        removedLatencySnapshot?.let { snapshot ->
-            runCatching {
-                nodeLatencyDao.insertAll(snapshot)
-                snapshot.forEach { entity ->
-                    savedNodeLatencies[entity.nodeId] = SavedNodeLatency(
-                        latencyMs = entity.latencyMs,
-                        testedAt = entity.testedAt,
-                        testMethod = entity.testMethod?.let { name ->
-                            runCatching { LatencyTestMethod.valueOf(name).normalized() }.getOrNull()
-                        }
-                    )
-                }
-            }.onFailure { restoreError ->
-                Log.e(ConfigRepository.TAG, "Failed to restore node latencies after subscription update failure", restoreError)
-            }
-        }
+        rollbackSubscriptionUpdate()
         SubscriptionUpdateResult.Failed(profile.name, e.message ?: "Subscription update failed")
     }
 }

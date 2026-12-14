@@ -3,7 +3,14 @@ package com.mubox.app.utils
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
+import kotlin.coroutines.resume
 
 /**
  * 出口 IP 获取：只走本地代理（127.0.0.1:proxyPort），流量经 VPN 隧道出去，
@@ -24,27 +31,58 @@ object ExitIpFetcher {
      */
     internal fun retryDelaysMs(): List<Long> = listOf(800L, 2_000L)
 
+    /**
+     * 拉一次出口 IP。协程取消时联动 [Call.cancel] 立即断连（旧实现用阻塞
+     * execute() + runCatching，取消既停不下请求、CancellationException 还
+     * 被吞成 null，旧节点的结果随后可能写回新节点）。取消以
+     * [CancellationException] 向上抛，普通失败仍返回 null。
+     */
     suspend fun fetchExitIp(proxyPort: Int): String? {
         if (proxyPort <= 0) return null
         val request = Request.Builder()
             .url(EXIT_IP_ENDPOINT)
             .header("Accept", "application/json")
             .build()
-        return runCatching {
+        val call = try {
             NetworkClient.createClientWithProxy(
                 proxyPort = proxyPort,
                 connectTimeoutSeconds = 4,
                 readTimeoutSeconds = 4,
                 writeTimeoutSeconds = 4,
                 callTimeoutSeconds = 6
-            ).newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body.string()
-                if (body.isBlank()) return@use null
-                gson.fromJson(body, IpSbGeoIpResponse::class.java)?.ip
-                    ?.takeIf { it.isNotBlank() }
-            }
-        }.onFailure { Log.w(TAG, "Failed to fetch exit IP", it) }.getOrNull()
+            ).newCall(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch exit IP", e)
+            return null
+        }
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    // 已取消时 continuation 不再 active，迟到回调直接丢弃。
+                    if (!continuation.isActive) return
+                    Log.w(TAG, "Failed to fetch exit IP", e)
+                    continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val ip = response.use {
+                        if (!it.isSuccessful) return@use null
+                        runCatching {
+                            val body = it.body.string()
+                            if (body.isBlank()) return@use null
+                            gson.fromJson(body, IpSbGeoIpResponse::class.java)?.ip
+                                ?.takeIf { ip -> ip.isNotBlank() }
+                        }.onFailure { error ->
+                            Log.w(TAG, "Failed to parse exit IP response", error)
+                        }.getOrNull()
+                    }
+                    if (continuation.isActive) continuation.resume(ip)
+                }
+            })
+        }
     }
 
     /**

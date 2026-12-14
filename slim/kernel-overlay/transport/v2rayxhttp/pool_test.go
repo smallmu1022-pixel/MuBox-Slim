@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -825,5 +826,100 @@ func TestChromeMajorVersionLiveRange(t *testing.T) {
 	got := chromeMajorVersion()
 	if got < 159 || got > 300 {
 		t.Fatalf("chromeMajorVersion() = %d, want in [159, 300]", got)
+	}
+}
+
+// Audit 30: one maintainer pass re-probes at most one warm entry (the
+// idlest), and the budget is one dispatch per maintain interval across
+// passes — a network blip can no longer retire the whole warm pool in
+// a single round, and the top-up pass triggered by a retirement cannot
+// chain into probing the next sibling immediately. Probe traffic also
+// charges the entry's request budget.
+func TestPoolMaintainReprobesOnlyOneWarmEntryPerInterval(t *testing.T) {
+	p := newTestPool(nil, stubRoundTripper{})
+	defer p.Close()
+	now := time.Now()
+	p.mu.Lock()
+	originals := append([]*poolEntry(nil), p.entries...)
+	byClient := map[*http.Client]int{}
+	for i, e := range originals {
+		e.warm = true
+		// Entry 2 is the idlest, then 1, then 0. All idle past one
+		// maintain interval, all inside poolMaxIdle.
+		e.lastUsed = now.Add(-time.Duration(2+i) * time.Minute)
+		byClient[e.client] = e.id
+	}
+	p.mu.Unlock()
+
+	var mu sync.Mutex
+	var probed []int
+	p.warm = func(raw *http.Client) error {
+		mu.Lock()
+		if id, ok := byClient[raw]; ok {
+			probed = append(probed, id)
+		}
+		mu.Unlock()
+		return errors.New("blip")
+	}
+	probedSnapshot := func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]int(nil), probed...)
+	}
+	waitProbed := func(want int) []int {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			got := probedSnapshot()
+			if len(got) >= want {
+				return got
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("probed = %v, want at least %d probes", got, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// First pass: only the idlest entry (2) is probed, and only it
+	// retires; the siblings stay warm and unbroken.
+	p.maintainOnce()
+	if got := waitProbed(1); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("first pass probed %v, want only entry 2 (idlest)", got)
+	}
+	// Give the retirement's top-up pass time to run: it must not
+	// probe another sibling inside the same interval.
+	time.Sleep(150 * time.Millisecond)
+	if got := probedSnapshot(); len(got) != 1 {
+		t.Fatalf("probed after top-up = %v, want still only entry 2", got)
+	}
+	p.mu.Lock()
+	if !originals[2].broken {
+		t.Fatal("entry 2 must be retired after its failed re-probe")
+	}
+	for _, i := range []int{0, 1} {
+		if originals[i].broken || !originals[i].warm {
+			t.Fatalf("sibling entry %d broken=%v warm=%v, want warm and unbroken", i, originals[i].broken, originals[i].warm)
+		}
+	}
+	if originals[2].requests != 1 {
+		t.Fatalf("entry 2 requests = %d, want 1 (probe charged to budget)", originals[2].requests)
+	}
+	// A second pass inside the interval still probes nobody.
+	p.lastReprobeAt = time.Now()
+	p.mu.Unlock()
+	p.maintainOnce()
+	time.Sleep(100 * time.Millisecond)
+	if got := probedSnapshot(); len(got) != 1 {
+		t.Fatalf("second pass inside interval probed %v, want no new probe", got)
+	}
+	// Once the interval has elapsed, the next idlest sibling (1) is
+	// probed — one at a time, round-robin by idleness.
+	p.mu.Lock()
+	p.lastReprobeAt = time.Now().Add(-xmuxMaintainInterval - time.Second)
+	p.mu.Unlock()
+	p.maintainOnce()
+	if got := waitProbed(2); len(got) != 2 || got[1] != 1 {
+		t.Fatalf("probed after interval = %v, want [2 1]", got)
 	}
 }

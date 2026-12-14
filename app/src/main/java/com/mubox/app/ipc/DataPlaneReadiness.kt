@@ -261,9 +261,16 @@ data class DataPlaneReadinessSnapshot(
 
     companion object {
         const val CURRENT_SCHEMA_VERSION = 3
-        const val MAX_READINESS_AGE_MS = 10_000L
+        // 新鲜度窗口必须覆盖省电心跳：2 个省电周期 + 看门狗粒度余量。
+        // 否则省电期快照大半时间“过期”，主进程看门狗会每 5s 发一次
+        // binder 同步，省电收益被吃回去。代价：:bg 假死（binder 还活着）
+        // 的发现从 ~10s 放宽到 ~65s；进程真死仍由 binder 断连事件即时发现。
+        const val MAX_READINESS_AGE_MS = 65_000L
         const val HEARTBEAT_INTERVAL_MS = 5_000L
-        const val PERSIST_HEARTBEAT_INTERVAL_MS = 30_000L
+        const val POWER_SAVING_HEARTBEAT_INTERVAL_MS = 30_000L
+        // 落盘以状态变化为主（persistenceKey 覆盖安全相关字段，变化即写），
+        // 心跳落盘只作冗余保险，5 分钟一次足够；心跳写盘 120 次/小时 -> 12 次/小时。
+        const val PERSIST_HEARTBEAT_INTERVAL_MS = 300_000L
         const val OWNER_UID_MIN_API = 30
 
         fun stopped(serviceInstanceId: String = ""): DataPlaneReadinessSnapshot =

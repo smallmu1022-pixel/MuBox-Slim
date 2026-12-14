@@ -34,10 +34,18 @@ type xhttpConn struct {
 	download   io.ReadCloser
 	upload     io.WriteCloser
 
-	mu        sync.Mutex
-	readTimer *time.Timer
+	mu         sync.Mutex
+	readTimer  *time.Timer
 	writeTimer *time.Timer
-	err       error
+	// readGen / writeGen are deadline generations (audit 14): every
+	// (re)set or cancel bumps the generation, and a timer callback
+	// only expires the conn if its captured generation is still
+	// current. Timer.Stop cannot retract a callback that already
+	// fired and is blocked on mu, so without this an old deadline
+	// could kill a conn whose deadline was just extended.
+	readGen  uint64
+	writeGen uint64
+	err      error
 
 	closeOnce sync.Once
 	closed    atomic.Bool
@@ -155,6 +163,11 @@ func (c *xhttpConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
 		c.mu.Lock()
+		// Bump both generations so a deadline callback already
+		// queued on mu cannot record a spurious timeout after a
+		// clean Close.
+		c.readGen++
+		c.writeGen++
 		if c.readTimer != nil {
 			c.readTimer.Stop()
 			c.readTimer = nil
@@ -186,9 +199,20 @@ func (c *xhttpConn) RemoteAddr() net.Addr {
 }
 
 // deadlineExpired records a timeout and closes the connection, unblocking
-// any Read / Write in progress.
-func (c *xhttpConn) deadlineExpired() {
+// any Read / Write in progress. gen is the deadline generation the timer
+// was armed for; if a newer deadline (or a cancel, or Close) superseded
+// it while the callback waited on mu, the callback is stale and must not
+// kill the connection (audit 14).
+func (c *xhttpConn) deadlineExpired(gen uint64, write bool) {
 	c.mu.Lock()
+	current := c.readGen
+	if write {
+		current = c.writeGen
+	}
+	if gen != current {
+		c.mu.Unlock()
+		return
+	}
 	if c.err == nil {
 		c.err = os.ErrDeadlineExceeded
 	}
@@ -199,6 +223,8 @@ func (c *xhttpConn) deadlineExpired() {
 // setReadDeadlineLocked (re)starts the read timer. A zero time cancels it.
 // The caller must hold c.mu.
 func (c *xhttpConn) setReadDeadlineLocked(t time.Time) {
+	c.readGen++
+	gen := c.readGen
 	if c.readTimer != nil {
 		c.readTimer.Stop()
 		c.readTimer = nil
@@ -210,15 +236,17 @@ func (c *xhttpConn) setReadDeadlineLocked(t time.Time) {
 	if d <= 0 {
 		// Already expired: close asynchronously so we do not deadlock on
 		// the mutex held by the caller.
-		go c.deadlineExpired()
+		go c.deadlineExpired(gen, false)
 		return
 	}
-	c.readTimer = time.AfterFunc(d, c.deadlineExpired)
+	c.readTimer = time.AfterFunc(d, func() { c.deadlineExpired(gen, false) })
 }
 
 // setWriteDeadlineLocked (re)starts the write timer. A zero time cancels it.
 // The caller must hold c.mu.
 func (c *xhttpConn) setWriteDeadlineLocked(t time.Time) {
+	c.writeGen++
+	gen := c.writeGen
 	if c.writeTimer != nil {
 		c.writeTimer.Stop()
 		c.writeTimer = nil
@@ -228,10 +256,10 @@ func (c *xhttpConn) setWriteDeadlineLocked(t time.Time) {
 	}
 	d := time.Until(t)
 	if d <= 0 {
-		go c.deadlineExpired()
+		go c.deadlineExpired(gen, true)
 		return
 	}
-	c.writeTimer = time.AfterFunc(d, c.deadlineExpired)
+	c.writeTimer = time.AfterFunc(d, func() { c.deadlineExpired(gen, true) })
 }
 
 func (c *xhttpConn) SetDeadline(t time.Time) error {
