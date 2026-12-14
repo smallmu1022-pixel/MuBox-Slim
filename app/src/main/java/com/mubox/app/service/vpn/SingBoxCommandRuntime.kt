@@ -120,6 +120,11 @@ internal fun SingBoxService.initCommandManager() {
             }
             requestRemoteStateUpdate(force = false)
         }
+        override fun onChainLabelChanged(label: String) {
+            // label 已存 commandManager.chainLabel，notifyRemoteStateNow 统一带出；
+            // 断开时 detach 清零 chainLabel，STOPPED 快照亦强制清零，不残留。
+            requestRemoteStateUpdate(force = false)
+        }
         override fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
             currentUploadSpeed = snapshot.uploadSpeed
             currentDownloadSpeed = snapshot.downloadSpeed
@@ -542,7 +547,8 @@ internal fun SingBoxService.notifyRemoteStateNow() {
         state = serviceState,
         activeLabel = activeLabel,
         lastError = SingBoxService.lastErrorFlow.value.orEmpty(),
-        manuallyStopped = SingBoxService.isManuallyStopped
+        manuallyStopped = SingBoxService.isManuallyStopped,
+        chainLabel = commandManager.chainLabel
     )
 }
 
