@@ -55,6 +55,10 @@ object SingBoxRemote {
     private val _activeLabel = MutableStateFlow("")
     val activeLabel: StateFlow<String> = _activeLabel.asStateFlow()
 
+    /** 链式代理当前前置节点显示名；非链式/未连接时为空串，主界面据此决定是否显示。 */
+    private val _chainLabel = MutableStateFlow("")
+    val chainLabel: StateFlow<String> = _chainLabel.asStateFlow()
+
     private val _lastError = MutableStateFlow("")
     val lastError: StateFlow<String> = _lastError.asStateFlow()
 
@@ -245,7 +249,8 @@ object SingBoxRemote {
         st: ServiceState,
         activeLabel: String? = null,
         lastError: String? = null,
-        manuallyStopped: Boolean? = null
+        manuallyStopped: Boolean? = null,
+        chainLabel: String? = null
     ) {
         _state.value = st
         _isRunning.value = st == ServiceState.RUNNING
@@ -253,6 +258,10 @@ object SingBoxRemote {
         activeLabel?.let { _activeLabel.value = it }
         lastError?.let { _lastError.value = it }
         manuallyStopped?.let { _manuallyStopped.value = it }
+        chainLabel?.let { _chainLabel.value = it }
+        if (st == ServiceState.STOPPED) {
+            _chainLabel.value = ""
+        }
         lastSyncTimeMs = System.currentTimeMillis()
     }
 
@@ -274,7 +283,8 @@ object SingBoxRemote {
                 state,
                 snapshot.activeLabel,
                 snapshot.lastError,
-                snapshot.manuallyStopped
+                snapshot.manuallyStopped,
+                chainLabel = snapshot.chainLabel
             )
             _readiness.value = snapshot.readiness
         }
@@ -341,6 +351,7 @@ object SingBoxRemote {
 
     fun clearLastErrorForNewStart() {
         _activeLabel.value = ""
+        _chainLabel.value = ""
         _lastError.value = ""
         _readiness.value = DataPlaneReadinessSnapshot(
             status = DataPlaneStatus.STARTING,
@@ -368,7 +379,8 @@ object SingBoxRemote {
             st = ServiceState.STOPPED,
             activeLabel = "",
             lastError = stopState.lastError,
-            manuallyStopped = stopState.manuallyStopped
+            manuallyStopped = stopState.manuallyStopped,
+            chainLabel = ""
         )
         markReadinessStopped("service_disconnected_stopped")
     }
@@ -381,6 +393,7 @@ object SingBoxRemote {
         val resolved = persisted.copy(
             stateOrdinal = state.ordinal,
             activeLabel = if (clearTransientState) "" else persisted.activeLabel,
+            chainLabel = if (clearTransientState) "" else persisted.chainLabel,
             lastError = if (clearTransientState) "" else persisted.lastError
         )
         return if (resolved == persisted) persisted else resolved.copy(generation = 0L)
