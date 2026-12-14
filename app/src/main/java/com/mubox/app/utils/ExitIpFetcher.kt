@@ -4,10 +4,12 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Request
 import okhttp3.Response
 import kotlin.coroutines.resume
@@ -31,26 +33,68 @@ object ExitIpFetcher {
      */
     internal fun retryDelaysMs(): List<Long> = listOf(800L, 2_000L)
 
+    /** 单次尝试的超时预算（秒）。 */
+    internal data class AttemptTimeouts(
+        val connectSeconds: Long,
+        val readSeconds: Long,
+        val writeSeconds: Long,
+        val callSeconds: Long
+    )
+
+    /**
+     * 每次尝试的超时阶梯，与 [retryDelaysMs] 一一对应（尝试数 = 间隔数 + 1）。
+     *
+     * 链式代理（机场前置 + SOCKS 出口）是两跳：机场拨号（蜂窝下日志见
+     * 0.9–2.4 秒、偶发拨号超时）+ 出口 SOCKS 拨号 + 核心为 api.ip.sb 做
+     * 远程 DNS（日志见 DNS exchange 10 秒超时）+ TLS。旧实现每次尝试都
+     * 是 connect/read/write 4 秒、call 6 秒：单跳够用，但 call 6 秒比核心
+     * 一次 DNS exchange 的 10 秒还短，DNS 冷/慢时每次尝试都在 DNS 返回
+     * 前被自己掐死，重试只是把同样的 6 秒再跑两遍，必然“获取失败”。
+     *
+     * 阶梯递进：第 1 次保持旧的快失败预算（单跳热身好时立刻命中、坏时
+     * 早点重试让链路热起来）；第 2 次 call 12 秒，能扛住一次完整的 10 秒
+     * DNS exchange 加拨号；第 3 次 call 15 秒，给两跳拨号都慢 + DNS 慢
+     * 留余量。成功路径不受影响（拿到响应即返回），变长的只是最终判定
+     * 失败的时间。
+     */
+    internal fun attemptTimeouts(): List<AttemptTimeouts> = listOf(
+        AttemptTimeouts(connectSeconds = 4, readSeconds = 4, writeSeconds = 4, callSeconds = 6),
+        AttemptTimeouts(connectSeconds = 8, readSeconds = 8, writeSeconds = 8, callSeconds = 12),
+        AttemptTimeouts(connectSeconds = 10, readSeconds = 10, writeSeconds = 10, callSeconds = 15)
+    )
+
     /**
      * 拉一次出口 IP。协程取消时联动 [Call.cancel] 立即断连（旧实现用阻塞
      * execute() + runCatching，取消既停不下请求、CancellationException 还
-     * 被吞成 null，旧节点的结果随后可能写回新节点）。取消以
+     * 被吞成 null，旧节点的结果随后可能写回新节点）。[attemptIndex]
+     * 决定本轮超时预算（见 [attemptTimeouts]），越界时钳到阶梯两端。取消以
      * [CancellationException] 向上抛，普通失败仍返回 null。
      */
-    suspend fun fetchExitIp(proxyPort: Int): String? {
+    suspend fun fetchExitIp(proxyPort: Int, attemptIndex: Int = 0): String? {
         if (proxyPort <= 0) return null
         val request = Request.Builder()
             .url(EXIT_IP_ENDPOINT)
             .header("Accept", "application/json")
             .build()
+        val timeouts = attemptTimeouts()[
+            attemptIndex.coerceIn(0, attemptTimeouts().lastIndex)
+        ]
         val call = try {
             NetworkClient.createClientWithProxy(
                 proxyPort = proxyPort,
-                connectTimeoutSeconds = 4,
-                readTimeoutSeconds = 4,
-                writeTimeoutSeconds = 4,
-                callTimeoutSeconds = 6
-            ).newCall(request)
+                connectTimeoutSeconds = timeouts.connectSeconds,
+                readTimeoutSeconds = timeouts.readSeconds,
+                writeTimeoutSeconds = timeouts.writeSeconds,
+                callTimeoutSeconds = timeouts.callSeconds
+            ).newBuilder()
+                // 每次尝试都用全新连接池：createClientWithProxy 基于共享
+                // client 派生、共用连接池，池里可能留着切节点/换前置前经
+                // 旧 outbound 建的 api.ip.sb 连接（keepAlive 5 分钟）。
+                // 复用它要么显示旧出口 IP，要么在已死连接上耗满超时；
+                // 出口 IP 必须经当前 selector/detour 新建连接才可信。
+                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                .build()
+                .newCall(request)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
