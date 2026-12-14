@@ -150,7 +150,7 @@ class VpnStateStoreTest {
         val keys = JsonParser.parseString(encoded).asJsonObject.keySet()
 
         assertEquals(
-            setOf("generation", "stateOrdinal", "activeLabel", "lastError", "manuallyStopped", "readiness"),
+            setOf("generation", "stateOrdinal", "activeLabel", "lastError", "manuallyStopped", "readiness", "chainLabel"),
             keys
         )
         assertNull(VpnStateStore.decodeRuntimeStateSnapshot("{}"))

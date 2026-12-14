@@ -1257,9 +1257,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 若中途已断开，直接丢弃结果，不写回旧值。
      *
      * 自动触发（首次接通 / 换节点 / 回前台）时 autoRetry=true：拉不到按
-     * 0.8 秒、2 秒阶梯重试（共 3 次尝试）——刚接通时核心/代理可能还没热
-     * 起来（XHTTP 首拨冷启动尤其慢），一次失败不等于真没网。手动点 IP
-     * 触发时不重试，保持原有行为。
+     * 0.8 秒、2 秒阶梯重试（共 3 次尝试，超时预算逐次放宽）——刚接通时
+     * 核心/代理可能还没热起来（XHTTP 首拨、链式两跳拨号尤其慢），一次
+     * 失败不等于真没网。手动点 IP 同样走重试阶梯：链式场景下单次 6 秒
+     * 必然超时，手动刷新不重试只会每次都显示“获取失败”。
      */
     private fun refreshExitIp(autoRetry: Boolean = false) {
         // 先递增代次作废旧拉取，再取消旧 Job：旧请求即使迟到完成，
@@ -1270,15 +1271,18 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val proxyPort = settingsRepository.settings.value.proxyPort
             // 不用 runCatching 包：那会吞 CancellationException，让已取消
             // 的拉取继续重试/写回。普通失败 fetchExitIp 已返回 null。
-            var ip = ExitIpFetcher.fetchExitIp(proxyPort)
+            var ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = 0)
             if (autoRetry) {
-                for (retryDelayMs in ExitIpFetcher.retryDelaysMs()) {
+                // attemptIndex 递增 = 超时预算递进（见 ExitIpFetcher
+                // .attemptTimeouts）：链式两跳 + 核心 10 秒 DNS exchange
+                // 扛不住旧的每次 6 秒 call 超时，后两次必须放宽。
+                for ((index, retryDelayMs) in ExitIpFetcher.retryDelaysMs().withIndex()) {
                     if (!ip.isNullOrBlank()) break
                     // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
                     delay(retryDelayMs)
                     if (!isActive || generation != exitIpFetchGeneration) return@launch
                     if (_connectionState.value != ConnectionState.Connected) return@launch
-                    ip = ExitIpFetcher.fetchExitIp(proxyPort)
+                    ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = index + 1)
                 }
             }
             if (!isActive) return@launch
@@ -1304,7 +1308,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun refreshExitIpManually() {
         if (_connectionState.value != ConnectionState.Connected) return
-        refreshExitIp()
+        refreshExitIp(autoRetry = true)
     }
 
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()

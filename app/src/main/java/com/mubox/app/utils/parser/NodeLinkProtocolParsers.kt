@@ -520,6 +520,7 @@ internal fun NodeLinkParser.looksLikeHttpProxyUri(uri: java.net.URI): Boolean {
 
 /**
  *       socks://[username:password@]host:port[#name]
+ *       socks://[base64(username:password)@]host:port[#name]
  */
 
 internal fun NodeLinkParser.parseSocks5Link(link: String): Outbound? {
@@ -543,11 +544,34 @@ internal fun NodeLinkParser.parseSocks5Link(link: String): Outbound? {
         var username: String? = null
         var password: String? = null
         if (uri.userInfo != null) {
-            val parts = uri.userInfo.split(":", limit = 2)
-            username = java.net.URLDecoder.decode(parts.getOrNull(0) ?: "", "UTF-8")
-                .takeIf { it.isNotBlank() }
-            password = java.net.URLDecoder.decode(parts.getOrNull(1) ?: "", "UTF-8")
-                .takeIf { it.isNotBlank() }
+            // Some panels emit socks://<base64(user:pass)>@host:port instead of
+            // plaintext user:pass. A colon can never appear in base64, so only
+            // try decoding when userInfo has no colon; plaintext keeps the
+            // original path untouched. tryDecodeBase64 pads missing '=' and
+            // tries both the URL-safe and the standard alphabet. Decode the
+            // raw userInfo (already percent-decoded by URI) before any
+            // URLDecoder pass, which would turn '+' into a space.
+            val decodedCredentials = if (uri.userInfo.contains(":")) {
+                null
+            } else {
+                tryDecodeBase64(uri.userInfo)?.takeIf { decoded ->
+                    decoded.contains(":") &&
+                        decoded.none { it.code < 0x20 || it.code == 0x7f }
+                }
+            }
+            if (decodedCredentials != null) {
+                val parts = decodedCredentials.split(":", limit = 2)
+                username = parts.getOrNull(0)?.takeIf { it.isNotEmpty() }
+                password = parts.getOrNull(1)?.takeIf { it.isNotEmpty() }
+            } else {
+                // Plaintext user:pass, or a username-only userInfo whose
+                // base64 decode failed / yielded no colon: keep it as-is.
+                val parts = uri.userInfo.split(":", limit = 2)
+                username = java.net.URLDecoder.decode(parts.getOrNull(0) ?: "", "UTF-8")
+                    .takeIf { it.isNotBlank() }
+                password = java.net.URLDecoder.decode(parts.getOrNull(1) ?: "", "UTF-8")
+                    .takeIf { it.isNotBlank() }
+            }
         }
 
         return Outbound(

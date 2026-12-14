@@ -186,6 +186,10 @@ class RootTransparentForegroundService : Service() {
                     this@RootTransparentForegroundService.requestNotificationUpdate(force = true)
                 }
 
+                override fun onChainLabelChanged(label: String) {
+                    SingBoxIpcHub.update(chainLabel = label)
+                }
+
                 override fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
                     currentUploadSpeed = snapshot.uploadSpeed
                     currentDownloadSpeed = snapshot.downloadSpeed
@@ -488,7 +492,8 @@ class RootTransparentForegroundService : Service() {
                 state = ServiceState.STARTING,
                 lastError = "",
                 manuallyStopped = false,
-                readiness = rootReadiness(DataPlaneStatus.STARTING, "root_binding")
+                readiness = rootReadiness(DataPlaneStatus.STARTING, "root_binding"),
+                chainLabel = ""
             )
             val settingsRepository = SettingsRepository.getInstance(this)
             previousMarker = RootGenerationStore.readCurrentStrict(filesDir)
@@ -929,6 +934,7 @@ class RootTransparentForegroundService : Service() {
             SingBoxIpcHub.update(
                 state = if (cleanupConfirmed) ServiceState.STOPPED else ServiceState.STOPPING,
                 activeLabel = "",
+                chainLabel = "",
                 lastError = stopped.error,
                 readiness = rootReadiness(
                     when {

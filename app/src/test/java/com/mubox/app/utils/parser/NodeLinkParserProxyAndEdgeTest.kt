@@ -95,6 +95,91 @@ abstract class NodeLinkParserProxyAndEdgeTest : NodeLinkParserTestBase() {
         assertEquals(1080, outbound?.serverPort)
     }
 
+    @Test
+    fun testParseSocksPlaintextPasswordWithColon() {
+        // Plaintext format must stay untouched by the base64 fallback:
+        // split on the first colon only, keep the rest as the password.
+        val outbound = parser.parse("socks://user:pa:ss@socks.example.com:1080#SocksPlain")
+
+        assertNotNull(outbound)
+        assertEquals("user", outbound?.username)
+        assertEquals("pa:ss", outbound?.password)
+    }
+
+    @Test
+    fun testParseSocksBase64UserInfo() {
+        // base64("alice:s3cret!") with standard alphabet and '=' padding.
+        val outbound = parser.parse("socks://YWxpY2U6czNjcmV0IQ==@socks.example.com:1080#SocksB64")
+
+        assertNotNull(outbound)
+        assertEquals("socks.example.com", outbound?.server)
+        assertEquals(1080, outbound?.serverPort)
+        assertEquals("alice", outbound?.username)
+        assertEquals("s3cret!", outbound?.password)
+    }
+
+    @Test
+    fun testParseSocksBase64UserInfoWithPlus() {
+        // base64("user1:Passw0rd~") contains '+', which must reach the
+        // decoder intact instead of being URL-decoded into a space.
+        val outbound = parser.parse("socks://dXNlcjE6UGFzc3cwcmR+@socks.example.com:1080#SocksB64Plus")
+
+        assertNotNull(outbound)
+        assertEquals("user1", outbound?.username)
+        assertEquals("Passw0rd~", outbound?.password)
+    }
+
+    @Test
+    fun testParseSocksBase64UserInfoPercentEncodedSlash() {
+        // base64("admin:hello?world") contains '/', so panels percent-encode
+        // it as %2F inside userInfo.
+        val outbound = parser.parse(
+            "socks://YWRtaW46aGVsbG8%2Fd29ybGQ=@socks.example.com:1080#SocksB64Slash"
+        )
+
+        assertNotNull(outbound)
+        assertEquals("admin", outbound?.username)
+        assertEquals("hello?world", outbound?.password)
+    }
+
+    @Test
+    fun testParseSocksBase64UrlSafeUserInfo() {
+        // base64url("user:~pass~") uses '-' instead of '+'.
+        val outbound = parser.parse("socks://dXNlcjp-cGFzc34=@socks.example.com:1080#SocksB64Url")
+
+        assertNotNull(outbound)
+        assertEquals("user", outbound?.username)
+        assertEquals("~pass~", outbound?.password)
+    }
+
+    @Test
+    fun testParseSocksBase64UserInfoWithoutPadding() {
+        // Same credentials as testParseSocksBase64UserInfo, '=' padding stripped.
+        val outbound = parser.parse("socks://YWxpY2U6czNjcmV0IQ@socks.example.com:1080#SocksB64NoPad")
+
+        assertNotNull(outbound)
+        assertEquals("alice", outbound?.username)
+        assertEquals("s3cret!", outbound?.password)
+
+        // URL-safe alphabet without padding: base64url("admin:hello?world").
+        val urlSafe = parser.parse("socks://YWRtaW46aGVsbG8_d29ybGQ@socks.example.com:1080#SocksB64UrlNoPad")
+
+        assertNotNull(urlSafe)
+        assertEquals("admin", urlSafe?.username)
+        assertEquals("hello?world", urlSafe?.password)
+    }
+
+    @Test
+    fun testParseSocksUsernameOnlyFallsBackWhenDecodeHasNoColon() {
+        // "onlyuser" is valid base64 but decodes to bytes without a colon,
+        // so it stays a plain username with no password.
+        val outbound = parser.parse("socks://onlyuser@socks.example.com:1080#SocksUserOnly")
+
+        assertNotNull(outbound)
+        assertEquals("onlyuser", outbound?.username)
+        assertNull(outbound?.password)
+    }
+
     // ==================== Edge Cases ====================
 
     @Test

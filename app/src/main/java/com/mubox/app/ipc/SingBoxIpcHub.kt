@@ -42,6 +42,7 @@ internal fun Bundle.toRuntimeStateSnapshot(): VpnStateStore.RuntimeStateSnapshot
             generation = generation,
             stateOrdinal = getInt(SingBoxIpcHub.SNAPSHOT_STATE, ServiceState.STOPPED.ordinal),
             activeLabel = getString(SingBoxIpcHub.SNAPSHOT_ACTIVE_LABEL).orEmpty(),
+            chainLabel = getString(SingBoxIpcHub.SNAPSHOT_CHAIN_LABEL).orEmpty(),
             lastError = getString(SingBoxIpcHub.SNAPSHOT_LAST_ERROR).orEmpty(),
             manuallyStopped = getBoolean(SingBoxIpcHub.SNAPSHOT_MANUALLY_STOPPED, false),
             readiness = readinessBundle?.toReadinessSnapshot(generation)
@@ -108,7 +109,7 @@ internal fun resolveUpdatedRuntimeLastError(
  * 否则每次心跳都会触发写盘。字段扩围后心跳落盘间隔才能安全拉到 5 分钟。
  */
 internal fun VpnStateStore.RuntimeStateSnapshot.persistenceKey(): String =
-    "$stateOrdinal:${readiness.status}:$lastError:$manuallyStopped:$activeLabel:" +
+    "$stateOrdinal:${readiness.status}:$lastError:$manuallyStopped:$activeLabel:$chainLabel:" +
         "${readiness.tunEstablished}:${readiness.systemVpnTransport}:" +
         "${readiness.systemVpnOwnerStatus}:${readiness.coreReady}:${readiness.selectorReady}:" +
         "${readiness.recoveryActive}:${readiness.routingScope}:${readiness.lockdownStatus}:" +
@@ -136,6 +137,7 @@ object SingBoxIpcHub {
     internal const val SNAPSHOT_GENERATION = "generation"
     internal const val SNAPSHOT_STATE = "state"
     internal const val SNAPSHOT_ACTIVE_LABEL = "active_label"
+    internal const val SNAPSHOT_CHAIN_LABEL = "chain_label"
     internal const val SNAPSHOT_LAST_ERROR = "last_error"
     internal const val SNAPSHOT_MANUALLY_STOPPED = "manually_stopped"
     internal const val SNAPSHOT_READINESS = "readiness"
@@ -270,7 +272,15 @@ object SingBoxIpcHub {
                 generation = restored.generation
             )
         }
-        return restored.copy(stateOrdinal = visibleStateOrdinal, readiness = readiness)
+        return restored.copy(
+            stateOrdinal = visibleStateOrdinal,
+            chainLabel = if (visibleStateOrdinal == ServiceState.STOPPED.ordinal) {
+                ""
+            } else {
+                restored.chainLabel
+            },
+            readiness = readiness
+        )
     }
 
     fun serviceInstanceId(): String = serviceInstanceId
@@ -328,6 +338,7 @@ object SingBoxIpcHub {
                 snapshot.copy(
                     stateOrdinal = ServiceState.STOPPED.ordinal,
                     activeLabel = "",
+                    chainLabel = "",
                     lastError = snapshot.lastError.takeIf {
                         shouldPreserveLastErrorOnBinderDied(it, snapshot.manuallyStopped)
                     }.orEmpty(),
@@ -465,6 +476,7 @@ object SingBoxIpcHub {
             putLong(SNAPSHOT_GENERATION, generation)
             putInt(SNAPSHOT_STATE, stateOrdinal)
             putString(SNAPSHOT_ACTIVE_LABEL, activeLabel)
+            putString(SNAPSHOT_CHAIN_LABEL, chainLabel)
             putString(SNAPSHOT_LAST_ERROR, lastError)
             putBoolean(SNAPSHOT_MANUALLY_STOPPED, manuallyStopped)
             putBundle(SNAPSHOT_READINESS, readiness.toBundle())
@@ -509,7 +521,8 @@ object SingBoxIpcHub {
         activeLabel: String? = null,
         lastError: String? = null,
         manuallyStopped: Boolean? = null,
-        readiness: DataPlaneReadinessSnapshot? = null
+        readiness: DataPlaneReadinessSnapshot? = null,
+        chainLabel: String? = null
     ) {
         val updateStart = SystemClock.elapsedRealtime()
         val updatedSnapshot = synchronized(stateLock) {
@@ -528,7 +541,8 @@ object SingBoxIpcHub {
                         serviceInstanceId = serviceInstanceId,
                         updatedAtElapsedMs = readiness.updatedAtElapsedMs.takeIf { it > 0L }
                             ?: SystemClock.elapsedRealtime()
-                    ) ?: snapshot.readiness
+                    ) ?: snapshot.readiness,
+                    chainLabel = chainLabel ?: snapshot.chainLabel
                 )
             }.also { stateSnapshot = it }
         }

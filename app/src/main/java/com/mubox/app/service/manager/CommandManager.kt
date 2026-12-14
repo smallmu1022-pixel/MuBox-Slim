@@ -166,6 +166,49 @@ class CommandManager(
             }
             return concreteTag
         }
+
+        /**
+         * 链式代理前置显示名解析（纯函数，便于单测四分支）。
+         * exitTag 为 PROXY 递归解析出的实际出口 tag；detourByExitTag / groupTags
+         * 来自 running_config.json 缓存；groupSelections 为内核 GROUP 推送的
+         * 组当前选中（多选前置的 detour-auto urltest 组在此查当前前置）。
+         * 无 detour（非链式）或 detour 组尚未推送选中时返回空串，主界面不显示。
+         */
+        internal fun resolveChainLabel(
+            exitTag: String?,
+            detourByExitTag: Map<String, String>,
+            groupTags: Set<String>,
+            groupSelections: Map<String, String>,
+            resolveDisplayName: (String) -> String?
+        ): String {
+            val exit = exitTag?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+            val detourTag = detourByExitTag[exit]?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+            val frontTag = if (detourTag in groupTags) {
+                resolveConcreteGroupSelection(detourTag, groupSelections)
+                    ?: groupSelections[detourTag]?.trim()?.takeIf {
+                        it.isNotEmpty() && it !in groupTags &&
+                            !it.endsWith("#AUTO", ignoreCase = true)
+                    }
+                    ?: return ""
+            } else {
+                detourTag
+            }
+            return resolveDisplayName(frontTag)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: stripRuntimeTagSuffix(frontTag)
+        }
+
+        /**
+         * runtime tag 仅在同名冲突时带 "#<profileId 前 8 位>[-序号]" 后缀
+         * （allocateRuntimeTag），显示名解析不到时剥后缀兜底，避免把后缀露给用户。
+         */
+        internal fun stripRuntimeTagSuffix(tag: String): String {
+            val hashIndex = tag.lastIndexOf('#')
+            if (hashIndex <= 0) return tag
+            val suffix = tag.substring(hashIndex + 1)
+            val isCollisionSuffix = suffix.isNotEmpty() && suffix.length <= 12 &&
+                suffix.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+            return if (isCollisionSuffix) tag.substring(0, hashIndex) else tag
+        }
     }
 
     fun interface KernelLogObserver {
@@ -402,6 +445,18 @@ class CommandManager(
     @Volatile var realTimeNodeName: String? = null
         internal set
 
+    /** 链式代理当前前置节点显示名；非链式/未解析时为空串。 */
+    @Volatile var chainLabel: String = ""
+        internal set
+
+    // running_config.json 的 detour 映射缓存：GROUP 推送 500ms 一次，
+    // 不能每次读文件；配置应用后靠文件指纹（路径+mtime+长度）变化刷新。
+    internal var chainDetourByExitTag: Map<String, String> = emptyMap()
+    internal var chainGroupTags: Set<String> = emptySet()
+    internal var chainOutboundTags: Set<String> = emptySet()
+    internal var chainConfigCacheKey: String = ""
+    internal var chainConfigCheckedAtMs: Long = 0L
+
     @Volatile var activeConnectionNode: String? = null
         internal set
     @Volatile var activeConnectionLabel: String? = null
@@ -428,6 +483,7 @@ class CommandManager(
         fun resolveEgressNodeName(tagOrSelector: String?): String?
         fun onGroupSelectionChanged(groupTag: String, selectedTag: String) {}
         fun onRuntimeNodeChanged(nodeName: String) {}
+        fun onChainLabelChanged(label: String) {}
         fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {}
         fun onControlChannelHealth(ready: Boolean) {}
         fun onControlChannelRecoveryRequired(reason: String) {}
@@ -925,6 +981,8 @@ class CommandManager(
             appliedBaseClientPowerSavingMode = null
             activeBaseClientTokens.clear()
             groupSelectedOutbounds.clear()
+            chainLabel = ""
+            chainConfigCheckedAtMs = 0L
             generation
         }
 
@@ -983,6 +1041,7 @@ class CommandManager(
             appliedBaseClientPowerSavingMode = null
             activeBaseClientTokens.clear()
             groupSelectedOutbounds.clear()
+            chainLabel = ""
             DetachedCommandRuntime(handle, supervisor, logReady)
         }
 
