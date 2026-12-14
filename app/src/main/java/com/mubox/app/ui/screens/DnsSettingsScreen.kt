@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.model.DnsStrategy
+import com.mubox.app.model.forcedDnsStrategy
 import com.mubox.app.ui.components.InputDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.SettingItem
@@ -203,11 +204,23 @@ fun DnsSettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                // Single-stack IP modes override all four strategy selectors
+                // at generation time; grey them out and label the strategy
+                // that actually takes effect instead of silently ignoring
+                // the user's selection.
+                val forcedStrategy = settings.ipVersionMode.forcedDnsStrategy
+                val strategyOverriddenSubtitle = forcedStrategy?.let {
+                    stringResource(
+                        R.string.dns_settings_strategy_overridden_subtitle,
+                        stringResource(settings.ipVersionMode.displayNameRes),
+                        stringResource(it.displayNameRes)
+                    )
+                }
                 StandardCard {
-                    SettingItem(title = stringResource(R.string.dns_settings_strategy), value = stringResource(settings.dnsStrategy.displayNameRes), onClick = { showStrategyDialog = true })
-                    SettingItem(title = stringResource(R.string.dns_settings_remote_strategy), value = stringResource(settings.remoteDnsStrategy.displayNameRes), onClick = { showRemoteStrategyDialog = true })
-                    SettingItem(title = stringResource(R.string.dns_settings_direct_strategy), value = stringResource(settings.directDnsStrategy.displayNameRes), onClick = { showDirectStrategyDialog = true })
-                    SettingItem(title = stringResource(R.string.dns_settings_server_strategy), value = stringResource(settings.serverAddressStrategy.displayNameRes), onClick = { showServerStrategyDialog = true })
+                    SettingItem(title = stringResource(R.string.dns_settings_strategy), subtitle = strategyOverriddenSubtitle, value = stringResource(settings.dnsStrategy.displayNameRes), enabled = forcedStrategy == null, onClick = { showStrategyDialog = true })
+                    SettingItem(title = stringResource(R.string.dns_settings_remote_strategy), subtitle = strategyOverriddenSubtitle, value = stringResource(settings.remoteDnsStrategy.displayNameRes), enabled = forcedStrategy == null, onClick = { showRemoteStrategyDialog = true })
+                    SettingItem(title = stringResource(R.string.dns_settings_direct_strategy), subtitle = strategyOverriddenSubtitle, value = stringResource(settings.directDnsStrategy.displayNameRes), enabled = forcedStrategy == null, onClick = { showDirectStrategyDialog = true })
+                    SettingItem(title = stringResource(R.string.dns_settings_server_strategy), subtitle = strategyOverriddenSubtitle, value = stringResource(settings.serverAddressStrategy.displayNameRes), enabled = forcedStrategy == null, onClick = { showServerStrategyDialog = true })
                     SettingItem(title = stringResource(R.string.dns_settings_cache), value = if (settings.dnsCacheEnabled) stringResource(R.string.common_enabled) else stringResource(R.string.common_disabled), onClick = { showCacheDialog = true })
                 }
 

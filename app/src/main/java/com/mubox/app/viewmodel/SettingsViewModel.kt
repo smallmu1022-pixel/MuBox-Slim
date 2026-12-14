@@ -339,6 +339,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             repository.setBackgroundPowerSavingDelay(value)
 
             com.mubox.app.lifecycle.AppLifecycleObserver.setBackgroundTimeout(value.delayMs)
+
+            // Push to :bg as well: BackgroundPowerManager otherwise keeps
+            // the threshold it read at service init until the next reconnect,
+            // so a runtime change only took effect in the main process.
+            if (com.mubox.app.ipc.SingBoxRemote.isRunning.value) {
+                try {
+                    val intent = android.content.Intent(getApplication(), com.mubox.app.service.SingBoxService::class.java).apply {
+                        action = com.mubox.app.service.SingBoxService.ACTION_UPDATE_SETTING
+                        putExtra(com.mubox.app.service.SingBoxService.EXTRA_SETTING_KEY, "background_power_saving_delay")
+                        putExtra(com.mubox.app.service.SingBoxService.EXTRA_SETTING_VALUE_LONG, value.delayMs)
+                    }
+                    getApplication<Application>().startService(intent)
+                } catch (e: Exception) {
+                    android.util.Log.e("SettingsViewModel", "Failed to update service setting", e)
+                }
+            }
         }
     }
 
@@ -592,9 +608,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setAllowLan(value) }
     }
 
-    fun updateAppendHttpProxy(value: Boolean) {
-        viewModelScope.launch { repository.setAppendHttpProxy(value) }
-    }
 
     fun addCustomRule(rule: CustomRule) {
         viewModelScope.launch {

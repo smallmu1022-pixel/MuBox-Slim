@@ -21,8 +21,9 @@
 // REALITY. That is read from the tls.Config passed to NewClient by a type
 // assertion to *tls.RealityClientConfig (exported in sing-box common/tls,
 // built with the with_utls tag that CI always enables). No extra option field
-// is needed for it. A kTLS-wrapped Reality config is not unwrapped here; the
-// App never enables kernel_tx / kernel_rx, so it cannot occur in MuBox.
+// is needed for it. A kTLS-wrapped Reality config is not unwrapped here,
+// so kernel_tx / kernel_rx must not be combined with REALITY + XHTTP:
+// the App strips them for that combination in OutboundFixer.fix.
 package v2rayxhttp
 
 import (

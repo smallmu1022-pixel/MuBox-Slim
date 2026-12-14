@@ -143,6 +143,7 @@ internal fun ConfigRepository.Companion.resolveLatencyRuntimeDetours(
     sourceProfileId: String,
     sourceOutbounds: List<Outbound>,
     isProtectedReference: (sourceProfileId: String, reference: String) -> Boolean = { _, _ -> false },
+    latencyTestUrl: String? = null,
     loadProfileOutbounds: (String) -> List<Outbound>?
 ): List<Outbound> {
     val rootReferences = sourceOutbounds.map { sourceProfileId to it.tag }
@@ -151,6 +152,7 @@ internal fun ConfigRepository.Companion.resolveLatencyRuntimeDetours(
         reservedTags = emptySet(),
         allowProtectedRoots = false,
         isProtectedReference = isProtectedReference,
+        latencyTestUrl = latencyTestUrl,
         loadProfileOutbounds = loadProfileOutbounds
     ).resolve(rootReferences).outbounds
 }
@@ -159,6 +161,7 @@ internal fun ConfigRepository.Companion.resolveRuntimeOutboundDependencies(
     rootReferences: List<Pair<String, String>>,
     reservedTags: Set<String>,
     isProtectedReference: (sourceProfileId: String, reference: String) -> Boolean = { _, _ -> false },
+    latencyTestUrl: String? = null,
     loadProfileOutbounds: (String) -> List<Outbound>?
 ): ConfigRepositoryRuntimeOutboundResolution {
     return RuntimeOutboundDependencyResolver(
@@ -166,6 +169,7 @@ internal fun ConfigRepository.Companion.resolveRuntimeOutboundDependencies(
         reservedTags = reservedTags,
         allowProtectedRoots = true,
         isProtectedReference = isProtectedReference,
+        latencyTestUrl = latencyTestUrl,
         loadProfileOutbounds = loadProfileOutbounds
     ).resolve(rootReferences)
 }
@@ -175,6 +179,7 @@ internal class RuntimeOutboundDependencyResolver(
     reservedTags: Set<String>,
     private val allowProtectedRoots: Boolean,
     private val isProtectedReference: (sourceProfileId: String, reference: String) -> Boolean,
+    private val latencyTestUrl: String? = null,
     private val loadProfileOutbounds: (String) -> List<Outbound>?
 ) {
     private val outboundsByProfile = initialOutboundsByProfile.toMutableMap()
@@ -267,6 +272,11 @@ internal class RuntimeOutboundDependencyResolver(
             }
         }
         val distinctMembers = memberTags.filter { it != runtimeTag }.distinct()
+        // 自引用口径与 Part8 一致：部分自引用过滤后继续；全部自引用视为
+        // 无效前置，阻断该节点（Part8 抛错），不再静默降级为直连测速。
+        if (detourRefs.isNotEmpty() && distinctMembers.isEmpty()) {
+            return blockOutbound(key)
+        }
         var detourAutoGroup: Outbound? = null
         val resolvedDetour = when {
             distinctMembers.isEmpty() -> null
@@ -279,6 +289,9 @@ internal class RuntimeOutboundDependencyResolver(
                     type = "urltest",
                     tag = groupTag,
                     outbounds = distinctMembers,
+                    // 与 Part8 detour 组同一口径：带用户测速 URL，
+                    // 否则改测速 URL 对测速/跨配置路径不生效（内核走默认）。
+                    url = latencyTestUrl?.let { AppSettings.requireLatencyTestUrl(it) },
                     interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
                     tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
                     interruptExistConnections = false

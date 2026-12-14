@@ -890,7 +890,9 @@ fun NodeDetailScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     // --- TLS ---
-                    if (type in listOf("vless", "trojan", "hysteria2", "anytls", "socks", "http")) {
+                    // SOCKS has no TLS in sing-box (generation drops it), so
+                    // it must not offer a TLS card that silently does nothing.
+                    if (type in listOf("vless", "trojan", "hysteria2", "anytls", "http")) {
                         SectionHeader(stringResource(R.string.node_detail_tls_settings))
                         StandardCard {
                             val tls = outbound.tls ?: TlsConfig(enabled = false)

@@ -9,6 +9,7 @@ import com.mubox.app.model.RealityConfig
 import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UtlsConfig
+import com.mubox.app.model.effectiveDetourRefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1001,5 +1002,52 @@ class OutboundFixerTest {
         assertEquals("xhttp", empty.transport?.type)
         // An XHTTP node without an explicit mode defaults to "auto".
         assertEquals("auto", empty.transport?.mode)
+    }
+
+    @Test
+    fun testBuildForRuntimePreservesMultiDetours() {
+        // P0 回归：多选前置 detours 经白名单重建后不得丢失。
+        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(
+            Outbound(
+                type = "socks",
+                tag = "exit-socks",
+                server = "exit.example.com",
+                serverPort = 1080,
+                detours = listOf("profile-a::entry-1", "profile-a::entry-2", "entry-3")
+            )
+        )
+        assertNotNull(runtime)
+        assertEquals(
+            listOf("profile-a::entry-1", "profile-a::entry-2", "entry-3"),
+            runtime?.detours
+        )
+        assertTrue(runtime!!.effectiveDetourRefs().isNotEmpty())
+        assertEquals(3, runtime.effectiveDetourRefs().size)
+    }
+
+    @Test
+    fun testBuildForRuntimePreservesGroupDetours() {
+        // selector/urltest 提前返回分支同样保留 detour/detours（生成侧校验用）。
+        val selector = OutboundFixer.buildForRuntimeWithDialConfigForTest(
+            Outbound(
+                type = "selector",
+                tag = "group",
+                outbounds = listOf("a", "b"),
+                detours = listOf("entry-1", "entry-2")
+            )
+        )
+        assertEquals(listOf("entry-1", "entry-2"), selector?.detours)
+        assertEquals(2, selector!!.effectiveDetourRefs().size)
+
+        val urltest = OutboundFixer.buildForRuntimeWithDialConfigForTest(
+            Outbound(
+                type = "urltest",
+                tag = "auto-group",
+                outbounds = listOf("a", "b"),
+                detour = "entry-1"
+            )
+        )
+        assertEquals("entry-1", urltest?.detour)
+        assertEquals(listOf("entry-1"), urltest!!.effectiveDetourRefs())
     }
 }

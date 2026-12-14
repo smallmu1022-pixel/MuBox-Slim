@@ -166,7 +166,11 @@ fun SettingItem(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                },
                 modifier = Modifier.padding(horizontal = 8.dp).weight(1f),
                 textAlign = TextAlign.End,
                 maxLines = 1,

@@ -10,6 +10,7 @@ import com.mubox.app.model.DomainResolveConfig
 import com.mubox.app.model.Outbound
 import com.mubox.app.model.SingBoxConfig
 import com.mubox.app.repository.*
+import com.mubox.app.repository.stripRuntimeInternalMetadata
 import com.mubox.app.repository.config.OutboundFixer
 import io.nekohasekai.libbox.*
 import kotlinx.coroutines.Dispatchers
@@ -37,43 +38,13 @@ internal fun SingBoxCore.prepareLatencyProbeTarget(outbound: Outbound): Outbound
     }
 }
 
-internal fun SingBoxCore.stripLatencyRuntimeMetadata(config: SingBoxConfig): SingBoxConfig {
-    val runtimeOutbounds = ConfigRepository.applyDefaultOutboundDomainResolver(
-        config.outbounds.orEmpty().map { stripLatencyRuntimeMetadata(it) },
-        ConfigRepository.DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG
-    )
-    val runtimeDnsServers = config.dns?.servers.orEmpty().mapNotNull { server ->
-        runCatching { ConfigRepository.normalizeInjectedDnsServer(server) }.getOrNull()
-    }
-    val runtimeDns = config.dns?.copy(
-        servers = runtimeDnsServers,
-        rules = ConfigRepository.sanitizeDnsRulesForRuntime(
-            config.dns.rules.orEmpty(),
-            runtimeDnsServers.mapNotNullTo(mutableSetOf()) { it.tag },
-            availableRuleSetTags = config.route?.ruleSet.orEmpty().mapNotNullTo(mutableSetOf()) { it.tag }
-        ),
-        independentCache = null,
-        fakeip = null
-    )
-    return config.copy(
-        dns = runtimeDns,
-        outbounds = runtimeOutbounds,
-        endpoints = config.endpoints?.map(ConfigRepository::normalizeEndpointDomainResolverForRuntime),
-        proxies = config.proxies?.let { proxies ->
-            ConfigRepository.applyDefaultOutboundDomainResolver(
-                proxies.map { stripLatencyRuntimeMetadata(it) },
-                ConfigRepository.DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG
-            )
-        }
-    )
-}
+// 测速与正式运行共用同一套 strip（stripRuntimeInternalMetadata），
+// 避免 detours/proxies/services 等字段在测速 JSON 里漏剥。
+internal fun SingBoxCore.stripLatencyRuntimeMetadata(config: SingBoxConfig): SingBoxConfig =
+    stripRuntimeInternalMetadata(config)
 
-internal fun SingBoxCore.stripLatencyRuntimeMetadata(outbound: Outbound): Outbound {
-    val tls = outbound.tls ?: return outbound
-    val ech = tls.ech ?: return outbound
-    if (ech.dnsServer == null) return outbound
-    return outbound.copy(tls = tls.copy(ech = ech.copy(dnsServer = null)))
-}
+internal fun SingBoxCore.stripLatencyRuntimeMetadata(outbound: Outbound): Outbound =
+    stripRuntimeInternalMetadata(outbound)
 
 @Suppress("LongParameterList")
 internal suspend fun SingBoxCore.testOutboundsLatencyOfflineWithTemporaryService(

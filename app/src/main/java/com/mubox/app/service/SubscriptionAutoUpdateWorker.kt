@@ -38,11 +38,6 @@ class SubscriptionAutoUpdateWorker(
             BackgroundUpdateWorker.requestReschedule(context)
         }
 
-        fun cancelAll(context: Context) {
-            BackgroundUpdateWorker.cancelLegacyWorks(context)
-            BackgroundUpdateWorker.requestReschedule(context)
-        }
-
         suspend fun rescheduleAll(context: Context) {
             BackgroundUpdateWorker.rescheduleAll(context)
         }

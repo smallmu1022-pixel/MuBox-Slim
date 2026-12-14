@@ -163,12 +163,14 @@
     <string name="connection_settings_allow_lan">Allow LAN Connections</string>
     <string name="connection_settings_allow_lan_subtitle">When enabled, other devices on LAN can use this proxy</string>
     <string name="connection_settings_local_network_permission_denied">Local network permission is required to allow LAN connections</string>
-    <string name="connection_settings_append_http_proxy">Append HTTP Proxy to VPN</string>
-    <string name="connection_settings_append_http_proxy_subtitle">Set local HTTP proxy as system proxy (Android 10+)</string>
+    <string name="settings_mode_vpn_only_subtitle">Only applies in Android VPN mode</string>
+    <string name="settings_mode_app_list_unsupported_subtitle">Does not apply in Proxy Only mode</string>
+    <string name="settings_mode_root_no_mixed_inbound_subtitle">Does not apply in Root Transparent Proxy mode</string>
+    <string name="dns_settings_strategy_overridden_subtitle">IP version mode is %1$s; effective: %2$s</string>
     <string name="connection_settings_latency_concurrency">Latency Test Concurrency</string>
-    <string name="connection_settings_latency_concurrency_subtitle">Concurrent requests for batch latency testing (default: 10)</string>
+    <string name="connection_settings_latency_concurrency_subtitle">Concurrent requests for batch latency testing (default: 5)</string>
     <string name="connection_settings_latency_timeout">Latency Timeout (ms)</string>
-    <string name="connection_settings_latency_timeout_subtitle">Timeout for single latency test (default: 2000ms)</string>
+    <string name="connection_settings_latency_timeout_subtitle">Timeout for single latency test (default: 5000ms)</string>
 
     <!-- Routing Settings -->
     <string name="routing_settings_title">Routing Settings</string>

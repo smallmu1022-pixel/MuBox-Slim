@@ -38,13 +38,19 @@ does not conflict with these replacements.
 - **Client only.** VLESS / Trojan outbounds dial an XHTTP session; no server
   listener is compiled in.
 - Modes implemented: `packet-up`, `stream-up`, `stream-one`.
-  `auto` / empty resolves by mihomo EffectiveMode (REALITY without a
-  download-settings block means `stream-one`, otherwise `packet-up`); an
+  `auto` / empty resolves in `effectiveMode`: REALITY with a
+  `download_settings` block means `stream-up`, everything else
+  (including REALITY without `download_settings`) means `packet-up`; an
   explicit mode always wins. Unknown modes fail fast with a clear error.
 - REALITY is detected from the passed tls.Config by a type assertion to
   `*tls.RealityClientConfig` (with_utls builds; see reality.go). No extra
-  option field is needed. download-settings does not exist yet, so stream-up
-  is only reachable through an explicit mode.
+  option field is needed. `kernel_tx` / `kernel_rx` must not be combined
+  with REALITY + XHTTP (a kTLS-wrapped Reality config is not unwrapped);
+  the App strips them for that combination in `OutboundFixer.fix`.
+- `download_settings` is implemented: when present, stream-up opens its
+  download stream through a separate client built from it (own
+  path/headers, and optionally its own server + TLS/Reality config);
+  absent, the download shares the main client.
 - HTTP/2 is negotiated through TLS ALPN (h2 when TLS is present, H1
   otherwise); the ALPN is never forced to http/1.1.
 - SSE: the download body passes through raw (mihomo behaviour). Whether a
@@ -56,7 +62,10 @@ does not conflict with these replacements.
 - Field names match the App-layer `TransportConfig` JSON
   (`sc_max_each_post_bytes`, `sc_min_posts_interval_ms`,
   `sc_max_buffered_posts`, `x_padding_bytes`, `no_grpc_header`,
-  `no_sse_header`, `mode`, `host`, `path`, `headers`).
+  `no_sse_header`, `download_settings`, `sc_stream_up_server_secs`,
+  `uplink_http_method`, `session_id_table`, `session_id_length`,
+  `h_keep_alive_period`, the placement/obfs fields, `mode`, `host`,
+  `path`, `headers`).
 - This overlay has **not** been runtime-verified: the local environment has
   no Android SDK/NDK, Go 1.23 against a module requiring 1.26.11, and no
   AAR/APK. Exact packet-up framing and H2 behaviour against a live Xray /

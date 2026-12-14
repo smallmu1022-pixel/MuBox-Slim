@@ -441,6 +441,15 @@ internal fun SingBoxService.onStartCommandRuntime(intent: Intent?, flags: Int, s
                 Log.i(SingBoxService.TAG, "Received setting update: $key = $value")
                 coreManager.setWakeLockEnabled(value)
             }
+            if (key == "background_power_saving_delay") {
+                val value = intent.getLongExtra(
+                    SingBoxService.EXTRA_SETTING_VALUE_LONG,
+                    backgroundPowerSavingThresholdMs
+                )
+                Log.i(SingBoxService.TAG, "Received setting update: $key = $value")
+                backgroundPowerSavingThresholdMs = value
+                backgroundPowerManager.setThreshold(value)
+            }
         }
         SingBoxService.ACTION_PREPARE_RESTART -> {
             val reason = intent.getStringExtra(SingBoxService.EXTRA_PREPARE_RESTART_REASON).orEmpty()

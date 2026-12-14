@@ -63,8 +63,9 @@ data class RuleSet(
     @SerializedName("enabled") val enabled: Boolean = true,
     @SerializedName("outboundMode") val outboundMode: RuleSetOutboundMode? = RuleSetOutboundMode.PROXY,
     @SerializedName("outboundValue") val outboundValue: String? = null, // ID for Node/Profile, or Name for Group
-    @SerializedName("inbounds") val inbounds: List<String>? = emptyList(), // List of inbound tags
-    @SerializedName("autoUpdateInterval") val autoUpdateInterval: Int = 0 // 0 means disabled, in minutes
+    @SerializedName("inbounds") val inbounds: List<String>? = emptyList() // List of inbound tags
+    // 单规则集 autoUpdateInterval 已删除：从无读取方/写入 UI，更新间隔走
+    // 全局设置；旧备份含该字段时 Gson 忽略未知字段，兼容安全。
 )
 
 @Keep

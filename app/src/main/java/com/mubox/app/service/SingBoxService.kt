@@ -501,6 +501,8 @@ class SingBoxService : VpnService() {
 
         val EXTRA_SETTING_VALUE_BOOL = ServiceStateHolder.EXTRA_SETTING_VALUE_BOOL
 
+        val EXTRA_SETTING_VALUE_LONG = ServiceStateHolder.EXTRA_SETTING_VALUE_LONG
+
         val EXTRA_STOP_INITIATOR = ServiceStateHolder.EXTRA_STOP_INITIATOR
 
         val EXTRA_PREPARE_RESTART_REASON = ServiceStateHolder.EXTRA_PREPARE_RESTART_REASON

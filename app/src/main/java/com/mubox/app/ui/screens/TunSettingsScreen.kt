@@ -226,6 +226,24 @@ fun TunSettingsScreen(
                     )
                     .navigationBarsPadding()
             ) {
+                // Mode gating: TUN inbound options are only consumed in VPN
+                // mode; per-app lists apply in VPN + ROOT but not PROXY_ONLY.
+                // Grey out what the current mode ignores, with a subtitle
+                // saying so, instead of accepting edits that only earn a
+                // restart toast.
+                val captureMode = settings.resolvedTrafficCaptureMode()
+                val isVpnMode = captureMode == TrafficCaptureMode.VPN
+                val appListSupported = captureMode != TrafficCaptureMode.PROXY_ONLY
+                val vpnOnlySubtitle = if (isVpnMode) {
+                    null
+                } else {
+                    stringResource(R.string.settings_mode_vpn_only_subtitle)
+                }
+                val appListUnsupportedSubtitle = if (appListSupported) {
+                    null
+                } else {
+                    stringResource(R.string.settings_mode_app_list_unsupported_subtitle)
+                }
                 StandardCard {
                     SettingItem(
                         title = stringResource(R.string.tun_settings_capture_mode),
@@ -256,18 +274,21 @@ fun TunSettingsScreen(
                     )
                     SettingSwitchItem(
                         title = stringResource(R.string.tun_settings_mtu_auto),
-                        subtitle = stringResource(R.string.tun_settings_mtu_auto_subtitle),
+                        subtitle = vpnOnlySubtitle
+                            ?: stringResource(R.string.tun_settings_mtu_auto_subtitle),
                         checked = settings.tunMtuAuto,
+                        enabled = isVpnMode,
                         onCheckedChange = { settingsViewModel.setTunMtuAuto(it) }
                     )
                     SettingItem(
                         title = stringResource(R.string.tun_settings_mtu),
+                        subtitle = vpnOnlySubtitle,
                         value = if (settings.tunMtuAuto) {
                             stringResource(R.string.common_auto)
                         } else {
                             settings.tunMtu.toString()
                         },
-                        enabled = !settings.tunMtuAuto,
+                        enabled = isVpnMode && !settings.tunMtuAuto,
                         onClick = { showMtuDialog = true }
                     )
                 }
@@ -277,14 +298,18 @@ fun TunSettingsScreen(
                 StandardCard {
                     SettingSwitchItem(
                         title = stringResource(R.string.tun_settings_auto_route),
-                        subtitle = stringResource(R.string.tun_settings_auto_route_subtitle),
+                        subtitle = vpnOnlySubtitle
+                            ?: stringResource(R.string.tun_settings_auto_route_subtitle),
                         checked = settings.autoRoute,
+                        enabled = isVpnMode,
                         onCheckedChange = { settingsViewModel.setAutoRoute(it) }
                     )
                     SettingSwitchItem(
                         title = stringResource(R.string.tun_settings_strict_route),
-                        subtitle = stringResource(R.string.tun_settings_strict_route_subtitle),
+                        subtitle = vpnOnlySubtitle
+                            ?: stringResource(R.string.tun_settings_strict_route_subtitle),
                         checked = settings.strictRoute,
+                        enabled = isVpnMode,
                         onCheckedChange = { settingsViewModel.setStrictRoute(it) }
                     )
                 }
@@ -307,56 +332,67 @@ fun TunSettingsScreen(
                 StandardCard {
                     SettingItem(
                         title = stringResource(R.string.tun_settings_route_mode),
+                        subtitle = vpnOnlySubtitle,
                         value = stringResource(settings.vpnRouteMode.displayNameRes),
+                        enabled = isVpnMode,
                         onClick = { showRouteModeDialog = true }
                     )
                     SettingItem(
                         title = stringResource(R.string.tun_settings_route_cidrs),
+                        subtitle = vpnOnlySubtitle,
                         value = if (settings.vpnRouteMode == VpnRouteMode.CUSTOM) {
                             pluralStringResource(R.plurals.tun_settings_route_cidrs_configured, cidrCount, cidrCount)
                         } else {
                             "-"
                         },
+                        enabled = isVpnMode && settings.vpnRouteMode == VpnRouteMode.CUSTOM,
                         onClick = { if (settings.vpnRouteMode == VpnRouteMode.CUSTOM) showRouteCidrsDialog = true }
                     )
                     SettingItem(
                         title = stringResource(R.string.tun_settings_app_mode),
+                        subtitle = appListUnsupportedSubtitle,
                         value = stringResource(settings.vpnAppMode.displayNameRes),
-                        enabled = !perAppApplying,
+                        enabled = appListSupported && !perAppApplying,
                         onClick = { showAppModeDialog = true }
                     )
                     when (settings.vpnAppMode) {
                         VpnAppMode.ALL -> SettingItem(
                             title = stringResource(R.string.tun_settings_effective_scope),
-                            value = stringResource(R.string.tun_settings_all_apps_captured)
+                            subtitle = appListUnsupportedSubtitle,
+                            value = stringResource(R.string.tun_settings_all_apps_captured),
+                            enabled = appListSupported
                         )
                         VpnAppMode.ALLOWLIST -> {
                             SettingSwitchItem(
                                 title = stringResource(R.string.tun_settings_follow_new_apps),
-                                subtitle = stringResource(R.string.tun_settings_follow_allowlist_subtitle),
+                                subtitle = appListUnsupportedSubtitle
+                                    ?: stringResource(R.string.tun_settings_follow_allowlist_subtitle),
                                 checked = settings.autoIncludeNewAppsInPerAppRules,
-                                enabled = !perAppApplying,
+                                enabled = appListSupported && !perAppApplying,
                                 onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
                             )
                             SettingItem(
                                 title = stringResource(R.string.tun_settings_allowlist),
+                                subtitle = appListUnsupportedSubtitle,
                                 value = pluralStringResource(R.plurals.tun_settings_allowlist_configured, allowCount, allowCount),
-                                enabled = !perAppApplying,
+                                enabled = appListSupported && !perAppApplying,
                                 onClick = { showAllowlistDialog = true }
                             )
                         }
                         VpnAppMode.BLOCKLIST -> {
                             SettingSwitchItem(
                                 title = stringResource(R.string.tun_settings_follow_new_apps),
-                                subtitle = stringResource(R.string.tun_settings_follow_blocklist_subtitle),
+                                subtitle = appListUnsupportedSubtitle
+                                    ?: stringResource(R.string.tun_settings_follow_blocklist_subtitle),
                                 checked = settings.autoIncludeNewAppsInPerAppRules,
-                                enabled = !perAppApplying,
+                                enabled = appListSupported && !perAppApplying,
                                 onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
                             )
                             SettingItem(
                                 title = stringResource(R.string.tun_settings_blocklist),
+                                subtitle = appListUnsupportedSubtitle,
                                 value = pluralStringResource(R.plurals.tun_settings_blocklist_configured, blockCount, blockCount),
-                                enabled = !perAppApplying,
+                                enabled = appListSupported && !perAppApplying,
                                 onClick = { showBlocklistDialog = true }
                             )
                         }

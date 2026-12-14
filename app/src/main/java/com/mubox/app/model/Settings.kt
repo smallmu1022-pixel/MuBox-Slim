@@ -45,6 +45,10 @@ data class AppSettings(
 
     @SerializedName("proxyPort") val proxyPort: Int = 2080,
     @SerializedName("allowLan") val allowLan: Boolean = false,
+    // Dead switch removed from UI (2026-12-14 ineffective-items fix): the
+    // append path in VpnTunManager is unreachable in every capture mode, so
+    // there is no longer any writer. Field kept only so old backups/stored
+    // rows still deserialize and re-export losslessly.
     @SerializedName("appendHttpProxy") val appendHttpProxy: Boolean = false,
 
     @SerializedName("localDns") val localDns: String = DEFAULT_LOCAL_DNS,
@@ -127,7 +131,145 @@ data class AppSettings(
         else -> TrafficCaptureMode.PROXY_ONLY
     }
 
+    /**
+     * Full null/zero recovery for Gson-deserialized settings (stored rows and
+     * backup imports share this). Gson bypasses Kotlin defaults: a missing
+     * enum/String/List field reads as null and a missing numeric field as 0,
+     * even though the declared types are non-null. Every such field is
+     * restored to its declared default (or clamped into its valid range)
+     * here so no null reaches UI/generation code. Booleans are deliberately
+     * untouched: missing and explicitly-false are indistinguishable without
+     * a stored version, and version-gated migrations in SettingsStore own
+     * the cases where a missing Boolean must mean true.
+     */
+    fun normalized(): AppSettings {
+        val appThemeOrNull: AppThemeMode? = appTheme
+        val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
+        val appLanguageOrNull: AppLanguage? = appLanguage
+        val ipVersionModeOrNull: IpVersionMode? = ipVersionMode
+        val vpnRouteModeOrNull: VpnRouteMode? = vpnRouteMode
+        val vpnAppModeOrNull: VpnAppMode? = vpnAppMode
+        val dnsStrategyOrNull: DnsStrategy? = dnsStrategy
+        val remoteDnsStrategyOrNull: DnsStrategy? = remoteDnsStrategy
+        val directDnsStrategyOrNull: DnsStrategy? = directDnsStrategy
+        val serverAddressStrategyOrNull: DnsStrategy? = serverAddressStrategy
+        val routingModeOrNull: RoutingMode? = routingMode
+        val defaultRuleOrNull: DefaultRule? = defaultRule
+        val latencyTestMethodOrNull: LatencyTestMethod? = latencyTestMethod
+        val ghProxyMirrorOrNull: GhProxyMirror? = ghProxyMirror
+        val nodeSortTypeOrNull: NodeSortType? = nodeSortType
+        val backgroundDelayOrNull: BackgroundPowerSavingDelay? = backgroundPowerSavingDelay
+        val trustedWifiSsidsOrNull: String? = trustedWifiSsids
+        val vpnRouteIncludeCidrsOrNull: String? = vpnRouteIncludeCidrs
+        val vpnAllowlistOrNull: String? = vpnAllowlist
+        val vpnBlocklistOrNull: String? = vpnBlocklist
+        val localDnsOrNull: String? = localDns
+        val remoteDnsOrNull: String? = remoteDns
+        val remoteDnsFallbackUrlOrNull: String? = remoteDnsFallbackUrl
+        val fakeIpRangeOrNull: String? = fakeIpRange
+        val fakeIpExcludeDomainsOrNull: String? = fakeIpExcludeDomains
+        val fakeDnsExcludedDomainsOrNull: String? = fakeDnsExcludedDomains
+        val customRulesOrNull: List<CustomRule>? = customRules
+        val ruleSetsOrNull: List<RuleSet>? = ruleSets
+        val bootstrappedTagsOrNull: Set<String>? = defaultRuleSetsBootstrappedTags
+        val appRulesOrNull: List<AppRule>? = appRules
+        val appGroupsOrNull: List<AppGroup>? = appGroups
+        val customNodeOrderOrNull: List<String>? = customNodeOrder
+        val nodeFilterOrNull: NodeFilter? = nodeFilter
+        val resolvedMode = resolvedTrafficCaptureMode()
+        return copy(
+            appTheme = appThemeOrNull ?: AppThemeMode.SYSTEM,
+            appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
+            appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
+            trafficCaptureMode = resolvedMode,
+            tunEnabled = resolvedMode == TrafficCaptureMode.VPN,
+            ipVersionMode = ipVersionModeOrNull ?: IpVersionMode.IPV4_ONLY,
+            // Missing reads as 0 -> declared default; an explicit out-of-range
+            // value is clamped to the nearest valid bound instead.
+            tunMtu = if (tunMtu <= 0) DEFAULT_TUN_MTU else sanitizeTunMtu(tunMtu),
+            vpnRouteMode = vpnRouteModeOrNull ?: VpnRouteMode.GLOBAL,
+            vpnRouteIncludeCidrs = vpnRouteIncludeCidrsOrNull.orEmpty(),
+            vpnAppMode = vpnAppModeOrNull ?: VpnAppMode.ALL,
+            vpnAllowlist = vpnAllowlistOrNull.orEmpty(),
+            vpnBlocklist = vpnBlocklistOrNull.orEmpty(),
+            perAppPolicyRevision = perAppPolicyRevision.coerceAtLeast(0L),
+            trustedWifiSsids = trustedWifiSsidsOrNull.orEmpty(),
+            proxyPort = if (proxyPort <= 0) DEFAULT_PROXY_PORT else proxyPort.coerceIn(1, 65535),
+            localDns = localDnsOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_LOCAL_DNS,
+            remoteDns = remoteDnsOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_REMOTE_DNS,
+            remoteDnsFallbackUrl = remoteDnsFallbackUrlOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: DEFAULT_REMOTE_DNS_FALLBACK,
+            dnsQueryTimeoutSec = if (dnsQueryTimeoutSec <= 0) 10 else dnsQueryTimeoutSec.coerceIn(3, 10),
+            fakeIpRange = fakeIpRangeOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_FAKE_IP_RANGE,
+            fakeIpExcludeDomains = fakeIpExcludeDomainsOrNull.orEmpty(),
+            fakeDnsExcludedDomains = fakeDnsExcludedDomainsOrNull.orEmpty(),
+            dnsStrategy = dnsStrategyOrNull ?: DnsStrategy.PREFER_IPV4,
+            remoteDnsStrategy = remoteDnsStrategyOrNull ?: DnsStrategy.AUTO,
+            directDnsStrategy = directDnsStrategyOrNull ?: DnsStrategy.ONLY_IPV4,
+            serverAddressStrategy = serverAddressStrategyOrNull ?: DnsStrategy.AUTO,
+            routingMode = routingModeOrNull ?: RoutingMode.RULE,
+            defaultRule = defaultRuleOrNull ?: DefaultRule.PROXY,
+            tcpKeepAliveInterval = if (tcpKeepAliveInterval <= 0) 15 else tcpKeepAliveInterval,
+            connectTimeout = if (connectTimeout <= 0) 5 else connectTimeout,
+            latencyTestMethod = (latencyTestMethodOrNull ?: LatencyTestMethod.AUTO).normalized(),
+            latencyTestUrl = validateLatencyTestUrl(latencyTestUrl) ?: DEFAULT_LATENCY_TEST_URL,
+            latencyTestTimeout = if (latencyTestTimeout <= 0) {
+                DEFAULT_LATENCY_TEST_TIMEOUT_MS
+            } else {
+                sanitizeLatencyTestTimeout(latencyTestTimeout)
+            },
+            latencyTestConcurrency = if (latencyTestConcurrency <= 0) {
+                DEFAULT_LATENCY_TEST_CONCURRENCY
+            } else {
+                latencyTestConcurrency.coerceIn(1, 20)
+            },
+            ghProxyMirror = ghProxyMirrorOrNull ?: GhProxyMirror.JSDELIVR_CDN,
+            customRules = customRulesOrNull.orEmpty(),
+            ruleSets = ruleSetsOrNull.orEmpty(),
+            defaultRuleSetsBootstrappedTags = bootstrappedTagsOrNull.orEmpty(),
+            appRules = appRulesOrNull.orEmpty(),
+            appGroups = appGroupsOrNull.orEmpty(),
+            ruleSetAutoUpdateInterval = if (ruleSetAutoUpdateInterval <= 0) {
+                DEFAULT_RULE_SET_AUTO_UPDATE_INTERVAL_MIN
+            } else {
+                ruleSetAutoUpdateInterval
+            },
+            lastBackgroundRuleSetUpdateMs = lastBackgroundRuleSetUpdateMs.coerceAtLeast(0L),
+            subscriptionUpdateTimeout = if (subscriptionUpdateTimeout <= 0) {
+                DEFAULT_SUBSCRIPTION_UPDATE_TIMEOUT_SEC
+            } else {
+                sanitizeSubscriptionUpdateTimeout(subscriptionUpdateTimeout)
+            },
+            nodeFilter = nodeFilterOrNull?.normalized() ?: NodeFilter(),
+            nodeSortType = nodeSortTypeOrNull ?: NodeSortType.DEFAULT,
+            customNodeOrder = customNodeOrderOrNull.orEmpty(),
+            backgroundPowerSavingDelay = backgroundDelayOrNull ?: BackgroundPowerSavingDelay.MINUTES_15,
+            nodeColumnCount = nodeColumnCount.coerceIn(1, 3)
+        )
+    }
+
     companion object {
+        const val DEFAULT_TUN_MTU = 1400
+        const val MIN_TUN_MTU = 576
+        const val MAX_TUN_MTU = 9000
+        const val DEFAULT_PROXY_PORT = 2080
+        const val DEFAULT_LATENCY_TEST_TIMEOUT_MS = 5000
+        const val MIN_LATENCY_TEST_TIMEOUT_MS = 500
+        const val MAX_LATENCY_TEST_TIMEOUT_MS = 30000
+        const val DEFAULT_LATENCY_TEST_CONCURRENCY = 5
+        const val DEFAULT_SUBSCRIPTION_UPDATE_TIMEOUT_SEC = 30
+        const val MIN_SUBSCRIPTION_UPDATE_TIMEOUT_SEC = 10
+        const val MAX_SUBSCRIPTION_UPDATE_TIMEOUT_SEC = 300
+        const val DEFAULT_RULE_SET_AUTO_UPDATE_INTERVAL_MIN = 1440
+
+        fun sanitizeTunMtu(value: Int): Int = value.coerceIn(MIN_TUN_MTU, MAX_TUN_MTU)
+
+        fun sanitizeLatencyTestTimeout(value: Int): Int =
+            value.coerceIn(MIN_LATENCY_TEST_TIMEOUT_MS, MAX_LATENCY_TEST_TIMEOUT_MS)
+
+        fun sanitizeSubscriptionUpdateTimeout(value: Int): Int =
+            value.coerceIn(MIN_SUBSCRIPTION_UPDATE_TIMEOUT_SEC, MAX_SUBSCRIPTION_UPDATE_TIMEOUT_SEC)
+
         const val DEFAULT_LOCAL_DNS = "https://223.5.5.5/dns-query"
         const val DEFAULT_REMOTE_DNS = "https://1.1.1.1/dns-query"
         // L2 fallback upstream: also reached via the proxy detour, never direct

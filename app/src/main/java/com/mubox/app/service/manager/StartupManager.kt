@@ -510,9 +510,15 @@ class StartupManager(
             val proxyTypes = setOf(
                 "vless", "trojan", "hysteria2", "socks", "http", "anytls"
             )
-            val defaultConnectTimeout = "5s"
+            // Fill missing connect_timeout from the user's setting, not a
+            // hardcoded 5s: with tcpKeepAlive off the generation side used
+            // to leave it null and this patch silently overrode whatever
+            // connectTimeout the user had configured.
+            val defaultConnectTimeout = settings.connectTimeout
+                .takeIf { it > 0 }
+                ?.let { "${it}s" }
 
-            if (newConfig.outbounds != null) {
+            if (newConfig.outbounds != null && defaultConnectTimeout != null) {
                 val newOutbounds = newConfig.outbounds.orEmpty().map { outbound ->
                     if (outbound.type in proxyTypes && outbound.connectTimeout == null) {
                         outbound.copy(connectTimeout = defaultConnectTimeout)
