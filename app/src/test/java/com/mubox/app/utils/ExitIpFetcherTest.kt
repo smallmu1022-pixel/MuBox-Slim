@@ -24,6 +24,10 @@ class ExitIpFetcherTest {
         // 链式两跳 + 核心 DNS exchange 10 秒：后两次 call 超时必须
         // 超过 10 秒，否则每次尝试都在 DNS 返回前被自己掐死。
         assertTrue(attempts[1].callSeconds > 10)
+        // CONNECT/TLS 等待由 readTimeout 封顶，后两档 read 也必须
+        // 超过核心 10 秒 DNS exchange，否则 call 预算用不上。
+        assertTrue(attempts[1].readSeconds > 10)
+        assertTrue(attempts[2].readSeconds > attempts[1].readSeconds)
         assertTrue(attempts[2].callSeconds > attempts[1].callSeconds)
         // 每一档内部 connect/read/write 不超过 call 总预算，且逐档递增。
         attempts.forEach { attempt ->
