@@ -2,6 +2,8 @@ package com.mubox.app.repository
 
 import com.mubox.app.model.Outbound
 import com.mubox.app.model.effectiveDetourRefs
+import com.mubox.app.model.isSelectorOrUrlTestGroup
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -95,6 +97,29 @@ class ChainProxyDetourValidationTest {
     fun blankDetourIsUnchanged() {
         val node = Outbound(type = "socks", tag = "exit", detour = null)
         assertNull(stripUnresolvedCrossProfileDetourForValidation(node).detour)
+    }
+
+    @Test
+    fun groupOutboundsAreDetectedAndStripDropsGroupDetour() {
+        // 分组判据：selector/urltest/url-test（含大小写）为分组，真实协议不是。
+        assertTrue(Outbound(type = "selector", tag = "g").isSelectorOrUrlTestGroup())
+        assertTrue(Outbound(type = "urltest", tag = "g").isSelectorOrUrlTestGroup())
+        assertTrue(Outbound(type = "URL-Test", tag = "g").isSelectorOrUrlTestGroup())
+        assertFalse(Outbound(type = "socks", tag = "exit").isSelectorOrUrlTestGroup())
+        assertFalse(Outbound(type = "vless", tag = "exit").isSelectorOrUrlTestGroup())
+
+        // JSON 边界：分组存量前置（单选/多选）剥离，真实节点前置保留。
+        val group = Outbound(
+            type = "urltest",
+            tag = "group",
+            detour = "entry-a",
+            detours = listOf("entry-a", "entry-b")
+        )
+        val strippedGroup = stripRuntimeInternalMetadata(group)
+        assertNull(strippedGroup.detour)
+        assertNull(strippedGroup.detours)
+        val exit = Outbound(type = "socks", tag = "exit", detour = "entry-a")
+        assertEquals("entry-a", stripRuntimeInternalMetadata(exit).detour)
     }
 
     @Test
