@@ -600,6 +600,7 @@ internal object BackgroundResourceGuard {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 采样本身失败时按 NORMAL 间隔退避，避免失败路径变成 1s 空转。
                 Log.w(TAG, "Resource monitor sample failed", e)
                 delay(FD_NORMAL_SAMPLE_INTERVAL_MS)
             }
@@ -966,7 +967,12 @@ internal const val RESOURCE_HISTORY_RELATIVE_PATH = "diagnostics/resource_histor
 internal const val MAX_BACKGROUND_RESOURCE_SAMPLES = 4_096
 internal const val NATIVE_PRECONNECT_GAP_MINIMUM = 64
 internal const val NATIVE_PRECONNECT_SOCKET_MINIMUM = 128
-internal const val FD_NORMAL_SAMPLE_INTERVAL_MS = 1_000L
+// 采样分级：NORMAL（<50% 软上限且无快速增长）30s 一次，避免整夜每秒
+// list /proc/<pid>/fd 阻止深度休眠；一进入 OBSERVE（>=50%）即恢复 1s，
+// WARNING/RECOVERY/EMERGENCY 与快速增长路径同样 1s，恢复判定粒度不变。
+// NORMAL 期间的突发增长最迟在下一次 30s 采样被 5 分钟增长量/水位比
+// 捕获并直接升 WARNING 以上（1s 采样随即接管）。
+internal const val FD_NORMAL_SAMPLE_INTERVAL_MS = 30_000L
 internal const val FD_OBSERVE_SAMPLE_INTERVAL_MS = 1_000L
 internal const val FD_WARNING_SAMPLE_INTERVAL_MS = 1_000L
 internal const val FD_FULL_SAMPLE_INTERVAL_MS = 60_000L

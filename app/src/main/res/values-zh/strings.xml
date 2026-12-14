@@ -161,12 +161,14 @@
     <string name="connection_settings_allow_lan">允许来自局域网的连接</string>
     <string name="connection_settings_allow_lan_subtitle">开启后，局域网内的其他设备可以通过该端口使用代理</string>
     <string name="connection_settings_local_network_permission_denied">需要本地网络权限才能允许局域网连接</string>
-    <string name="connection_settings_append_http_proxy">追加 HTTP 代理至 VPN</string>
-    <string name="connection_settings_append_http_proxy_subtitle">将本地 HTTP 代理设置为系统代理 (Android 10+)</string>
+    <string name="settings_mode_vpn_only_subtitle">仅 Android VPN 模式生效</string>
+    <string name="settings_mode_app_list_unsupported_subtitle">仅代理模式下不生效</string>
+    <string name="settings_mode_root_no_mixed_inbound_subtitle">Root 透明代理模式下不生效</string>
+    <string name="dns_settings_strategy_overridden_subtitle">IP 版本模式为%1$s，实际生效：%2$s</string>
     <string name="connection_settings_latency_concurrency">延迟测试并发数</string>
-    <string name="connection_settings_latency_concurrency_subtitle">批量延迟测试的并发请求数 (默认: 10)</string>
+    <string name="connection_settings_latency_concurrency_subtitle">批量延迟测试的并发请求数 (默认: 5)</string>
     <string name="connection_settings_latency_timeout">延迟超时时间 (ms)</string>
-    <string name="connection_settings_latency_timeout_subtitle">单次延迟测试的超时时间 (默认: 2000ms)</string>
+    <string name="connection_settings_latency_timeout_subtitle">单次延迟测试的超时时间 (默认: 5000ms)</string>
 
     <!-- Routing Settings -->
     <string name="routing_settings_title">路由设置</string>

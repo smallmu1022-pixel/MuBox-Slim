@@ -21,7 +21,8 @@ fun EditableTextItem(
     onValueChange: (String) -> Unit,
     icon: ImageVector? = null,
     subtitle: String? = null,
-    sensitive: Boolean = false
+    sensitive: Boolean = false,
+    enabled: Boolean = true
 ) {
     var showDialog by remember { mutableStateOf(false) }
     // 凭据默认打码，点眼睛临时明文；离开页面自动恢复（remember 不持久化）。
@@ -71,6 +72,7 @@ fun EditableTextItem(
         value = displayValue,
         subtitle = subtitle,
         icon = icon,
+        enabled = enabled,
         onClick = { showDialog = true },
         trailing = eyeTrailing
     )

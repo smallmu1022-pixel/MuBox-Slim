@@ -103,7 +103,9 @@ class SettingsRepository(context: Context) {
         if (!persisted) {
             throw IllegalStateException("Failed to persist imported settings")
         }
-        LocaleHelper.saveLanguageCache(context, safeImported.appLanguage)
+        // Read back the persisted (normalized) language: a backup missing
+        // appLanguage deserializes as null and must not reach the cache.
+        LocaleHelper.saveLanguageCache(context, settings.value.appLanguage)
         notifyRestartRequired()
     }
 
@@ -166,7 +168,7 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setTunMtu(value: Int) {
-        updateSettingsAndNotifyRestart { it.copy(tunMtu = value) }
+        updateSettingsAndNotifyRestart { it.copy(tunMtu = AppSettings.sanitizeTunMtu(value)) }
     }
 
     suspend fun setTunMtuAuto(value: Boolean) {
@@ -337,7 +339,9 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setLatencyTestTimeout(value: Int) {
-        settingsStore.updateSettingsAndWait { it.copy(latencyTestTimeout = value) }
+        settingsStore.updateSettingsAndWait {
+            it.copy(latencyTestTimeout = AppSettings.sanitizeLatencyTestTimeout(value))
+        }
     }
 
     suspend fun setLatencyTestConcurrency(value: Int) {
@@ -353,7 +357,9 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setGhProxyMirror(value: GhProxyMirror) {
-        updateSettingsAndNotifyRestart { it.copy(ghProxyMirror = value) }
+        // Mirror only rewrites download URLs at fetch time; it is not part of
+        // the running core config, so no restart toast.
+        settingsStore.updateSettingsAndWait { it.copy(ghProxyMirror = value) }
     }
 
     suspend fun setProxyPort(value: Int) {
@@ -362,10 +368,6 @@ class SettingsRepository(context: Context) {
 
     suspend fun setAllowLan(value: Boolean) {
         updateSettingsAndNotifyRestart { it.copy(allowLan = value) }
-    }
-
-    suspend fun setAppendHttpProxy(value: Boolean) {
-        updateSettingsAndNotifyRestart { it.copy(appendHttpProxy = value) }
     }
 
     suspend fun setCustomRules(value: List<CustomRule>) {
@@ -623,7 +625,9 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setSubscriptionUpdateTimeout(value: Int) {
-        settingsStore.updateSettingsAndWait { it.copy(subscriptionUpdateTimeout = value) }
+        settingsStore.updateSettingsAndWait {
+            it.copy(subscriptionUpdateTimeout = AppSettings.sanitizeSubscriptionUpdateTimeout(value))
+        }
     }
 
     suspend fun setAutoCheckUpdate(value: Boolean) {
@@ -663,7 +667,7 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setNodeColumnCount(value: Int) {
-        settingsStore.updateSettingsAndWait { it.copy(nodeColumnCount = value) }
+        settingsStore.updateSettingsAndWait { it.copy(nodeColumnCount = value.coerceIn(1, 3)) }
     }
 
     suspend fun checkAndMigrateRuleSets() {
@@ -867,8 +871,7 @@ class SettingsRepository(context: Context) {
                 a.path == b.path &&
                 a.outboundMode == b.outboundMode &&
                 a.outboundValue == b.outboundValue &&
-                a.inbounds == b.inbounds &&
-                a.autoUpdateInterval == b.autoUpdateInterval
+                a.inbounds == b.inbounds
         }
 
         /**
@@ -925,43 +928,32 @@ class SettingsRepository(context: Context) {
             imported: AppSettings,
             importRules: Boolean
         ): AppSettings {
-            val normalizedRuleSetAutoUpdateInterval =
-                com.mubox.app.service.RuleSetAutoUpdateWorker.normalizeIntervalMinutes(
-                    imported.ruleSetAutoUpdateInterval
-                )
-            val normalized = imported.copy(
-                trafficCaptureMode = imported.resolvedTrafficCaptureMode(),
-                tunEnabled = imported.resolvedTrafficCaptureMode() == TrafficCaptureMode.VPN,
-                // A backup written before the mode was removed may still carry the
-                // deleted value; Gson reads it as null, so fall back to RULE here
-                // instead of letting a null routing mode reach memory.
-                routingMode = runCatching { imported.routingMode }.getOrNull() ?: RoutingMode.RULE,
+            // Full Gson null/zero recovery first (enums, strings, lists,
+            // numeric defaults and clamps); import-specific rules below then
+            // override the few fields that must not come from a backup.
+            // Note the Boolean fields are left as imported on purpose:
+            // without a stored version, missing and explicitly-false are
+            // indistinguishable, and forcing defaults would override a
+            // user's explicit opt-out (e.g. remoteDnsFallbackEnabled).
+            val base = imported.normalized()
+            val normalized = base.copy(
                 appThemeStyle = AppThemeStyle.DEFAULT,
-                fakeIpRange = normalizeFakeIpRange(imported),
                 // Fake DNS is permanently disabled: an old backup must not re-enable it.
                 fakeDnsEnabled = false,
-                // L2: a backup predates the fallback fields, so Gson reads a
-                // missing URL as null and a missing timeout as 0; normalize
-                // those here. The Boolean is left as imported on purpose:
-                // without a stored version, missing and explicitly-false are
-                // indistinguishable, and forcing true would override a user's
-                // explicit opt-out. Normal upgrades recover the true default
-                // through the version-gated SettingsStore migration instead.
-                remoteDnsFallbackUrl = normalizeRemoteDnsFallbackUrl(imported),
-                dnsQueryTimeoutSec = normalizeDnsQueryTimeoutSec(imported),
-                proxyPort = sanitizeProxyPort(imported.proxyPort),
                 latencyTestUrl = AppSettings.validateLatencyTestUrl(imported.latencyTestUrl)
                     ?: current.latencyTestUrl,
-                latencyTestConcurrency = sanitizeLatencyTestConcurrency(imported.latencyTestConcurrency),
-                ruleSetAutoUpdateInterval = normalizedRuleSetAutoUpdateInterval,
+                ruleSetAutoUpdateInterval =
+                    com.mubox.app.service.RuleSetAutoUpdateWorker.normalizeIntervalMinutes(
+                        base.ruleSetAutoUpdateInterval
+                    ),
                 // 后台规则集更新时间戳是本机运行态，不随备份导入：用当前值，
                 // 避免导入未来时间戳导致规则集更新长期被判定为未到期。
                 lastBackgroundRuleSetUpdateMs = current.lastBackgroundRuleSetUpdateMs,
                 perAppPolicyRevision = if (
-                    imported.vpnAppMode != current.vpnAppMode ||
-                    PerAppVpnPolicy.parsePackageNames(imported.vpnAllowlist) !=
+                    base.vpnAppMode != current.vpnAppMode ||
+                    PerAppVpnPolicy.parsePackageNames(base.vpnAllowlist) !=
                     PerAppVpnPolicy.parsePackageNames(current.vpnAllowlist) ||
-                    PerAppVpnPolicy.parsePackageNames(imported.vpnBlocklist) !=
+                    PerAppVpnPolicy.parsePackageNames(base.vpnBlocklist) !=
                     PerAppVpnPolicy.parsePackageNames(current.vpnBlocklist)
                 ) {
                     PerAppVpnPolicy.nextRevision(current.perAppPolicyRevision)
@@ -973,36 +965,24 @@ class SettingsRepository(context: Context) {
             return if (importRules) {
                 normalized
             } else {
+                // Rules stay current, so their bootstrap marker must stay
+                // current too; importing the marker alone could claim the
+                // five defaults as processed while the kept rule sets are
+                // empty/disabled, and bootstrap would never run again.
+                // perAppPolicyRevision is NOT reset here: vpnAppMode and the
+                // app lists above are still imported in this branch, so a
+                // policy change must keep its revision bump.
                 normalized.copy(
                     customRules = current.customRules,
                     ruleSets = current.ruleSets,
                     appRules = current.appRules,
                     appGroups = current.appGroups,
-                    perAppPolicyRevision = current.perAppPolicyRevision,
+                    defaultRuleSetsBootstrappedTags = current.defaultRuleSetsBootstrappedTags,
                     ruleSetAutoUpdateEnabled = current.ruleSetAutoUpdateEnabled,
                     ruleSetAutoUpdateInterval = current.ruleSetAutoUpdateInterval
                 )
             }
         }
-
-        private fun normalizeFakeIpRange(settings: AppSettings): String {
-            val fakeIpRange: String? = runCatching { settings.fakeIpRange }.getOrNull()
-            return fakeIpRange?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_FAKE_IP_RANGE
-        }
-
-        private fun normalizeRemoteDnsFallbackUrl(settings: AppSettings): String {
-            val fallbackUrl: String? = runCatching { settings.remoteDnsFallbackUrl }.getOrNull()
-            return fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
-                ?: AppSettings.DEFAULT_REMOTE_DNS_FALLBACK
-        }
-
-        private fun normalizeDnsQueryTimeoutSec(settings: AppSettings): Int {
-            val value = settings.dnsQueryTimeoutSec
-            // Same rule as ConfigRepository.dnsTimeoutString: a missing stored
-            // value reads as 0 and maps to the 10s default, not the 3s minimum.
-            return if (value <= 0) 10 else value.coerceIn(3, 10)
-        }
-
 
         internal fun sanitizeProxyPort(value: Int): Int {
             return value.coerceIn(MIN_PROXY_PORT, MAX_PROXY_PORT)

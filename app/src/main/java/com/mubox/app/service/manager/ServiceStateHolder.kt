@@ -70,6 +70,7 @@ object ServiceStateHolder {
     const val EXTRA_APP_ROUTING_DIGEST = "app_routing_digest"
     const val EXTRA_SETTING_KEY = "setting_key"
     const val EXTRA_SETTING_VALUE_BOOL = "setting_value_bool"
+    const val EXTRA_SETTING_VALUE_LONG = "setting_value_long"
     const val EXTRA_STOP_INITIATOR = "stop_initiator"
 
     const val EXTRA_PREPARE_RESTART_REASON = "prepare_restart_reason"

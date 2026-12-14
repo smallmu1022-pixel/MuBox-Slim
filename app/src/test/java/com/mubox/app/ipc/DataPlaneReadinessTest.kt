@@ -46,8 +46,9 @@ class DataPlaneReadinessTest {
     @Test
     fun `freshness boundary and time rollback fail closed`() {
         val snapshot = readyVpnSnapshot().copy(updatedAtElapsedMs = NOW_MS)
-        assertTrue(snapshot.isFresh(NOW_MS + 9_999L))
-        assertFalse(snapshot.isFresh(NOW_MS + 10_000L))
+        // 新鲜度窗口 65s：覆盖省电心跳 30s 的两个周期 + 看门狗余量。
+        assertTrue(snapshot.isFresh(NOW_MS + 64_999L))
+        assertFalse(snapshot.isFresh(NOW_MS + 65_000L))
         assertFalse(snapshot.isFresh(NOW_MS - 1L))
     }
 

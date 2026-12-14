@@ -208,7 +208,10 @@ internal fun CommandManager.requireBaseCommandHeartbeats(generation: Long) {
         CommandManager.BaseCommandChannel.entries.filter { channel ->
             channel == CommandManager.BaseCommandChannel.STATUS &&
                 CommandManager.isBaseCommandChannelStale(
-                    baseCommandHeartbeatAtMs[channel], commandSessionStartedAtMs, now
+                    baseCommandHeartbeatAtMs[channel],
+                    commandSessionStartedAtMs,
+                    now,
+                    CommandManager.baseCommandHeartbeatTimeoutMs(isPowerSavingMode)
                 )
         }.also { stale ->
             if (stale.isNotEmpty()) {
@@ -269,9 +272,32 @@ internal fun CommandManager.notifyCombinedCommandHealthLocked() {
     callbacks?.onControlChannelHealth(ready)
 }
 
-internal fun CommandManager.markBaseCommandHealth(generation: Long, channel: CommandManager.BaseCommandChannel, ready: Boolean) {
+internal fun CommandManager.isBaseClientCallbackCurrent(
+    generation: Long,
+    channel: CommandManager.BaseCommandChannel?,
+    clientToken: Long
+): Boolean = synchronized(runtimeAccess) {
+    generation > 0L && generation == activeCommandSessionGeneration &&
+        (channel == null || CommandManager.acceptsBaseClientCallback(
+            activeBaseClientTokens[channel] ?: 0L,
+            clientToken
+        ))
+}
+
+internal fun CommandManager.markBaseCommandHealth(
+    generation: Long,
+    channel: CommandManager.BaseCommandChannel,
+    ready: Boolean,
+    clientToken: Long = 0L
+) {
     synchronized(runtimeAccess) {
         if (generation != activeCommandSessionGeneration) return
+        // 省电热替换后旧 client 迟到的 disconnected 不能误报通道断开。
+        if (!CommandManager.acceptsBaseClientCallback(
+                activeBaseClientTokens[channel] ?: 0L,
+                clientToken
+            )
+        ) return
         if ((channel in readyBaseCommandChannels) != ready) {
             LogRepository.getInstance().addAlwaysLog(
                 "INFO [Startup] command_channel=$channel ready=$ready generation=$generation elapsed_ms=" +
@@ -320,7 +346,8 @@ internal fun CommandManager.consumeCommandLogMessages(
 @Suppress("CognitiveComplexMethod")
 internal fun CommandManager.createClientHandler(
     generation: Long,
-    channel: CommandManager.BaseCommandChannel?
+    channel: CommandManager.BaseCommandChannel?,
+    clientToken: Long = 0L
 ): CommandClientHandler = object : CommandClientHandler {
     override fun connected() = Unit
 
@@ -330,12 +357,12 @@ internal fun CommandManager.createClientHandler(
             "[COMMAND_DIAG] channel=${channel?.name ?: "UNKNOWN"} event=disconnected " +
                 "generation=$generation message=${message.orEmpty()} thread=${Thread.currentThread().name}"
         )
-        channel?.let { markBaseCommandHealth(generation, it, ready = false) }
+        channel?.let { markBaseCommandHealth(generation, it, ready = false, clientToken = clientToken) }
         Log.w(CommandManager.TAG, "CommandClient disconnected: $message")
     }
 
     override fun clearLogs() {
-        if (!isCommandSessionActive(generation)) return
+        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         runCatching {
             LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
         }
@@ -344,7 +371,7 @@ internal fun CommandManager.createClientHandler(
     override fun setDefaultLogLevel(level: Int) {}
 
     override fun writeLogs(messageList: LogIterator?) {
-        if (!isCommandSessionActive(generation)) return
+        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         consumeCommandLogMessages(
             messageList,
             notifyObserver = true,
@@ -354,9 +381,9 @@ internal fun CommandManager.createClientHandler(
 
     @Suppress("LongMethod")
     override fun writeStatus(message: StatusMessage?) {
-        if (!isCommandSessionActive(generation)) return
+        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         if (message == null) return
-        channel?.let { markBaseCommandHealth(generation, it, ready = true) }
+        channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         trafficStatusGate.runIfActive {
             try {
                 val snapshot = trafficMonitor.updateTotals(
@@ -372,9 +399,9 @@ internal fun CommandManager.createClientHandler(
     }
 
     override fun writeGroups(groups: OutboundGroupIterator?) {
-        if (!isCommandSessionActive(generation)) return
+        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         if (groups == null) return
-        channel?.let { markBaseCommandHealth(generation, it, ready = true) }
+        channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         try {
             processGroups(groups)
         } catch (e: Exception) {
@@ -388,9 +415,9 @@ internal fun CommandManager.createClientHandler(
     override fun updateClashMode(newMode: String?) {}
 
     override fun writeConnectionEvents(events: ConnectionEvents?) {
-        if (!isCommandSessionActive(generation)) return
+        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         events ?: return
-        channel?.let { markBaseCommandHealth(generation, it, ready = true) }
+        channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         try {
             val eventData = ConnectionTrafficEventReader.read(events)
             if (!events.reset && eventData.isEmpty()) return

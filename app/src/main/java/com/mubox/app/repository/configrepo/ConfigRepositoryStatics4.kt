@@ -320,12 +320,8 @@ internal fun ConfigRepository.Companion.parseDnsOverrideConfig(dnsOverride: Stri
 
 internal fun ConfigRepository.Companion.prepareDnsOverrideForRuntime(config: DnsConfig): DnsConfig? {
     if (config.fakeip != null) return null
-    if (config.servers.orEmpty().any { server ->
-            !server.strategy.isNullOrBlank() || !server.clientSubnet.isNullOrBlank()
-        }
-    ) {
-        return null
-    }
+    // server 级旧字段 strategy/client_subnet 不再整份拒绝 override：
+    // 与订阅路径统一，由 normalizeInjectedDnsServer 清除后继续。
     val servers = runCatching {
         config.servers.orEmpty().map(::normalizeInjectedDnsServer)
     }.getOrNull() ?: return null

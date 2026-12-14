@@ -14,8 +14,11 @@ import (
 // isRealityConfig reports whether the TLS config is a REALITY client config.
 // It is a type assertion to the exported *tls.RealityClientConfig, which only
 // exists when the with_utls tag is enabled (CI always enables it for the
-// Android AAR). A kTLS-wrapped Reality config is not unwrapped here; the App
-// never enables kernel_tx / kernel_rx, so it cannot occur in MuBox.
+// Android AAR). A kTLS-wrapped Reality config is not unwrapped here, so
+// kernel_tx / kernel_rx must not be enabled together with REALITY +
+// XHTTP: the App strips them for that combination in OutboundFixer.fix
+// (subscription JSON may carry them), and a config that bypasses the App
+// generation path would mis-resolve auto mode here.
 func isRealityConfig(config tls.Config) bool {
 	if config == nil {
 		return false

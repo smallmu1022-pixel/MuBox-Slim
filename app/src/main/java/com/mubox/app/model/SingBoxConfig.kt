@@ -45,6 +45,8 @@ data class DnsConfig(
     @SerializedName("final") val finalServer: String? = null,
     @SerializedName("strategy") val strategy: String? = null,
     @SerializedName("disable_cache") val disableCache: Boolean? = null,
+    // 以下四项无 App 设置入口，来源为订阅原始 DNS / 用户 DNS override，
+    // 生成时透传（Part7 baseDnsConfig + applyDnsOverride），勿当死字段删除。
     @SerializedName("disable_expire") val disableExpire: Boolean? = null,
     @SerializedName("independent_cache") val independentCache: Boolean? = null,
     @SerializedName("reverse_mapping") val reverseMapping: Boolean? = null,

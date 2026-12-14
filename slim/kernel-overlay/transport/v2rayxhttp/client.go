@@ -21,8 +21,9 @@
 // REALITY. That is read from the tls.Config passed to NewClient by a type
 // assertion to *tls.RealityClientConfig (exported in sing-box common/tls,
 // built with the with_utls tag that CI always enables). No extra option field
-// is needed for it. A kTLS-wrapped Reality config is not unwrapped here; the
-// App never enables kernel_tx / kernel_rx, so it cannot occur in MuBox.
+// is needed for it. A kTLS-wrapped Reality config is not unwrapped here,
+// so kernel_tx / kernel_rx must not be combined with REALITY + XHTTP:
+// the App strips them for that combination in OutboundFixer.fix.
 package v2rayxhttp
 
 import (
@@ -253,6 +254,29 @@ func hasH2(nextProtos []string) bool {
 	return false
 }
 
+// validateALPN rejects an ALPN list this transport cannot speak
+// (audit 27). The pool only has two TLS transports: http2.Transport
+// (h2) and http.Transport (http/1.1). A list with neither — the
+// realistic case is h3-only, copied from a QUIC node — used to fall
+// through to the http/1.1 transport silently: the server then either
+// negotiates h3 over TCP (which neither transport can speak, so every
+// dial fails obscurely) or no ALPN at all, and the misconfiguration
+// surfaces as a stall instead of a config error. An empty list is
+// fine (it defaults to h2 in newRoundTripperFor), and a list that
+// includes h2 or http/1.1 alongside h3 is fine: over TCP the server
+// picks one of the TCP protocols.
+func validateALPN(nextProtos []string) error {
+	if len(nextProtos) == 0 {
+		return nil
+	}
+	for _, proto := range nextProtos {
+		if proto == http2.NextProtoTLS || proto == "http/1.1" {
+			return nil
+		}
+	}
+	return E.New("xhttp: unsupported ALPN ", strings.Join(nextProtos, ","), ": only h2 / http/1.1 are supported (h3 needs a QUIC transport)")
+}
+
 func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
@@ -265,6 +289,15 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	case ModePacketUp, ModeStreamUp, ModeStreamOne:
 	default:
 		return nil, E.New("xhttp: unsupported mode: " + mode)
+	}
+
+	// Reject an ALPN list with no TCP protocol this transport speaks
+	// (h3-only) up front instead of silently downgrading to the
+	// http/1.1 transport (audit 27).
+	if tlsConfig != nil {
+		if err := validateALPN(tlsConfig.NextProtos()); err != nil {
+			return nil, err
+		}
 	}
 
 	padding, err := parseIntRange(options.XPaddingBytes, defaultPaddingRange)
@@ -503,6 +536,14 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 						return nil, E.Cause(err, "build download_settings tls config")
 					}
 				}
+			}
+		}
+		// The download leg has its own TLS config when a separate
+		// server is configured; hold it to the same ALPN rule
+		// (audit 27) instead of only validating the main leg.
+		if downloadTLSConfig != nil {
+			if err := validateALPN(downloadTLSConfig.NextProtos()); err != nil {
+				return nil, E.Cause(err, "download_settings tls")
 			}
 		}
 		downloadRoundTripper = newRoundTripperFor(downloadTLSConfig)

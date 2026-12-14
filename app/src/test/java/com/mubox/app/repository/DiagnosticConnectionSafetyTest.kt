@@ -119,7 +119,10 @@ class DiagnosticConnectionSafetyTest {
     }
 
     @Test
-    fun fdGuardPollsFrequentlyEnoughToSeeASecondsScaleStorm() {
+    fun fdGuardPollsSlowlyOnlyAtNormalLevelToSaveBattery() {
+        // 耗电修复 #4：NORMAL 水位 30s 采样（整夜 3600 -> 120 次/小时）；
+        // 秒级风暴在下一次采样以 5 分钟增长量/水位比升 WARNING 后，
+        // 1s 采样立即接管（见 fdGuardKeepsOneSecondPollingAtObserveAndWarningLevels）。
         val decision = evaluateFdPressure(
             fdCount = 150,
             fdSoftLimit = 32_768L,
@@ -127,7 +130,8 @@ class DiagnosticConnectionSafetyTest {
             consecutiveHighSamples = 0
         )
 
-        assertTrue(decision.sampleIntervalMs <= 1_000L)
+        assertEquals(FdPressureLevel.NORMAL, decision.level)
+        assertEquals(30_000L, decision.sampleIntervalMs)
     }
 
     @Test

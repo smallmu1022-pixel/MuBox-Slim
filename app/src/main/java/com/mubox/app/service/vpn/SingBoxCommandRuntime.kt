@@ -314,8 +314,18 @@ internal fun SingBoxService.initBackgroundPowerManager() {
         }
         val thresholdMs = settings?.backgroundPowerSavingDelay?.delayMs
             ?: BackgroundPowerSavingDelay.MINUTES_15.delayMs
-        backgroundPowerSavingThresholdMs = thresholdMs
-        backgroundPowerManager.setThreshold(thresholdMs)
+        // A runtime ACTION_UPDATE_SETTING push may have landed while this
+        // read was in flight; that newer value wins over the stale snapshot.
+        if (backgroundPowerSavingThresholdMs == initialThresholdMs) {
+            backgroundPowerSavingThresholdMs = thresholdMs
+            backgroundPowerManager.setThreshold(thresholdMs)
+        } else {
+            Log.i(
+                SingBoxService.TAG,
+                "[PowerSaving] Keeping runtime-pushed threshold " +
+                    "${backgroundPowerSavingThresholdMs}ms over init snapshot ${thresholdMs}ms"
+            )
+        }
         if (settings != null) {
             coreManager.setWakeLockEnabled(settings.acquireWakeLock)
         }

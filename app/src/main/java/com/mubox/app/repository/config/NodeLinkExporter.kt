@@ -80,6 +80,10 @@ object NodeLinkExporter {
                 params.add("downloadSettings=${encodeUrlComponent(gson.toJson(downloadSettings))}")
             }
         }
+        transport.uplinkHTTPMethod?.let { params.add("uplinkHTTPMethod=${encodeUrlComponent(it)}") }
+        transport.sessionIDTable?.let { params.add("sessionIDTable=${encodeUrlComponent(it)}") }
+        transport.sessionIDLength?.let { params.add("sessionIDLength=$it") }
+        transport.hKeepAlivePeriod?.let { params.add("hKeepAlivePeriod=$it") }
         transport.sessionIDPlacement?.let { params.add("sessionIDPlacement=${encodeUrlComponent(it)}") }
         transport.sessionIDKey?.let { params.add("sessionIDKey=${encodeUrlComponent(it)}") }
         transport.seqPlacement?.let { params.add("seqPlacement=${encodeUrlComponent(it)}") }

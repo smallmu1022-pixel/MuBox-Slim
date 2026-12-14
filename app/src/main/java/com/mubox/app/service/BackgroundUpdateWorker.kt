@@ -174,6 +174,35 @@ class BackgroundUpdateWorker(
 
         private val rescheduleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        // Tag encoding the scheduled period, so a later rescheduleAll can
+        // tell "same interval already enqueued" apart from an interval
+        // change without persisting extra state.
+        private fun intervalTag(intervalMinutes: Int): String = "interval:$intervalMinutes"
+
+        /**
+         * True when an active (enqueued/running/blocked) periodic work with
+         * the same interval tag already exists. Re-enqueueing with REPLACE
+         * in that case resets the period from now, so an app that is opened
+         * more often than the interval (e.g. daily opens vs a 24h period)
+         * would starve the worker forever. Unknown/failed lookup returns
+         * false: reschedule rather than silently skip.
+         */
+        private fun hasActiveWorkWithInterval(
+            workManager: WorkManager,
+            intervalMinutes: Int
+        ): Boolean {
+            val workInfos = runCatching {
+                workManager.getWorkInfosForUniqueWork(WORK_NAME).get()
+            }.getOrNull() ?: return false
+            return workInfos.any { info ->
+                info.state in setOf(
+                    WorkInfo.State.ENQUEUED,
+                    WorkInfo.State.RUNNING,
+                    WorkInfo.State.BLOCKED
+                ) && intervalTag(intervalMinutes) in info.tags
+            }
+        }
+
         /**
          * 同步调用点（设置变更、配置增删改）用的重算入口：不直接入队，
          * 后台按最新配置 + 设置重算单一合并窗口。
@@ -228,6 +257,13 @@ class BackgroundUpdateWorker(
                 }
 
                 val workManager = WorkManager.getInstance(appContext)
+                // Same interval already scheduled: keep the existing period
+                // (KEEP semantics for the unchanged case). Only an interval
+                // change, a missing/finished work, or an unknown lookup
+                // falls through to REPLACE below.
+                if (hasActiveWorkWithInterval(workManager, intervalMinutes)) {
+                    return@withContext
+                }
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
@@ -241,6 +277,7 @@ class BackgroundUpdateWorker(
                     TimeUnit.MINUTES
                 )
                     .addTag(TAG)
+                    .addTag(intervalTag(intervalMinutes))
                     .setConstraints(constraints)
                     .setBackoffCriteria(
                         BackoffPolicy.LINEAR,

@@ -203,7 +203,9 @@ class ConfigRepositoryRoutingP1Test {
             listOf("cn", "private")
         )
 
-        assertEquals(listOf("cn", "private"), rule?.geosite)
+        // DNS 规则 geosite 字段已被内核移除，生成侧转 rule_set 形式。
+        assertEquals(listOf("geosite-cn", "geosite-private"), rule?.ruleSet)
+        assertEquals(null, rule?.geosite)
     }
 
     @Test

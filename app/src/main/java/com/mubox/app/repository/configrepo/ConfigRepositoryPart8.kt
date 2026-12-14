@@ -383,6 +383,7 @@ internal fun ConfigRepository.buildRunOutbounds(
         val resolution = ConfigRepository.resolveRuntimeOutboundDependencies(
             rootReferences = crossProfileRoots.values.toList(),
             reservedTags = existingTags,
+            latencyTestUrl = settings.latencyTestUrl,
             isProtectedReference = { sourceProfileId, reference ->
                 MeteredNodeConfigGuard.isProtectedNodeReference(
                     sourceProfileId = sourceProfileId,

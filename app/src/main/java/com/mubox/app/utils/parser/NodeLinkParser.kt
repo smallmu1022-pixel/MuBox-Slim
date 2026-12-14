@@ -112,6 +112,13 @@ class NodeLinkParser(internal val gson: Gson) {
             is Number -> raw.toLong()
             else -> raw?.toString()?.toLongOrNull()
         }
+        // Link params use Xray camelCase names; snake_case (the sing-box /
+        // Go overlay JSON name) is accepted as an alias so a value copied
+        // from a JSON config still parses instead of being silently dropped.
+        fun stringValue(camelName: String, snakeName: String): String? =
+            (value(camelName) ?: value(snakeName))?.toString()?.takeIf { it.isNotBlank() }
+        fun intValue(camelName: String, snakeName: String): Int? =
+            longValue(camelName)?.toInt() ?: longValue(snakeName)?.toInt()
 
         // G4/G5 downloadSettings：链接参数名用 Xray 的字段名
         // downloadSettings，值是 XHTTPDownloadSettings 的 JSON（导出
@@ -155,6 +162,10 @@ class NodeLinkParser(internal val gson: Gson) {
             noGRPCHeader = parseBooleanFlag(value("noGRPCHeader")?.toString()),
             noSSEHeader = parseBooleanFlag(value("noSSEHeader")?.toString()),
             downloadSettings = downloadSettings,
+            uplinkHTTPMethod = stringValue("uplinkHTTPMethod", "uplink_http_method"),
+            sessionIDTable = stringValue("sessionIDTable", "session_id_table"),
+            sessionIDLength = intValue("sessionIDLength", "session_id_length"),
+            hKeepAlivePeriod = intValue("hKeepAlivePeriod", "h_keep_alive_period"),
             // G6 placement / G10 obfs：参数名用 Xray config.proto 的
             // 字段名（camelCase）。值不合规不由这里拦，内核
             // NewClient 校验时报出来。

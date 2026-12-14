@@ -893,16 +893,43 @@ internal fun ConfigRepository.deduplicateTags(config: SingBoxConfig): SingBoxCon
     return normalizedConfig.copy(outbounds = newOutbounds)
 }
 
-internal fun ConfigRepository.findAvailablePort(startPort: Int): Int {
-    for (port in startPort until startPort + 100) {
-        try {
-            java.net.ServerSocket(port).use {
-                return port
-            }
-        } catch (_: Exception) {
+/**
+ * 在 [startPort, startPort+attempts) 内选第一个可用端口；全被占用（或
+ * 起始端口非法）时改用系统分配的临时端口。旧实现全占用时返回已知被占
+ * 的 startPort，调用方拿着它写进配置，核心随后绑定失败。临时端口也
+ * 拿不到时由 [ephemeralPort] 抛错，不再返回假端口。
+ */
+internal fun selectAvailablePort(
+    startPort: Int,
+    attempts: Int = 100,
+    isPortFree: (Int) -> Boolean,
+    ephemeralPort: () -> Int
+): Int {
+    if (startPort in 1..65535) {
+        val endExclusive = minOf(startPort + attempts, 65536)
+        for (port in startPort until endExclusive) {
+            if (isPortFree(port)) return port
         }
     }
-    return startPort
+    val ephemeral = ephemeralPort()
+    require(ephemeral in 1..65535) { "No available port (startPort=$startPort)" }
+    return ephemeral
+}
+
+internal fun ConfigRepository.findAvailablePort(startPort: Int): Int {
+    return selectAvailablePort(
+        startPort = startPort,
+        isPortFree = { port ->
+            try {
+                java.net.ServerSocket(port).use { true }
+            } catch (_: java.io.IOException) {
+                false
+            }
+        },
+        ephemeralPort = {
+            java.net.ServerSocket(0).use { it.localPort }
+        }
+    )
 }
 
 internal fun ConfigRepository.cleanup() {

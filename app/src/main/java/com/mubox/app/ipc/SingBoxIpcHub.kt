@@ -102,8 +102,32 @@ internal fun resolveUpdatedRuntimeLastError(
     previousError: String
 ): String = explicitError ?: if (state == ServiceState.STARTING) "" else previousError
 
+/**
+ * 落盘触发键：覆盖全部安全相关字段，任一变化都立即落盘，不等心跳落盘。
+ * 刻意不含 generation/updatedAtElapsedMs/rootFdCount 等高频变化字段，
+ * 否则每次心跳都会触发写盘。字段扩围后心跳落盘间隔才能安全拉到 5 分钟。
+ */
 internal fun VpnStateStore.RuntimeStateSnapshot.persistenceKey(): String =
-    "$stateOrdinal:${readiness.status}:$lastError:$manuallyStopped:$activeLabel"
+    "$stateOrdinal:${readiness.status}:$lastError:$manuallyStopped:$activeLabel:" +
+        "${readiness.tunEstablished}:${readiness.systemVpnTransport}:" +
+        "${readiness.systemVpnOwnerStatus}:${readiness.coreReady}:${readiness.selectorReady}:" +
+        "${readiness.recoveryActive}:${readiness.routingScope}:${readiness.lockdownStatus}:" +
+        "${readiness.foreignVpnDetected}:${readiness.ownedVpnNetworkLost}:" +
+        "${readiness.ownedVpnNetworkHandle}:${readiness.observedVpnNetworkHandle}:" +
+        "${readiness.rootPid}:${readiness.rootRuntimeSessionId}:${readiness.rootRuleRevision}:" +
+        "${readiness.rootRoutingGeneration}:${readiness.rootConfigSha256}:" +
+        "${readiness.rootSidecarSha256}:${readiness.rootStaticPlanSha256}:" +
+        "${readiness.rootAppRoutingSha256}:${readiness.rootResolvedPlanSha256}:" +
+        "${readiness.rootWatchdogReady}:${readiness.rootRulesInstalled}:" +
+        "${readiness.vpnSessionId}"
+
+/** 省电模式（熄屏/后台 15 分钟后）心跳降到 30s；正常 5s 不变。 */
+internal fun readinessHeartbeatIntervalMs(powerSaving: Boolean): Long =
+    if (powerSaving) {
+        DataPlaneReadinessSnapshot.POWER_SAVING_HEARTBEAT_INTERVAL_MS
+    } else {
+        DataPlaneReadinessSnapshot.HEARTBEAT_INTERVAL_MS
+    }
 
 @Suppress("TooManyFunctions")
 object SingBoxIpcHub {
@@ -253,14 +277,33 @@ object SingBoxIpcHub {
 
     private fun startReadinessHeartbeat() {
         if (!heartbeatStarted.compareAndSet(false, true)) return
-        broadcastScheduler.scheduleWithFixedDelay(
+        scheduleNextReadinessHeartbeat()
+    }
+
+    /**
+     * 自调度而非 scheduleWithFixedDelay：每轮按当前省电状态选下一轮间隔，
+     * 进/出省电后至多一个旧周期就切换到新间隔。powerManager 只在 VPN
+     * 服务初始化时注入，Proxy/Root 模式恒为正常 5s（与旧行为一致）。
+     * 退出省电时已排的 30s 一轮不会提前，但新鲜度窗口 65s 覆盖得住，
+     * 且状态变化本身是事件驱动推送，不依赖心跳。
+     */
+    private fun scheduleNextReadinessHeartbeat() {
+        val intervalMs = readinessHeartbeatIntervalMs(powerManager?.isPowerSaving == true)
+        broadcastScheduler.schedule(
             {
-                if (currentLiveCoreState() != null) {
-                    updateReadiness { it }
+                try {
+                    if (currentLiveCoreState() != null) {
+                        updateReadiness { it }
+                    }
+                } catch (t: Throwable) {
+                    // 旧 scheduleWithFixedDelay 下一次异常会让心跳永久停摆；
+                    // 这里记录后照常排下一轮。
+                    Log.e(TAG, "Readiness heartbeat failed", t)
+                } finally {
+                    scheduleNextReadinessHeartbeat()
                 }
             },
-            DataPlaneReadinessSnapshot.HEARTBEAT_INTERVAL_MS,
-            DataPlaneReadinessSnapshot.HEARTBEAT_INTERVAL_MS,
+            intervalMs,
             TimeUnit.MILLISECONDS
         )
     }
@@ -532,7 +575,8 @@ object SingBoxIpcHub {
             scheduleBroadcastIfNeededLocked()
         }
         val now = SystemClock.elapsedRealtime()
-        // 节点确认也依赖持久快照，不能等到下一次 30 秒心跳才写入。
+        // 节点确认也依赖持久快照：persistenceKey 含 activeLabel 与全部
+        // 安全字段，变化即写，不能等到下一次心跳落盘（5 分钟）才写入。
         val safetyKey = snapshot.persistenceKey()
         if (safetyKey != lastPersistedSafetyKey ||
             now - lastPersistedAtMs.get() >= DataPlaneReadinessSnapshot.PERSIST_HEARTBEAT_INTERVAL_MS

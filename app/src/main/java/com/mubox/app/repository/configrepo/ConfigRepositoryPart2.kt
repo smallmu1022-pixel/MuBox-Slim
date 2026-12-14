@@ -845,6 +845,9 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 )
                 break
             }
+        } catch (e: CancellationException) {
+            // 取消不吞：不记 UA 失败、不再试下一个 UA，直接上抛。
+            throw e
         } catch (e: Exception) {
             lastError = e
             if (ConfigRepository.shouldRecordSubscriptionNetworkFailure(e)) {
@@ -901,6 +904,8 @@ internal suspend fun ConfigRepository.importFromSubscription(
                     )
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(ConfigRepository.TAG, "Subscription fetch failed", e)
             return@withContext Result.failure(e)
@@ -959,6 +964,10 @@ internal suspend fun ConfigRepository.importFromSubscription(
         onProgress(context.getString(R.string.profiles_import_success, nodes.size.toString()))
 
         Result.success(profile)
+    } catch (e: CancellationException) {
+        // 取消也要清掉半成品临时文件，但不把取消包装成 Result.failure。
+        profileId?.let { rollbackTransientProfileFile(it) }
+        throw e
     } catch (e: Exception) {
         profileId?.let { rollbackTransientProfileFile(it) }
         Log.e(ConfigRepository.TAG, "Subscription import failed", e)

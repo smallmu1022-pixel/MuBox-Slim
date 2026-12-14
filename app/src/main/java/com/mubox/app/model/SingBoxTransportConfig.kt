@@ -99,7 +99,12 @@ data class TlsConfig(
 data class EchConfig(
     @SerializedName("enabled") val enabled: Boolean? = null,
     @SerializedName("query_server_name") val queryServerName: String? = null,
-    @Transient val dnsServer: String? = null,
+    // App-internal: DNS server (address/URL) used to fetch this node's ECH
+    // HTTPS/SVCB records. Persisted with the profile so it survives restart;
+    // stripInternalMetadata nulls it before the runtime config reaches the
+    // kernel (sing-box ech options have no dns_server field), and
+    // buildRunDns turns it into a dedicated dns-ech-* server + rule.
+    @SerializedName("dns_server") val dnsServer: String? = null,
     @SerializedName("pq_signature_schemes_enabled") val pqSignatureSchemesEnabled: Boolean? = null,
     @SerializedName("dynamic_record_sizing_disabled") val dynamicRecordSizingDisabled: Boolean? = null,
     @JsonAdapter(StringListJsonAdapter::class)
@@ -160,6 +165,15 @@ data class TransportConfig(
     @SerializedName("no_sse_header") val noSSEHeader: Boolean? = null,
     @SerializedName("download_settings") val downloadSettings: XHTTPDownloadSettings? = null,
     @SerializedName("sc_stream_up_server_secs") val scStreamUpServerSecs: String? = null,
+    // XHTTP upload/session options, mirroring the Go overlay
+    // option.V2RayXHTTPOptions JSON names exactly
+    // (slim/kernel-overlay/option/v2ray_transport.go). Null = kernel/Xray
+    // default (POST upload, UUID session id, 45s H2 keep-alive).
+    @SerializedName("uplink_http_method") val uplinkHTTPMethod: String? = null,
+    @SerializedName("session_id_table") val sessionIDTable: String? = null,
+    @SerializedName("session_id_length") val sessionIDLength: Int? = null,
+    // Negative disables the H2 keep-alive health check (Go overlay).
+    @SerializedName("h_keep_alive_period") val hKeepAlivePeriod: Int? = null,
     // G6 placement (Xray config.proto: sessionIDPlacement / sessionIDKey /
     // seqPlacement / seqKey / uplinkDataPlacement / uplinkDataKey).
     // Null = Xray default (session / seq: path; uplink data: body).

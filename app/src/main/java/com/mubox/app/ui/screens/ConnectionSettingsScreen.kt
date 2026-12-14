@@ -39,6 +39,7 @@ import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.utils.LocalNetworkPermission
 import com.mubox.app.viewmodel.SettingsViewModel
 import com.mubox.app.model.BackgroundPowerSavingDelay
+import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
 
 @Suppress("CognitiveComplexMethod", "LongMethod")
@@ -172,19 +173,33 @@ fun ConnectionSettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                // ROOT transparent mode builds no mixed inbound, so the
+                // proxy port / LAN exposure have nothing to apply to there.
+                val mixedInboundSupported =
+                    settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.ROOT_TRANSPARENT
                 StandardCard {
                     EditableTextItem(
                         title = stringResource(R.string.connection_settings_proxy_port),
-                        subtitle = stringResource(R.string.connection_settings_proxy_port_subtitle),
+                        subtitle = if (mixedInboundSupported) {
+                            stringResource(R.string.connection_settings_proxy_port_subtitle)
+                        } else {
+                            stringResource(R.string.settings_mode_root_no_mixed_inbound_subtitle)
+                        },
                         value = settings.proxyPort.toString(),
+                        enabled = mixedInboundSupported,
                         onValueChange = {
                             it.toIntOrNull()?.let { port -> settingsViewModel.updateProxyPort(port) }
                         }
                     )
                     SettingSwitchItem(
                         title = stringResource(R.string.connection_settings_allow_lan),
-                        subtitle = stringResource(R.string.connection_settings_allow_lan_subtitle),
+                        subtitle = if (mixedInboundSupported) {
+                            stringResource(R.string.connection_settings_allow_lan_subtitle)
+                        } else {
+                            stringResource(R.string.settings_mode_root_no_mixed_inbound_subtitle)
+                        },
                         checked = settings.allowLan,
+                        enabled = mixedInboundSupported,
                         onCheckedChange = { enabled ->
                             if (!enabled) {
                                 settingsViewModel.updateAllowLan(false)
@@ -194,12 +209,6 @@ fun ConnectionSettingsScreen(
                                 localNetworkPermissionLauncher.launch(LocalNetworkPermission.requiredPermissions())
                             }
                         }
-                    )
-                    SettingSwitchItem(
-                        title = stringResource(R.string.connection_settings_append_http_proxy),
-                        subtitle = stringResource(R.string.connection_settings_append_http_proxy_subtitle),
-                        checked = settings.appendHttpProxy,
-                        onCheckedChange = { settingsViewModel.updateAppendHttpProxy(it) }
                     )
                 }
 

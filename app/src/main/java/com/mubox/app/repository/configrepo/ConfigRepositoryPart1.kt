@@ -798,7 +798,8 @@ internal fun ConfigRepository.buildMeteredSafeLatencyOutbounds(
     profileId: String,
     config: SingBoxConfig,
     protectedNodeIds: Set<String>,
-    allowedProtectedNodeId: String? = null
+    allowedProtectedNodeId: String? = null,
+    latencyTestUrl: String? = null
 ): List<Outbound> {
     // WireGuard 在 sing-box 1.13 仅为 endpoint；延迟 runtime 仍保留逻辑 outbound 供节点匹配与探测
     val rawOutbounds = ConfigRepository.buildLatencyRuntimeOutbounds(config) { outbound ->
@@ -807,6 +808,7 @@ internal fun ConfigRepository.buildMeteredSafeLatencyOutbounds(
     return ConfigRepository.resolveLatencyRuntimeDetours(
         sourceProfileId = profileId,
         sourceOutbounds = rawOutbounds,
+        latencyTestUrl = latencyTestUrl,
         isProtectedReference = { referenceProfileId, reference ->
             MeteredNodeConfigGuard.isProtectedNodeReference(
                 sourceProfileId = referenceProfileId,
@@ -836,7 +838,8 @@ internal fun ConfigRepository.buildLatencyRuntimeContext(
         profileId = profileId,
         config = config,
         protectedNodeIds = protectedNodeIds,
-        allowedProtectedNodeId = allowedProtectedNodeId
+        allowedProtectedNodeId = allowedProtectedNodeId,
+        latencyTestUrl = settings.latencyTestUrl
     )
     val dnsOverrideConfig = parseDnsOverride(_profiles.value.find { it.id == profileId }?.dnsOverride)
     val dnsProtectionViolations = dnsOverrideConfig?.let { overrideConfig ->

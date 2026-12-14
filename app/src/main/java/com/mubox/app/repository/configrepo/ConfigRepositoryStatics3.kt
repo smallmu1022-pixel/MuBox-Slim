@@ -868,6 +868,94 @@ internal fun ConfigRepository.Companion.buildEchDnsRules(outbounds: List<Outboun
     )
 }
 
+/**
+ * ECH query routing that actually uses each node's ech.dns_server.
+ *
+ * Nodes whose ECH config names a DNS server get a dedicated direct
+ * dns-ech-N server (no detour: the HTTPS/SVCB lookup must not depend on
+ * the proxy outbound that itself needs the ECH config) and their
+ * query_server_name routes to it. Nodes without one fall back to
+ * [fallbackServerTag] (bootstrap), as before. An unparseable dns_server
+ * value also falls back instead of failing config generation or silently
+ * dropping the rule. Returns (servers to add, rules to add); the
+ * blockQuic predefined rule stays last, matching
+ * buildEchAwareHttpsSvcbDnsRules.
+ */
+internal fun ConfigRepository.Companion.buildEchDnsServersAndRules(
+    blockQuic: Boolean,
+    outbounds: List<Outbound>,
+    fallbackServerTag: String
+): Pair<List<DnsServer>, List<DnsRule>> {
+    // query_server_name -> dns_server address (first non-blank wins for a
+    // name shared by several nodes; deterministic in outbound order).
+    val addressByQueryName = linkedMapOf<String, String?>()
+    outbounds.forEach { outbound ->
+        val ech = outbound.tls?.ech ?: return@forEach
+        val queryName = ech.queryServerName?.trim()?.takeIf(String::isNotBlank) ?: return@forEach
+        val address = ech.dnsServer?.trim()?.takeIf(String::isNotBlank)
+        val existing = addressByQueryName[queryName]
+        if (queryName !in addressByQueryName || (existing == null && address != null)) {
+            addressByQueryName[queryName] = address
+        }
+    }
+    if (addressByQueryName.isEmpty()) {
+        val hasEchOutbound = outbounds.any { it.tls?.ech?.enabled == true }
+        val rules = if (blockQuic && hasEchOutbound) {
+            listOf(
+                DnsRule(
+                    queryType = listOf("HTTPS", "SVCB"),
+                    action = "predefined",
+                    rcode = JsonPrimitive("NOERROR")
+                )
+            )
+        } else {
+            emptyList()
+        }
+        return emptyList<DnsServer>() to rules
+    }
+
+    val servers = mutableListOf<DnsServer>()
+    val tagByAddress = linkedMapOf<String, String>()
+    fun serverTagFor(address: String?): String {
+        if (address == null) return fallbackServerTag
+        tagByAddress[address]?.let { return it }
+        val tag = "dns-ech-${tagByAddress.size + 1}"
+        val server = runCatching {
+            buildDnsServer(
+                address = address,
+                tag = tag,
+                domainResolver = buildDnsResolverForAddress(address)
+            )
+        }.getOrNull() ?: return fallbackServerTag
+        tagByAddress[address] = tag
+        servers.add(server)
+        return tag
+    }
+
+    val namesByServerTag = linkedMapOf<String, MutableList<String>>()
+    addressByQueryName.forEach { (queryName, address) ->
+        namesByServerTag.getOrPut(serverTagFor(address)) { mutableListOf() }.add(queryName)
+    }
+    val rules = namesByServerTag.map { (serverTag, queryNames) ->
+        DnsRule(
+            action = "route",
+            domain = queryNames.distinct(),
+            queryType = listOf("HTTPS", "SVCB"),
+            server = serverTag
+        )
+    }.toMutableList()
+    if (blockQuic && outbounds.any { it.tls?.ech?.enabled == true }) {
+        rules.add(
+            DnsRule(
+                queryType = listOf("HTTPS", "SVCB"),
+                action = "predefined",
+                rcode = JsonPrimitive("NOERROR")
+            )
+        )
+    }
+    return servers to rules
+}
+
 internal fun ConfigRepository.Companion.buildDnsRouteToDirect(
     serverTag: String,
     rule: DnsRule
@@ -921,7 +1009,16 @@ internal fun ConfigRepository.Companion.buildCustomDnsRuleMatcher(type: RuleType
         RuleType.DOMAIN -> DnsRule(domain = values)
         RuleType.DOMAIN_SUFFIX -> DnsRule(domainSuffix = values)
         RuleType.DOMAIN_KEYWORD -> DnsRule(domainKeyword = values)
-        RuleType.GEOSITE -> DnsRule(geosite = values)
+        // 内核已移除 DNS 规则 geosite 字段（sanitize 会整条丢弃），转成
+        // rule_set 形式：cn -> geosite-cn，与默认规则集 tag 对齐；
+        // 规则集未启用/未下载时 sanitize 按 availableRuleSetTags 丢弃并在
+        // Part7 打日志，不再生成必被丢的 geosite 规则。
+        RuleType.GEOSITE -> DnsRule(
+            ruleSet = values.map { value ->
+                val name = value.trim().removePrefix("geosite:")
+                if (name.startsWith("geosite-")) name else "geosite-$name"
+            }.distinct()
+        )
         else -> null
     }
 }
@@ -1027,6 +1124,9 @@ internal fun ConfigRepository.Companion.normalizeInjectedDnsServer(server: DnsSe
         addressResolver = null,
         addressStrategy = null,
         addressFallbackDelay = null,
+        // 旧格式 server 级 client_subnet/strategy 内核新格式不支持，
+        // 统一在此清除（订阅与 DNS override 两条路径同一口径，
+        // override 不再因这两个字段整份被拒）。
         clientSubnet = null,
         strategy = null
     )

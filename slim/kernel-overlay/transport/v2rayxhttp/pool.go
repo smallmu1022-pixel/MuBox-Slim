@@ -174,6 +174,14 @@ type transportPool struct {
 	// making the stop one-shot.
 	maintainerStop chan struct{}
 	maintainerDone chan struct{}
+	// lastReprobeAt is when the maintainer last dispatched a re-probe
+	// of a warm entry (audit 30). Re-probes are budgeted to at most
+	// one per xmuxMaintainInterval across the whole pool: previously
+	// every idle warm entry was re-probed in the same pass, so one
+	// network blip could fail all three probes at once and retire
+	// the entire warm pool, forcing three cold handshakes on
+	// recovery. Guarded by mu.
+	lastReprobeAt time.Time
 }
 
 func newTransportPool(ctx context.Context, newTransport func() http.RoundTripper, warm func(*http.Client) error) *transportPool {
@@ -263,6 +271,9 @@ func (p *transportPool) warmEntry(entry *poolEntry) {
 
 	p.mu.Lock()
 	entry.warming = false
+	// The probe is a real request on the connection; charge the
+	// entry's request budget (audit 30) whether it succeeded or not.
+	entry.requests++
 	if err != nil {
 		p.mu.Unlock()
 		log.DebugContext(context.Background(), "xhttp: pool warm failed, entry: ", entry.id, ", err: ", err)
@@ -283,8 +294,12 @@ func (p *transportPool) warmEntry(entry *poolEntry) {
 // failed re-probe IS evidence the established connection died — the
 // entry was alive, now the probe cannot complete — so it is dropped
 // and a replacement is warmed. A storm can still retire a healthy
-// entry this way, but two warm siblings remain, and the replacement
-// is warmed in the background.
+// entry this way, but maintainOnce budgets re-probes to one entry per
+// interval (audit 30), so two warm siblings remain and the
+// replacement is warmed in the background. The probe also charges the
+// entry's request budget: it is a real HTTP request on the H2
+// connection, and previously probe traffic was free, so an entry kept
+// alive only by probes never spent the budget Xmux rotation assumes.
 func (p *transportPool) reprobeEntry(entry *poolEntry) {
 	p.mu.Lock()
 	if p.closed || p.contextDone() || p.warm == nil || !entry.warm || entry.warming || entry.broken {
@@ -298,6 +313,7 @@ func (p *transportPool) reprobeEntry(entry *poolEntry) {
 
 	p.mu.Lock()
 	entry.warming = false
+	entry.requests++
 	if err != nil {
 		entry.broken = true
 		p.mu.Unlock()
@@ -389,8 +405,24 @@ func (p *transportPool) maintainLoop(stop <-chan struct{}, done chan<- struct{})
 }
 
 // maintainOnce does one maintainer pass: prune, top up to
-// poolMaxEntries, warm cold entries, re-probe warm entries. Warming
-// and probing run in the background (no lock held during I/O).
+// poolMaxEntries, warm cold entries, and re-probe at most ONE warm
+// entry. Warming and probing run in the background (no lock held
+// during I/O).
+//
+// The one-re-probe budget (audit 30) is the fix for whole-pool
+// retirement: re-probing all three idle warm entries in one pass
+// meant a single network blip (WiFi roam, NAT reset) failed all
+// three probes together and retired the entire warm pool. Now the
+// idlest warm entry is probed, at most once per
+// xmuxMaintainInterval across all passes (top-up passes triggered by
+// a retirement cannot chain into probing the next sibling seconds
+// later), so a blip costs at most one entry and the survivors stay
+// warm. Each entry is still probed roughly every
+// poolMaxEntries intervals when idle — the H2 ReadIdleTimeout ping
+// (45 s) covers liveness and NAT freshness in between, so the probe
+// is a backstop, not the only keepalive. Cold-entry warming is
+// unchanged (pre-warming all entries is deliberate; see audit 25,
+// explicitly not changed).
 func (p *transportPool) maintainOnce() {
 	p.mu.Lock()
 	if p.closed || p.contextDone() {
@@ -399,13 +431,17 @@ func (p *transportPool) maintainOnce() {
 	}
 	now := time.Now()
 	p.pruneLocked(now)
-	var cold, warmEntries []*poolEntry
+	var cold []*poolEntry
+	var reprobe *poolEntry
 	for len(p.entries) < poolMaxEntries {
 		e := newPoolEntry(p.nextID, p.newTransport, now)
 		p.nextID++
 		p.entries = append(p.entries, e)
 		cold = append(cold, e)
 	}
+	// Re-probe budget: at most one dispatch per maintain interval,
+	// however often maintainOnce runs (ticker + top-ups).
+	reprobeDue := p.lastReprobeAt.IsZero() || now.Sub(p.lastReprobeAt) >= xmuxMaintainInterval
 	for _, e := range p.entries {
 		if e.warm {
 			// Re-probe only a warm entry that has been idle for a
@@ -414,20 +450,26 @@ func (p *transportPool) maintainOnce() {
 			// re-probing it adds no information — only the risk of
 			// a false retirement if the probe itself hits a blip.
 			// An idle entry needs the probe (keepalive + death
-			// check) because nothing else exercises it.
-			if now.Sub(e.lastUsed) > xmuxMaintainInterval {
-				warmEntries = append(warmEntries, e)
+			// check) because nothing else exercises it. Among the
+			// idle warm entries only the idlest is probed this
+			// pass (audit 30, see above).
+			if reprobeDue && now.Sub(e.lastUsed) > xmuxMaintainInterval &&
+				(reprobe == nil || e.lastUsed.Before(reprobe.lastUsed)) {
+				reprobe = e
 			}
 		} else {
 			cold = append(cold, e)
 		}
 	}
+	if reprobe != nil {
+		p.lastReprobeAt = now
+	}
 	p.mu.Unlock()
 	for _, e := range cold {
 		go p.warmEntry(e)
 	}
-	for _, e := range warmEntries {
-		go p.reprobeEntry(e)
+	if reprobe != nil {
+		go p.reprobeEntry(reprobe)
 	}
 }
 

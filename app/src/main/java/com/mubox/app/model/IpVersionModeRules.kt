@@ -15,6 +15,19 @@ fun IpVersionMode.autoDnsStrategy(): String {
     }
 }
 
+/**
+ * Single-stack modes silently override every DNS strategy selector in
+ * resolveDnsStrategy below. UI uses this to grey those selectors out and
+ * label the strategy that actually takes effect; null in dual-stack modes,
+ * where the user's selection is honoured.
+ */
+val IpVersionMode.forcedDnsStrategy: DnsStrategy?
+    get() = when (this) {
+        IpVersionMode.IPV4_ONLY -> DnsStrategy.ONLY_IPV4
+        IpVersionMode.IPV6_ONLY -> DnsStrategy.ONLY_IPV6
+        IpVersionMode.DUAL_STACK, IpVersionMode.PREFER_IPV6 -> null
+    }
+
 fun IpVersionMode.resolveDnsStrategy(strategy: DnsStrategy): String {
     return when (this) {
         IpVersionMode.IPV4_ONLY -> "ipv4_only"

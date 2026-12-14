@@ -14,9 +14,21 @@ import kotlinx.coroutines.flow.*
 internal fun ConfigRepository.buildOutboundForRuntime(outbound: Outbound): Outbound? =
     OutboundFixer.buildForRuntime(context, outbound)
 
-internal fun ConfigRepository.stripInternalMetadata(config: SingBoxConfig): SingBoxConfig {
+internal fun ConfigRepository.stripInternalMetadata(config: SingBoxConfig): SingBoxConfig =
+    stripRuntimeInternalMetadata(config)
+
+internal fun ConfigRepository.stripInternalMetadata(outbound: Outbound): Outbound =
+    stripRuntimeInternalMetadata(outbound)
+
+/**
+ * 运行 JSON 前的统一剥离（正式运行与测速共用同一实现，避免两套口径漂移）：
+ * 内部字段 detours、ECH dns_server、分组 detour 不进 JSON；
+ * 旧格式 proxies 与订阅透传的 services/ntp/certificate 一律置 null，
+ * 否则未知/未受控顶层字段直达内核（ssmapi 等 service 可被订阅带起）。
+ */
+internal fun stripRuntimeInternalMetadata(config: SingBoxConfig): SingBoxConfig {
     val runtimeOutbounds = ConfigRepository.applyDefaultOutboundDomainResolver(
-        config.outbounds.orEmpty().map { stripInternalMetadata(it) },
+        config.outbounds.orEmpty().map { stripRuntimeInternalMetadata(it) },
         ConfigRepository.DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG
     )
     val runtimeDnsServers = config.dns?.servers.orEmpty().mapNotNull { server ->
@@ -36,21 +48,30 @@ internal fun ConfigRepository.stripInternalMetadata(config: SingBoxConfig): Sing
         dns = runtimeDns,
         outbounds = runtimeOutbounds,
         endpoints = config.endpoints?.map(ConfigRepository::normalizeEndpointDomainResolverForRuntime),
-        proxies = config.proxies?.let { proxies ->
-            ConfigRepository.applyDefaultOutboundDomainResolver(
-                proxies.map { stripInternalMetadata(it) },
-                ConfigRepository.DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG
-            )
-        }
+        ntp = null,
+        certificate = null,
+        services = null,
+        proxies = null
     )
 }
 
-internal fun ConfigRepository.stripInternalMetadata(outbound: Outbound): Outbound {
+internal fun stripRuntimeInternalMetadata(outbound: Outbound): Outbound {
     // detours 是 App 内部多选存储字段，运行配置生成时已展开为 urltest 组，
-    // 绝不能带进 sing-box 配置 JSON。
-    val stripped = if (outbound.detours != null) outbound.copy(detours = null) else outbound
+    // 绝不能带进 sing-box 配置 JSON。selector/urltest 的 detour 内核不支持
+    // （分组无 dial 字段），生成侧保留引用供拉入/校验，JSON 边界在此剥离，
+    // 避免存量分组前置让 checkConfig/启动直接失败。
+    val isGroup = outbound.type == "selector" || outbound.type == "urltest" ||
+        outbound.type == "url-test"
+    var stripped = outbound
+    if (stripped.detours != null || (isGroup && stripped.detour != null)) {
+        stripped = stripped.copy(
+            detours = null,
+            detour = if (isGroup) null else stripped.detour
+        )
+    }
     val tls = stripped.tls ?: return stripped
     val ech = tls.ech ?: return stripped
+    if (ech.dnsServer == null) return stripped
     return stripped.copy(tls = tls.copy(ech = ech.copy(dnsServer = null)))
 }
 

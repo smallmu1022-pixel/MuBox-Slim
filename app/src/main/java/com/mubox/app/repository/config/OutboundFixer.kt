@@ -19,31 +19,28 @@ object OutboundFixer {
     private const val TAG = "OutboundFixer"
     // B2：fallback_delay 默认 "100ms"（抄 OwnBox）：多地址竞速更快；节点自带值优先。
     private const val DEFAULT_FALLBACK_DELAY = "100ms"
-    @Volatile private var cachedTcpKeepAliveEnabled: Boolean? = null
-    @Volatile private var cachedTcpKeepAliveInterval: String? = null
-    @Volatile private var cachedConnectTimeout: String? = null
-
+    /**
+     * Read the dial settings fresh on every runtime build. The previous
+     * process-lifetime cache meant toggling tcpKeepAlive / changing the
+     * interval or connect timeout in Settings never took effect until the
+     * app process restarted. SettingsRepository.settings is a StateFlow,
+     * so reading .value here is cheap and always current.
+     *
+     * connectTimeout is independent of tcpKeepAlive: it is a dial timeout,
+     * not a keep-alive parameter, so it is applied even when keep-alive
+     * is off (previously it silently fell back to StartupManager's
+     * hardcoded 5s patch in that case).
+     */
     private fun getTcpKeepAliveConfig(context: android.content.Context): Triple<Boolean, String?, String?> {
-        cachedTcpKeepAliveEnabled?.let { enabled ->
-            return Triple(enabled, cachedTcpKeepAliveInterval, cachedConnectTimeout)
+        val settings = SettingsRepository.getInstance(context).settings.value
+        val enabled = settings.tcpKeepAliveEnabled
+        val interval = if (enabled && settings.tcpKeepAliveInterval > 0) {
+            "${settings.tcpKeepAliveInterval}s"
+        } else {
+            null
         }
-
-        synchronized(this) {
-            cachedTcpKeepAliveEnabled?.let { enabled ->
-                return Triple(enabled, cachedTcpKeepAliveInterval, cachedConnectTimeout)
-            }
-
-            val settings = SettingsRepository.getInstance(context).settings.value
-            val enabled = settings.tcpKeepAliveEnabled
-            val interval = if (enabled) "${settings.tcpKeepAliveInterval}s" else null
-            val timeout = if (enabled) "${settings.connectTimeout}s" else null
-
-            cachedTcpKeepAliveEnabled = enabled
-            cachedTcpKeepAliveInterval = interval
-            cachedConnectTimeout = timeout
-
-            return Triple(enabled, interval, timeout)
-        }
+        val timeout = settings.connectTimeout.takeIf { it > 0 }?.let { "${it}s" }
+        return Triple(enabled, interval, timeout)
     }
 
     private val REGEX_INTERVAL_DIGITS = Regex("^\\d+$")
@@ -282,6 +279,35 @@ object OutboundFixer {
                 obfs = result.obfs?.copy(stringValue = false)
             )
         }
+        // XHTTP + REALITY: kernel_tx / kernel_rx wrap the Reality config in
+        // a kTLS config, and the Go overlay's isRealityConfig type assertion
+        // then fails, so auto mode mis-resolves (auto+Reality+download
+        // would fall to packet-up instead of stream-up). Strip kTLS for
+        // this combination only; other transports keep the node's setting.
+        val runtimeTransportType = result.transport?.type?.trim()?.lowercase()
+        if (runtimeTransportType == "xhttp" || runtimeTransportType == "splithttp") {
+            result.tls?.takeIf { it.reality?.enabled == true && (it.kernelTx == true || it.kernelRx == true) }
+                ?.let { tlsWithKtls ->
+                    result = result.copy(tls = tlsWithKtls.copy(kernelTx = null, kernelRx = null))
+                }
+            val downloadTls = result.transport?.downloadSettings?.tls
+            if (downloadTls?.reality?.enabled == true &&
+                (downloadTls.kernelTx == true || downloadTls.kernelRx == true)
+            ) {
+                val transportWithDownload = result.transport
+                val downloadSettings = transportWithDownload?.downloadSettings
+                if (transportWithDownload != null && downloadSettings != null) {
+                    result = result.copy(
+                        transport = transportWithDownload.copy(
+                            downloadSettings = downloadSettings.copy(
+                                tls = downloadTls.copy(kernelTx = null, kernelRx = null)
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
         val currentTls = result.tls
         if (currentTls != null && currentTls.alpn?.isEmpty() == true) {
             result = result.copy(tls = currentTls.copy(alpn = null))
@@ -316,15 +342,30 @@ object OutboundFixer {
                 earlyDataHeaderName = null,
                 maxEarlyData = null
             )
-            "ws" -> transport.copy(
-                type = type,
-                method = null,
-                serviceName = null,
-                host = null,
-                idleTimeout = null,
-                pingTimeout = null,
-                permitWithoutStream = null
-            )
+            "ws" -> {
+                // sing-box WS transport has no host field; the Host lives in
+                // headers. JSON imports that carry transport.host must have
+                // it migrated, not dropped, or the node silently dials with
+                // the wrong (SNI/server) Host. An existing Host header wins.
+                val headers = transport.headers?.allHeaderValues()?.toMutableMap() ?: mutableMapOf()
+                val hostFromField = transport.host
+                    ?.asSequence()
+                    ?.map(String::trim)
+                    ?.firstOrNull(String::isNotEmpty)
+                if (hostFromField != null && headers.keys.none { it.equals("Host", ignoreCase = true) }) {
+                    headers["Host"] = listOf(hostFromField)
+                }
+                transport.copy(
+                    type = type,
+                    method = null,
+                    serviceName = null,
+                    host = null,
+                    headers = headers.takeIf { it.isNotEmpty() }?.asHttpHeaderMap(),
+                    idleTimeout = null,
+                    pingTimeout = null,
+                    permitWithoutStream = null
+                )
+            }
             "quic" -> TransportConfig(type = type)
             "grpc" -> transport.copy(
                 type = type,
@@ -366,9 +407,19 @@ object OutboundFixer {
 
     @Suppress("CyclomaticComplexMethod")
     private fun applyCommonDialFields(runtime: Outbound, fixed: Outbound): Outbound {
-        if (runtime.type == "selector" || runtime.type == "urltest") return runtime
+        // P0：白名单重建的 runtime 不带 detour/detours，必须从 fixed 回填，
+        // 否则多选前置（detours）在生成期被丢弃、出口直连且不报错。
+        // selector/urltest 同样带上：生成侧靠它拉入跨配置节点并做存在性校验；
+        // 内核不支持分组 detour，最终 JSON 由 stripInternalMetadata 剥离。
+        if (runtime.type == "selector" || runtime.type == "urltest") {
+            return runtime.copy(
+                detour = runtime.detour ?: fixed.detour,
+                detours = runtime.detours ?: fixed.detours
+            )
+        }
         return runtime.copy(
             detour = runtime.detour ?: fixed.detour,
+            detours = runtime.detours ?: fixed.detours,
             bindInterface = runtime.bindInterface ?: fixed.bindInterface,
             inet4BindAddress = runtime.inet4BindAddress ?: fixed.inet4BindAddress,
             inet6BindAddress = runtime.inet6BindAddress ?: fixed.inet6BindAddress,
@@ -520,7 +571,7 @@ object OutboundFixer {
                 connectTimeout = connectTimeout
             )
 
-            "hysteria2" -> buildRuntimeHysteriaOutbound(fixed)
+            "hysteria2" -> buildRuntimeHysteriaOutbound(fixed, tcpKeepAliveInterval, connectTimeout)
 
             "anytls" -> Outbound(
                 type = fixed.type,
@@ -575,7 +626,11 @@ object OutboundFixer {
         }, fixed)
     }
 
-    internal fun buildRuntimeHysteriaOutbound(fixed: Outbound): Outbound {
+    internal fun buildRuntimeHysteriaOutbound(
+        fixed: Outbound,
+        tcpKeepAliveInterval: String? = null,
+        connectTimeout: String? = null
+    ): Outbound {
         val serverPorts = fixed.serverPorts?.takeIf { it.isNotEmpty() }
         return Outbound(
             type = fixed.type,
@@ -598,7 +653,15 @@ object OutboundFixer {
             brutalDebug = fixed.brutalDebug,
             tls = fixed.tls,
             network = fixed.network,
-            domainResolver = resolveDomainResolver(fixed)
+            domainResolver = resolveDomainResolver(fixed),
+            // Dial settings reach HY2 too: sing-box dial outbounds all
+            // inherit AbstractDialerOptions (connect_timeout /
+            // tcp_keep_alive are legal fields; the kernel applies what
+            // the UDP dialer can use). Node-own values still win via
+            // applyCommonDialFields.
+            tcpKeepAlive = tcpKeepAliveInterval,
+            tcpKeepAliveInterval = tcpKeepAliveInterval,
+            connectTimeout = connectTimeout
         )
     }
 

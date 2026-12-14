@@ -142,8 +142,9 @@ fun RoutingSettingsScreen(
             initialValue = settings.subscriptionUpdateTimeout.toString(),
             placeholder = "e.g. 30",
             onConfirm = { input ->
-                val seconds = input.trim().toIntOrNull()
-                if (seconds != null && seconds >= 10) {
+                // Repository clamps into 10..300s; out-of-range input is
+                // corrected there instead of being silently dropped here.
+                input.trim().toIntOrNull()?.let { seconds ->
                     settingsViewModel.setSubscriptionUpdateTimeout(seconds)
                 }
                 showSubscriptionTimeoutDialog = false

@@ -67,8 +67,13 @@ class SettingsStore private constructor(context: Context) {
 
         @Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
         internal fun migrateSettings(version: Int, settings: AppSettings): AppSettings {
-            // Normalize nullable legacy data before any copy-based migrations; explicit saved choices remain unchanged.
-            var result = normalizeLatencyTestMethod(settings)
+            // Full Gson null/zero recovery first (shared with backup import):
+            // any enum/String/List field missing from an old row reads as
+            // null, any missing numeric as 0. Explicit saved choices remain
+            // unchanged; version-gated migrations below still own the
+            // Boolean/default changes that need a stored version.
+            var result = settings.normalized()
+            result = normalizeLatencyTestMethod(result)
             result = normalizeRoutingMode(result)
             result = migrateEarlySettings(version, result)
             result = migrateRoutingAndDnsSettings(version, result)

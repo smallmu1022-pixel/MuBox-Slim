@@ -268,3 +268,87 @@ func TestReadyReaderCloseBranches(t *testing.T) {
 		t.Fatalf("Read after fail err = %v, want %v", err, boom)
 	}
 }
+
+// Audit 11: a non-200 upload response fails the dial (so DialContext can
+// retry with a fresh session) instead of being silently parked while
+// the download side hangs.
+func TestDialStreamUpUploadStatusChecked(t *testing.T) {
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return downloadResponse(req, newTrackingBody("")), nil
+		}
+		return &http.Response{
+			Status:     "403 Forbidden",
+			StatusCode: http.StatusForbidden,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("no")),
+			Request:    req,
+		}, nil
+	})
+	c := newDownloadTestClient(t, context.Background(), rt)
+	conn, err := c.dialStreamUp(context.Background(), "sess")
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("dialStreamUp with a 403 upload response must fail")
+	}
+	if !strings.Contains(err.Error(), "403") {
+		t.Fatalf("dial err = %v, want the upload status", err)
+	}
+	if conn != nil {
+		t.Fatal("dialStreamUp returned a conn alongside the error")
+	}
+}
+
+// Audit 11: an upload transport failure before establishment is a dial
+// error, not a stillborn conn handed to the caller.
+func TestDialStreamUpUploadTransportErrorFailsDial(t *testing.T) {
+	boom := errors.New("upload dial refused")
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return downloadResponse(req, newTrackingBody("")), nil
+		}
+		return nil, boom
+	})
+	c := newDownloadTestClient(t, context.Background(), rt)
+	conn, err := c.dialStreamUp(context.Background(), "sess")
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("dialStreamUp with a dead upload transport must fail")
+	}
+	if !strings.Contains(err.Error(), boom.Error()) {
+		t.Fatalf("dial err = %v, want it to carry %v", err, boom)
+	}
+}
+
+// Audit 11: the upload side is a bufferedPipe, so a Write returns once
+// buffered even though nobody is consuming the request body yet. With
+// the old unbuffered io.Pipe this Write blocked until the transport
+// read.
+func TestDialStreamUpWriteBuffered(t *testing.T) {
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return downloadResponse(req, newTrackingBody("")), nil
+		}
+		// Succeed without reading the request body.
+		return downloadResponse(req, io.NopCloser(strings.NewReader(""))), nil
+	})
+	c := newDownloadTestClient(t, context.Background(), rt)
+	conn, err := c.dialStreamUp(context.Background(), "sess")
+	if err != nil {
+		t.Fatalf("dialStreamUp: %v", err)
+	}
+	defer conn.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(make([]byte, 64*1024))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Write blocked with no body consumer: upload pipe is not buffered")
+	}
+}

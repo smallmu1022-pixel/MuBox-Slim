@@ -147,14 +147,15 @@ internal fun ConfigRepository.buildRunDns(
         )
     )
 
-    val echQueryServerTag = bootstrapTag
-    dnsRules.addAll(
-        ConfigRepository.buildEchAwareHttpsSvcbDnsRules(
-            blockQuic = settings.blockQuic,
-            outbounds = outboundsContext.outbounds,
-            echQueryServerTag = echQueryServerTag
-        )
+    // ECH HTTPS/SVCB queries go to each node's own ech.dns_server when
+    // set (dedicated dns-ech-* servers), bootstrap otherwise.
+    val (echDnsServers, echDnsRules) = ConfigRepository.buildEchDnsServersAndRules(
+        blockQuic = settings.blockQuic,
+        outbounds = outboundsContext.outbounds,
+        fallbackServerTag = bootstrapTag
     )
+    dnsServers.addAll(echDnsServers)
+    dnsRules.addAll(echDnsRules)
     // L2: the DNS query timeout is now the dnsQueryTimeoutSec setting
     // (dnsTimeoutString maps <= 0 to the 10s default, then clamps 3..10).
     val dnsTimeout = ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec)
@@ -238,8 +239,19 @@ internal fun ConfigRepository.buildRunDns(
                 label = "DNS 自定义规则「${rule.name}」"
             )
 
-            ConfigRepository.buildCustomDnsRuleMatcher(rule.type, values.distinct())
-                ?.let { addDnsRuleForSemantic(it, semantic) }
+            val matcher = ConfigRepository.buildCustomDnsRuleMatcher(rule.type, values.distinct())
+            if (rule.type == RuleType.GEOSITE && matcher != null) {
+                val availableTags = validRuleSets.mapNotNull { it.tag }.toSet()
+                val missing = matcher.ruleSet.orEmpty().filter { it !in availableTags }
+                if (missing.isNotEmpty()) {
+                    Log.w(
+                        ConfigRepository.TAG,
+                        "自定义 GEOSITE 规则「${rule.name}」的 DNS 半边需要规则集 " +
+                            "$missing，未启用/未下载时 DNS 规则不生效"
+                    )
+                }
+            }
+            matcher?.let { addDnsRuleForSemantic(it, semantic) }
         }
 
         customDomainDnsRules.addAll(
@@ -493,6 +505,12 @@ internal fun ConfigRepository.buildRunDns(
         finalServer = finalServer,
         strategy = resolveDnsStrategy(settings.dnsStrategy, settings.ipVersionMode),
         disableCache = !settings.dnsCacheEnabled,
+        // 订阅原始 DNS 顶层选项接线（此前只取 servers/rules，这四项被丢）；
+        // 用户 DNS override 仍可覆盖（applyDnsOverride 合并口径不变）。
+        disableExpire = originalDns?.disableExpire,
+        reverseMapping = originalDns?.reverseMapping,
+        cacheCapacity = originalDns?.cacheCapacity,
+        clientSubnet = originalDns?.clientSubnet,
         timeout = dnsTimeout,
         fakeip = fakeIpConfig
     )

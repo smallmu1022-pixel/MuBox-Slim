@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -126,6 +127,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
          */
         internal fun isSamplingAllowed(screenOn: Boolean, appInForeground: Boolean): Boolean =
             screenOn && appInForeground
+
+        /**
+         * 出口 IP 结果是否可写回：必须是最新一次拉取（代次未被更新的拉取/
+         * 断开作废）且仍处于已连接。旧拉取迟到时一律丢弃，不拿旧节点
+         * 出口冒充新节点。
+         */
+        internal fun shouldApplyExitIpResult(
+            fetchGeneration: Long,
+            currentGeneration: Long,
+            connected: Boolean
+        ): Boolean = fetchGeneration == currentGeneration && connected
     }
 
     internal val configRepository = ConfigRepository.getInstance(application)
@@ -150,6 +162,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val exitIpState: StateFlow<ExitIpState> = _exitIpState.asStateFlow()
     private var exitIpFetchJob: Job? = null
     private var lastExitIpFetchKey: Pair<Long, String?>? = null
+
+    // 出口 IP 拉取代次：每次新拉取/断开都递增作废旧拉取。仅靠 Job.cancel
+    // 不够——旧请求迟到完成时若只看连接态，会把旧节点 IP 写回新节点。
+    @Volatile
+    private var exitIpFetchGeneration = 0L
     @Volatile internal var statsUiActive = false
 
     // 速度采样是否已暂停（灭屏/切后台）：暂停时首页速度显示 "-/s"，不把
@@ -433,6 +450,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 Triple(state, nodeId, connectedAt)
             }.distinctUntilChanged().collect { (state, nodeId, connectedAt) ->
                 if (state != ConnectionState.Connected || connectedAt == null) {
+                    exitIpFetchGeneration++
                     exitIpFetchJob?.cancel()
                     exitIpFetchJob = null
                     if (connectedAt == null) {
@@ -1244,20 +1262,34 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 触发时不重试，保持原有行为。
      */
     private fun refreshExitIp(autoRetry: Boolean = false) {
+        // 先递增代次作废旧拉取，再取消旧 Job：旧请求即使迟到完成，
+        // 写回前的代次校验也会把它丢弃。
+        val generation = ++exitIpFetchGeneration
         exitIpFetchJob?.cancel()
         exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
             val proxyPort = settingsRepository.settings.value.proxyPort
-            var ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+            // 不用 runCatching 包：那会吞 CancellationException，让已取消
+            // 的拉取继续重试/写回。普通失败 fetchExitIp 已返回 null。
+            var ip = ExitIpFetcher.fetchExitIp(proxyPort)
             if (autoRetry) {
                 for (retryDelayMs in ExitIpFetcher.retryDelaysMs()) {
                     if (!ip.isNullOrBlank()) break
                     // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
                     delay(retryDelayMs)
+                    if (!isActive || generation != exitIpFetchGeneration) return@launch
                     if (_connectionState.value != ConnectionState.Connected) return@launch
-                    ip = runCatching { ExitIpFetcher.fetchExitIp(proxyPort) }.getOrNull()
+                    ip = ExitIpFetcher.fetchExitIp(proxyPort)
                 }
             }
-            if (_connectionState.value != ConnectionState.Connected) return@launch
+            if (!isActive) return@launch
+            if (!shouldApplyExitIpResult(
+                    fetchGeneration = generation,
+                    currentGeneration = exitIpFetchGeneration,
+                    connected = _connectionState.value == ConnectionState.Connected
+                )
+            ) {
+                return@launch
+            }
             _exitIpState.value = if (ip.isNullOrBlank()) {
                 ExitIpState.Failed
             } else {

@@ -25,4 +25,19 @@ data class NodeFilter(
         get() = excludeKeywords.ifEmpty {
             if (filterMode == FilterMode.EXCLUDE) keywords else emptyList()
         }
+
+    /** Gson null recovery, same contract as AppSettings.normalized(). */
+    fun normalized(): NodeFilter {
+        val filterModeOrNull: FilterMode? = filterMode
+        val includeKeywordsOrNull: List<String>? = includeKeywords
+        val excludeKeywordsOrNull: List<String>? = excludeKeywords
+        @Suppress("DEPRECATION")
+        val keywordsOrNull: List<String>? = keywords
+        return copy(
+            filterMode = filterModeOrNull ?: FilterMode.NONE,
+            includeKeywords = includeKeywordsOrNull.orEmpty(),
+            excludeKeywords = excludeKeywordsOrNull.orEmpty(),
+            keywords = keywordsOrNull.orEmpty()
+        )
+    }
 }

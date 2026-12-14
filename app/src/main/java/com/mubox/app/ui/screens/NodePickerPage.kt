@@ -79,6 +79,19 @@ internal fun resolveNodePickerProfileId(
         ?: availableProfileIds.firstOrNull()
 }
 
+// 多选（前置代理）时已勾选节点稳定排最前面：partition 保持已选/未选
+// 各自组内的原顺序（即当前排序/过滤后的顺序），不按勾选先后排。
+// 单选场景 selectedNodeIds 为 null、或尚未勾选任何节点时原样返回，
+// 不改变其它场景的列表顺序。勾选/取消后 selectedNodeIds 变化触发重排。
+internal fun orderSelectedNodesFirst(
+    nodes: List<NodeUi>,
+    selectedNodeIds: Set<String>?
+): List<NodeUi> {
+    if (selectedNodeIds.isNullOrEmpty()) return nodes
+    val (selected, unselected) = nodes.partition { it.id in selectedNodeIds }
+    return if (selected.isEmpty() || unselected.isEmpty()) nodes else selected + unselected
+}
+
 @Composable
 @Suppress("LongParameterList", "LongMethod", "CognitiveComplexMethod", "CyclomaticComplexMethod")
 internal fun NodePickerPage(
@@ -143,12 +156,15 @@ internal fun NodePickerPage(
     val profileNodes = remember(displayedNodes, currentProfileId) {
         displayedNodes.filter { it.sourceProfileId == currentProfileId }
     }
-    val visibleNodes = remember(profileNodes, searchQuery) {
-        if (searchQuery.isBlank()) {
+    // 搜索过滤之后再把已勾选节点提前，搜索结果里仍是已选优先；
+    // selectedNodeIds 作为 remember key，勾选/取消后即时重排。
+    val visibleNodes = remember(profileNodes, searchQuery, selectedNodeIds) {
+        val searchedNodes = if (searchQuery.isBlank()) {
             profileNodes
         } else {
             profileNodes.filter { it.displayName.contains(searchQuery, ignoreCase = true) }
         }
+        orderSelectedNodesFirst(searchedNodes, selectedNodeIds)
     }
 
     if (showFilterDialog) {
