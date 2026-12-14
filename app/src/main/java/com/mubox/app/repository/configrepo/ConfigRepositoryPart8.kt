@@ -36,6 +36,74 @@ internal fun buildDetourAutoGroupTag(ownerTag: String, existingTags: Set<String>
     return "$base-$index"
 }
 
+/**
+ * 把多选前置代理展开为 detour-auto urltest 组，并把组插到 owner 之前。
+ *
+ * 顺序是拓扑序要求：sing-box 按 outbound 列表顺序创建并 Start，owner
+ * （如 XHTTP 出口）若排在组之前，它构造/启动时穿过尚未 Start 的 urltest
+ * 组拨号会在上游 nil group Touch 处 panic 杀进程。组必须先于 owner
+ * 出现，不能像旧实现那样统一追加到列表末尾。单选/无前置/分组的
+ * 归一化口径与旧实现一致。
+ */
+internal fun expandDetourAutoGroups(
+    outbounds: List<Outbound>,
+    existingTags: Set<String>,
+    nodeTagResolver: (String?) -> String?,
+    groupUrl: () -> String
+): List<Outbound> {
+    val detourGroupTags = existingTags.toMutableSet()
+    val result = mutableListOf<Outbound>()
+    for (outbound in outbounds) {
+        // 分组无 dial 字段：忽略存量前置引用，不展开 detour-auto 孤儿组。
+        if (outbound.isSelectorOrUrlTestGroup()) {
+            result.add(outbound.copy(detour = null, detours = null))
+            continue
+        }
+        val refs = outbound.effectiveDetourRefs()
+        if (refs.isEmpty()) {
+            result.add(outbound.copy(detours = null))
+            continue
+        }
+        if (refs.size == 1) {
+            val mappedDetourTag = nodeTagResolver(refs.single())
+            result.add(outbound.copy(detour = mappedDetourTag ?: refs.single(), detours = null))
+            continue
+        }
+        // 多选：全部引用必须可解析（订阅更新改名/删节点时明确报错，不静默丢弃），
+        // 展开为 urltest 组自动优选最低延迟，出口 detour 指向该组。
+        val memberTags = refs.map { ref ->
+            nodeTagResolver(ref) ?: throw IllegalStateException(
+                "运行出站「${outbound.tag}」的前置代理「$ref」不存在，请重新选择前置代理"
+            )
+        }.filter { it != outbound.tag }.distinct()
+        when {
+            memberTags.isEmpty() -> throw IllegalStateException(
+                "运行出站「${outbound.tag}」的前置代理形成自引用，请重新选择前置代理"
+            )
+            memberTags.size == 1 ->
+                result.add(outbound.copy(detour = memberTags.single(), detours = null))
+            else -> {
+                val groupTag = buildDetourAutoGroupTag(outbound.tag, detourGroupTags)
+                detourGroupTags.add(groupTag)
+                // 组先于 owner 入列（拓扑序），见函数注释。
+                result.add(
+                    Outbound(
+                        type = "urltest",
+                        tag = groupTag,
+                        outbounds = memberTags,
+                        url = groupUrl(),
+                        interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
+                        tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
+                        interruptExistConnections = false
+                    )
+                )
+                result.add(outbound.copy(detour = groupTag, detours = null))
+            }
+        }
+    }
+    return result
+}
+
 internal fun ConfigRepository.buildRunEndpoints(
     baseConfig: SingBoxConfig,
     activeProfileId: String,
@@ -568,49 +636,12 @@ internal fun ConfigRepository.buildRunOutbounds(
     // 1) Normalize detour node refs to runtime tag
     // 2) Filter out non-existent references in Selector/URLTest
     // 3) Validate detour target exists
-    val detourAutoGroups = mutableListOf<Outbound>()
-    val detourGroupTags = (fixedOutbounds.map { it.tag } + runtimeEndpointTags).toMutableSet()
-    val detourNormalizedOutbounds = fixedOutbounds.map { outbound ->
-        // 分组无 dial 字段：忽略存量前置引用，不展开 detour-auto 孤儿组。
-        if (outbound.isSelectorOrUrlTestGroup()) {
-            return@map outbound.copy(detour = null, detours = null)
-        }
-        val refs = outbound.effectiveDetourRefs()
-        if (refs.isEmpty()) return@map outbound.copy(detours = null)
-        if (refs.size == 1) {
-            val mappedDetourTag = nodeTagResolver(refs.single())
-            return@map outbound.copy(detour = mappedDetourTag ?: refs.single(), detours = null)
-        }
-        // 多选：全部引用必须可解析（订阅更新改名/删节点时明确报错，不静默丢弃），
-        // 展开为 urltest 组自动优选最低延迟，出口 detour 指向该组。
-        val memberTags = refs.map { ref ->
-            nodeTagResolver(ref) ?: throw IllegalStateException(
-                "运行出站「${outbound.tag}」的前置代理「$ref」不存在，请重新选择前置代理"
-            )
-        }.filter { it != outbound.tag }.distinct()
-        when {
-            memberTags.isEmpty() -> throw IllegalStateException(
-                "运行出站「${outbound.tag}」的前置代理形成自引用，请重新选择前置代理"
-            )
-            memberTags.size == 1 -> outbound.copy(detour = memberTags.single(), detours = null)
-            else -> {
-                val groupTag = buildDetourAutoGroupTag(outbound.tag, detourGroupTags)
-                detourGroupTags.add(groupTag)
-                detourAutoGroups.add(
-                    Outbound(
-                        type = "urltest",
-                        tag = groupTag,
-                        outbounds = memberTags,
-                        url = AppSettings.requireLatencyTestUrl(settings.latencyTestUrl),
-                        interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
-                        tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
-                        interruptExistConnections = false
-                    )
-                )
-                outbound.copy(detour = groupTag, detours = null)
-            }
-        }
-    } + detourAutoGroups
+    val detourNormalizedOutbounds = expandDetourAutoGroups(
+        outbounds = fixedOutbounds,
+        existingTags = fixedOutbounds.map { it.tag }.toSet() + runtimeEndpointTags,
+        nodeTagResolver = nodeTagResolver,
+        groupUrl = { AppSettings.requireLatencyTestUrl(settings.latencyTestUrl) }
+    )
 
     val selectorSafeOutbounds = applySelectorSafeOutbounds(detourNormalizedOutbounds, runtimeEndpointTags)
 

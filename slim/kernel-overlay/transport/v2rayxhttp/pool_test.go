@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -346,6 +347,7 @@ func TestPoolMaintainTopsUpAfterDeaths(t *testing.T) {
 	p := newTestPool(nil, stubRoundTripper{})
 	defer p.Close()
 	p.warm = func(*http.Client) error { return nil }
+	p.startWarming()
 	// Kill two entries: the maintainer must top the pool back up to 3.
 	p.mu.Lock()
 	p.entries[0].broken = true
@@ -397,6 +399,7 @@ func TestPoolEntryBudgetsRandomizedInRange(t *testing.T) {
 // fresh maintainer generation.
 func TestPoolCloseIdempotentAndRevivesOnPick(t *testing.T) {
 	p := newTestPool(func(*http.Client) error { return nil }, stubRoundTripper{})
+	p.startWarming()
 	p.mu.Lock()
 	oldEntries := append([]*poolEntry(nil), p.entries...)
 	for _, e := range oldEntries {
@@ -456,6 +459,7 @@ func TestPoolMaintainerExitsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := newTransportPool(ctx, func() http.RoundTripper { return stubRoundTripper{} },
 		func(*http.Client) error { return nil })
+	p.startWarming()
 	p.mu.Lock()
 	done := p.maintainerDone
 	p.mu.Unlock()
@@ -866,6 +870,7 @@ func TestPoolMaintainReprobesOnlyOneWarmEntryPerInterval(t *testing.T) {
 		defer mu.Unlock()
 		return append([]int(nil), probed...)
 	}
+	p.startWarming()
 	waitProbed := func(want int) []int {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
@@ -921,5 +926,211 @@ func TestPoolMaintainReprobesOnlyOneWarmEntryPerInterval(t *testing.T) {
 	p.maintainOnce()
 	if got := waitProbed(2); len(got) != 2 || got[1] != 1 {
 		t.Fatalf("probed after interval = %v, want [2 1]", got)
+	}
+}
+
+// countingDialer records every dial attempt and fails it immediately.
+// It stands in for the detour chain: any count > 0 during NewClient
+// means construction dialed through a detour that may not be Started
+// yet (the startup crash: upstream urltest group Touch on nil).
+type countingDialer struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (d *countingDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	d.mu.Lock()
+	d.calls++
+	d.mu.Unlock()
+	return nil, errors.New("countingDialer: dial refused")
+}
+
+func (d *countingDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	return nil, errors.New("countingDialer: listen refused")
+}
+
+func (d *countingDialer) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.calls
+}
+
+// Construction must not dial: NewClient builds the pools while
+// sing-box is still creating outbounds, before a multi-select
+// detour-auto urltest group is Started. Warming then panicked
+// upstream and killed the process. The first DialContext starts
+// warming + the maintainer (sync.Once), so pre-warming still takes
+// effect for every later dial, with or without a detour.
+func TestNewClientDoesNotDialUntilFirstDialContext(t *testing.T) {
+	dialer := &countingDialer{}
+	transport, err := NewClient(context.Background(), dialer,
+		M.ParseSocksaddr("example.com:443"),
+		option.V2RayXHTTPOptions{Mode: "packet-up"}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := transport.(*Client)
+	defer client.Close()
+	// Give any (buggy) construction-time warm goroutines time to dial.
+	time.Sleep(150 * time.Millisecond)
+	if got := dialer.count(); got != 0 {
+		t.Fatalf("dials during NewClient = %d, want 0 (construction must not dial)", got)
+	}
+	client.httpClient.mu.Lock()
+	started := client.httpClient.started
+	maintainer := client.httpClient.maintainerDone
+	client.httpClient.mu.Unlock()
+	if started || maintainer != nil {
+		t.Fatalf("pool started=%v maintainer=%v before first dial, want lazy start", started, maintainer != nil)
+	}
+
+	// First dial: warming starts (probes dial through the fake and
+	// fail advisorially) and the dial itself fails against the fake.
+	if _, err := client.DialContext(context.Background()); err == nil {
+		t.Fatal("DialContext against refusing dialer must fail")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for dialer.count() < poolMaxEntries {
+		if time.Now().After(deadline) {
+			t.Fatalf("dials after first DialContext = %d, want at least %d warm probes", dialer.count(), poolMaxEntries)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	client.httpClient.mu.Lock()
+	started = client.httpClient.started
+	maintainer = client.httpClient.maintainerDone
+	client.httpClient.mu.Unlock()
+	if !started || maintainer == nil {
+		t.Fatalf("pool started=%v maintainer=%v after first dial, want warming+maintainer running", started, maintainer != nil)
+	}
+}
+
+// Pool-level lazy gate: before startWarming, no automatic path may
+// probe — not CloseIdleConnections' top-up, not a maintainer pass,
+// not a pick. After startWarming every entry is warmed exactly once
+// and a second startWarming is a no-op.
+func TestPoolWarmingStartsLazilyOnce(t *testing.T) {
+	var mu sync.Mutex
+	probes := 0
+	p := newTestPool(func(*http.Client) error {
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		return nil
+	}, stubRoundTripper{})
+	defer p.Close()
+	probeCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return probes
+	}
+	p.CloseIdleConnections()
+	p.maintainOnce()
+	p.topUpAsync()
+	if e, _ := p.pickEntry(); e == nil {
+		t.Fatal("pick before start = nil, want a cold entry")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := probeCount(); got != 0 {
+		t.Fatalf("probes before startWarming = %d, want 0", got)
+	}
+	p.startWarming()
+	p.startWarming()
+	deadline := time.Now().Add(2 * time.Second)
+	for probeCount() < poolMaxEntries {
+		if time.Now().After(deadline) {
+			t.Fatalf("probes after startWarming = %d, want %d", probeCount(), poolMaxEntries)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := probeCount(); got != poolMaxEntries {
+		t.Fatalf("probes after double startWarming = %d, want exactly %d", got, poolMaxEntries)
+	}
+	p.mu.Lock()
+	maintainer := p.maintainerDone
+	p.mu.Unlock()
+	if maintainer == nil {
+		t.Fatal("maintainer must be running after startWarming")
+	}
+}
+
+// A warm probe that panics (e.g. dialing through an unstarted
+// upstream group) must degrade to an advisory failure: warmEntry
+// leaves the entry cold and usable, reprobeEntry retires its entry,
+// and neither crashes the process nor leaves the warming flag stuck.
+func TestPoolWarmPanicIsRecovered(t *testing.T) {
+	p := newTestPool(nil, stubRoundTripper{})
+	defer p.Close()
+	p.warm = func(*http.Client) error { panic("nil group Touch") }
+	p.mu.Lock()
+	entry := p.entries[0]
+	p.mu.Unlock()
+	p.warmEntry(entry)
+	p.mu.Lock()
+	warm, broken, warming := entry.warm, entry.broken, entry.warming
+	p.mu.Unlock()
+	if warm || broken || warming {
+		t.Fatalf("after panicking warm: warm=%v broken=%v warming=%v, want all false", warm, broken, warming)
+	}
+	// Re-probe panic counts as a failed re-probe: entry retires.
+	p.mu.Lock()
+	entry.warm = true
+	p.mu.Unlock()
+	p.reprobeEntry(entry)
+	p.mu.Lock()
+	broken, warming = entry.broken, entry.warming
+	p.mu.Unlock()
+	if !broken || warming {
+		t.Fatalf("after panicking reprobe: broken=%v warming=%v, want broken=true warming=false", broken, warming)
+	}
+}
+
+// A pool Closed before the first dial (network switch during startup)
+// revives on startWarming with fresh entries and warming; a pool
+// whose ctx is already done never dials.
+func TestPoolStartWarmingAfterCloseAndContextDone(t *testing.T) {
+	var mu sync.Mutex
+	probes := 0
+	warm := func(*http.Client) error {
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		return nil
+	}
+	probeCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return probes
+	}
+	p := newTestPool(warm, stubRoundTripper{})
+	p.Close()
+	if got := len(poolEntryIDs(p)); got != 0 {
+		t.Fatalf("entries after Close = %d, want 0", got)
+	}
+	p.startWarming()
+	defer p.Close()
+	if got := len(poolEntryIDs(p)); got != poolMaxEntries {
+		t.Fatalf("entries after startWarming revive = %d, want %d", got, poolMaxEntries)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for probeCount() < poolMaxEntries {
+		if time.Now().After(deadline) {
+			t.Fatalf("probes after revive = %d, want %d", probeCount(), poolMaxEntries)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dead := newTransportPool(ctx, func() http.RoundTripper { return stubRoundTripper{} }, warm)
+	before := probeCount()
+	dead.startWarming()
+	time.Sleep(50 * time.Millisecond)
+	if got := probeCount(); got != before {
+		t.Fatalf("probes with done ctx = %d, want %d (never dial)", got, before)
+	}
+	if e, _ := dead.pickEntry(); e != nil {
+		t.Fatalf("pick with done ctx = entry %v, want nil", e)
 	}
 }
