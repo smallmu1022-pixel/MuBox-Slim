@@ -93,6 +93,103 @@ class ChainProxyDetourValidationTest {
         )
     }
 
+    // 拓扑序：detour-auto 组必须排在 owner 之前，sing-box 按列表顺序
+    // 创建并 Start，owner 穿过未 Start 的 urltest 组拨号会 panic。
+    @Test
+    fun detourAutoGroupIsInsertedBeforeOwner() {
+        val owner = Outbound(
+            type = "vless",
+            tag = "exit",
+            detours = listOf("node-a", "node-b")
+        )
+        val outbounds = listOf(
+            Outbound(type = "selector", tag = "PROXY", outbounds = listOf("exit")),
+            owner,
+            Outbound(type = "vless", tag = "node-a"),
+            Outbound(type = "vless", tag = "node-b"),
+            Outbound(type = "direct", tag = "direct")
+        )
+        val expanded = expandDetourAutoGroups(
+            outbounds = outbounds,
+            existingTags = outbounds.map { it.tag }.toSet(),
+            nodeTagResolver = { it },
+            groupUrl = { "https://example.com/generate_204" }
+        )
+        val tags = expanded.map { it.tag }
+        assertEquals(
+            listOf("PROXY", "detour-auto-exit", "exit", "node-a", "node-b", "direct"),
+            tags
+        )
+        val group = expanded.first { it.tag == "detour-auto-exit" }
+        assertEquals("urltest", group.type)
+        assertEquals(listOf("node-a", "node-b"), group.outbounds)
+        assertEquals("detour-auto-exit", expanded.first { it.tag == "exit" }.detour)
+        assertNull(expanded.first { it.tag == "exit" }.detours)
+    }
+
+    @Test
+    fun eachDetourAutoGroupPrecedesItsOwner() {
+        val outbounds = listOf(
+            Outbound(type = "socks", tag = "exit-1", detours = listOf("node-a", "node-b")),
+            Outbound(type = "socks", tag = "exit-2", detours = listOf("node-a", "node-b")),
+            Outbound(type = "vless", tag = "node-a"),
+            Outbound(type = "vless", tag = "node-b")
+        )
+        val expanded = expandDetourAutoGroups(
+            outbounds = outbounds,
+            existingTags = outbounds.map { it.tag }.toSet(),
+            nodeTagResolver = { it },
+            groupUrl = { "https://example.com/generate_204" }
+        )
+        val tags = expanded.map { it.tag }
+        assertTrue(tags.indexOf("detour-auto-exit-1") < tags.indexOf("exit-1"))
+        assertTrue(tags.indexOf("detour-auto-exit-2") < tags.indexOf("exit-2"))
+    }
+
+    // resolver 拓扑序：成员 → detour-auto 组 → owner。owner 是 root 时
+    // 也不能被提前到组/成员之前。
+    @Test
+    fun runtimeResolverOrdersMembersGroupThenOwner() {
+        val source = listOf(
+            Outbound(type = "vless", tag = "exit", detours = listOf("node-a", "node-b")),
+            Outbound(type = "vless", tag = "node-a"),
+            Outbound(type = "vless", tag = "node-b")
+        )
+        val resolution = ConfigRepository.resolveRuntimeOutboundDependencies(
+            rootReferences = listOf("profile-a" to "exit"),
+            reservedTags = emptySet()
+        ) { profileId ->
+            if (profileId == "profile-a") source else null
+        }
+        assertEquals(
+            listOf("node-a", "node-b", "detour-auto-exit", "exit"),
+            resolution.outbounds.map { it.tag }
+        )
+        assertEquals(
+            "detour-auto-exit",
+            resolution.outbounds.first { it.tag == "exit" }.detour
+        )
+        assertEquals(
+            listOf("node-a", "node-b"),
+            resolution.outbounds.first { it.tag == "detour-auto-exit" }.outbounds
+        )
+    }
+
+    @Test
+    fun runtimeResolverOrdersSingleDetourMemberBeforeOwner() {
+        val source = listOf(
+            Outbound(type = "vless", tag = "exit", detour = "node-a"),
+            Outbound(type = "vless", tag = "node-a")
+        )
+        val resolution = ConfigRepository.resolveRuntimeOutboundDependencies(
+            rootReferences = listOf("profile-a" to "exit"),
+            reservedTags = emptySet()
+        ) { profileId ->
+            if (profileId == "profile-a") source else null
+        }
+        assertEquals(listOf("node-a", "exit"), resolution.outbounds.map { it.tag })
+    }
+
     @Test
     fun blankDetourIsUnchanged() {
         val node = Outbound(type = "socks", tag = "exit", detour = null)

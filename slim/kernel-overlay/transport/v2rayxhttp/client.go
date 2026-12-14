@@ -277,7 +277,17 @@ func validateALPN(nextProtos []string) error {
 	return E.New("xhttp: unsupported ALPN ", strings.Join(nextProtos, ","), ": only h2 / http/1.1 are supported (h3 needs a QUIC transport)")
 }
 
-func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
+func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayXHTTPOptions, tlsConfig tls.Config) (transport adapter.V2RayClientTransport, err error) {
+	// Construction runs inside sing-box outbound creation, before the
+	// detour chain is Started. Nothing here may dial (pool warming is
+	// lazy, see pool.go startWarming), and any panic in construction
+	// must surface as a config error, not kill the process.
+	defer func() {
+		if r := recover(); r != nil {
+			transport = nil
+			err = E.New(fmt.Sprintf("xhttp: NewClient panic: %v", r))
+		}
+	}()
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
 	// device log: auto + Reality resolves to packet-up since 2026-12-09
@@ -566,7 +576,9 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		downloadHost:       downloadHost,
 		streamUpServerSecs: streamUpServerSecs,
 	}
-	// Both pools get Xmux warming (full Xmux, not just the main pool):
+	// Both pools get Xmux warming (full Xmux, not just the main pool),
+	// started lazily by the first DialContext — construction must not
+	// dial, the detour chain is not Started yet (pool.go startWarming):
 	// the download pool used to be created with a nil warm (v1.2.4),
 	// which left downloads with no standby at all while the main pool
 	// had one. Built after the struct so the warm functions can use
@@ -714,6 +726,21 @@ func parseDownloadServerAddr(server string, port int, useTLS bool) (M.Socksaddr,
 }
 
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+	// First real dial: lazily start pool warming + maintainers now
+	// that the core is running and the detour chain (including a
+	// multi-select urltest detour-auto group) is Started. Warming at
+	// NewClient time dialed through that unstarted group and panicked
+	// upstream (nil group Touch), killing the process on startup.
+	// sync.Once inside startWarming makes this a no-op after the
+	// first dial; both pools start together so the download side is
+	// warm before its first stream too, exactly as construction-time
+	// warming used to arrange.
+	if c.httpClient != nil {
+		c.httpClient.startWarming()
+	}
+	if c.downloadPool != nil {
+		c.downloadPool.startWarming()
+	}
 	// The effective-mode log in NewClient fires during core setup, before
 	// core log capture starts, so it never appears in device logs (0
 	// occurrences in all device logs — even a sync.Once repeat on the

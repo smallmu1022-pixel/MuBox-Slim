@@ -7,6 +7,7 @@ package v2rayxhttp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -41,9 +42,13 @@ import (
 // deadline. So pick() prefers WARM entries (probe succeeded or a Do
 // succeeded: the H2 connection is established) and only uses a cold
 // entry when no warm one is available; the maintainer keeps all three
-// warm in the background. The first dial after pool creation may still
-// be cold (~2.5 s), inside the 5 s header timeout and the 10 s DNS
-// deadline — the same as the old single-entry design.
+// warm in the background. Warming starts lazily on the first
+// DialContext, never at construction: construction runs before the
+// detour chain is Started, and a warm probe through an unstarted
+// urltest detour group panics upstream and kills the process. The
+// first dial may therefore still be cold (~2.5 s), inside the 5 s
+// header timeout and the 10 s DNS deadline — the same as the old
+// single-entry design; entries are warm from the second dial on.
 
 const (
 	// poolMaxEntries caps the live transports per pool (Xray
@@ -161,6 +166,20 @@ type transportPool struct {
 	// in production — the download pool used to be created with nil
 	// (v1.2.4), which left downloads with no standby at all.
 	warm func(*http.Client) error
+	// startOnce / started gate ALL background dialing (warm probes and
+	// the maintainer) until the first real DialContext. Construction
+	// happens while sing-box is still creating outbounds: a detour
+	// urltest group later in the outbound list has not been Started
+	// yet, and dialing through it panics in the upstream group
+	// (s.group.Touch on a nil group), killing the process. It can
+	// also poison the upstream DetourDialer's one-shot resolution
+	// with a cached "not found". So newTransportPool only builds
+	// entries; Client.DialContext calls startWarming (sync.Once)
+	// once the core is running and the detour chain is Started.
+	// started is guarded by mu; startOnce makes the lazy start
+	// idempotent across concurrent first dials.
+	startOnce sync.Once
+	started   bool
 	// maintainRunning guards maintainOnce so at most one maintainer
 	// pass runs at a time (ticker + pick-triggered top-up).
 	maintainRunning bool
@@ -190,24 +209,72 @@ func newTransportPool(ctx context.Context, newTransport func() http.RoundTripper
 	}
 	p := &transportPool{ctx: ctx, newTransport: newTransport, warm: warm}
 	// Build all entries up front: the transports are cheap structs
-	// until first use (dialing is lazy). Warming runs in the background
-	// so the first dial is not delayed by three handshakes.
+	// until first use (dialing is lazy). Deliberately NO warming and
+	// NO maintainer here: construction runs before the detour chain
+	// is Started (see startOnce), so a warm probe now can dial
+	// through an unstarted urltest detour group and panic the whole
+	// process. startWarming, triggered by the first DialContext,
+	// starts the maintainer and warms every entry in the background
+	// so later dials are not delayed by cold handshakes.
 	now := time.Now()
 	for i := 0; i < poolMaxEntries; i++ {
 		p.entries = append(p.entries, newPoolEntry(p.nextID, newTransport, now))
 		p.nextID++
 	}
-	if warm != nil {
+	return p
+}
+
+// startWarming lazily starts background warming + the maintainer on
+// the first real dial (Client.DialContext). Before this runs the pool
+// must not dial at all: no warm probes, no maintainer passes, no
+// top-ups (CloseIdleConnections / pick revive included). After it
+// runs, behaviour is exactly the old construction-time behaviour:
+// every entry is warmed concurrently in the background and the
+// maintainer keeps the pool topped up and re-probed. Idempotent and
+// safe for concurrent first dials (sync.Once). A pool Closed before
+// the first dial (network switch during startup) is revived with
+// fresh entries, mirroring pickLocked's revive; a pool whose ctx is
+// already done stays terminal and never dials.
+func (p *transportPool) startWarming() {
+	p.startOnce.Do(func() {
 		p.mu.Lock()
+		p.started = true
+		if p.warm == nil || p.contextDone() {
+			p.mu.Unlock()
+			return
+		}
+		if p.closed {
+			p.closed = false
+			if len(p.entries) == 0 {
+				now := time.Now()
+				for i := 0; i < poolMaxEntries; i++ {
+					p.entries = append(p.entries, newPoolEntry(p.nextID, p.newTransport, now))
+					p.nextID++
+				}
+			}
+		}
 		p.startMaintainerLocked()
+		entries := append([]*poolEntry(nil), p.entries...)
 		p.mu.Unlock()
-		// Warm all entries now (concurrently): a cold entry is still
-		// usable, but a warm pool is what keeps DNS dials fast.
-		for _, e := range p.entries {
+		for _, e := range entries {
 			go p.warmEntry(e)
 		}
-	}
-	return p
+	})
+}
+
+// callWarm runs the warm probe, converting a panic into an error. A
+// probe dials through the detour chain; if some upstream outbound is
+// not fully Started (or otherwise panics on dial), that must degrade
+// to an advisory warm failure, never crash the process from a
+// background goroutine. The caller treats the returned error exactly
+// like a probe failure.
+func (p *transportPool) callWarm(client *http.Client) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = E.New(fmt.Sprintf("xhttp: pool warm panic: %v", r))
+		}
+	}()
+	return p.warm(client)
 }
 
 // contextDone reports whether the outbound context is finished. The
@@ -267,7 +334,7 @@ func (p *transportPool) warmEntry(entry *poolEntry) {
 	entry.warming = true
 	p.mu.Unlock()
 
-	err := p.warm(entry.client)
+	err := p.callWarm(entry.client)
 
 	p.mu.Lock()
 	entry.warming = false
@@ -309,7 +376,7 @@ func (p *transportPool) reprobeEntry(entry *poolEntry) {
 	entry.warming = true
 	p.mu.Unlock()
 
-	err := p.warm(entry.client)
+	err := p.callWarm(entry.client)
 
 	p.mu.Lock()
 	entry.warming = false
@@ -334,7 +401,7 @@ func (p *transportPool) reprobeEntry(entry *poolEntry) {
 // runs at a time.
 func (p *transportPool) topUpAsync() {
 	p.mu.Lock()
-	if p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
+	if !p.started || p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
 		p.mu.Unlock()
 		return
 	}
@@ -425,7 +492,7 @@ func (p *transportPool) maintainLoop(stop <-chan struct{}, done chan<- struct{})
 // explicitly not changed).
 func (p *transportPool) maintainOnce() {
 	p.mu.Lock()
-	if p.closed || p.contextDone() {
+	if !p.started || p.closed || p.contextDone() {
 		p.mu.Unlock()
 		return
 	}
@@ -524,10 +591,17 @@ func (p *transportPool) pickLocked() (*poolEntry, bool) {
 			p.entries = append(p.entries, newPoolEntry(p.nextID, p.newTransport, now))
 			p.nextID++
 		}
-		p.startMaintainerLocked()
-		if p.warm != nil {
-			for _, e := range p.entries {
-				go p.warmEntry(e)
+		// Revive warming/maintainer only after the first dial has
+		// started the pool: a pick before startWarming (or a Close
+		// during startup) must not dial through a detour chain that
+		// may not be Started yet. startWarming warms these entries
+		// when the first DialContext arrives.
+		if p.started {
+			p.startMaintainerLocked()
+			if p.warm != nil {
+				for _, e := range p.entries {
+					go p.warmEntry(e)
+				}
 			}
 		}
 	}
@@ -568,7 +642,7 @@ func (p *transportPool) pickLocked() (*poolEntry, bool) {
 // must hold p.mu. It is split from topUpAsync so pickLocked (which
 // already holds the mutex) can trigger it without deadlocking.
 func (p *transportPool) topUpAsyncLocked() {
-	if p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
+	if !p.started || p.closed || p.contextDone() || p.warm == nil || p.maintainRunning {
 		return
 	}
 	p.maintainRunning = true

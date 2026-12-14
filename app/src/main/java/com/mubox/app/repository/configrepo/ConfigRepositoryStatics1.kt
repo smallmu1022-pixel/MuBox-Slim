@@ -198,12 +198,13 @@ internal class RuntimeOutboundDependencyResolver(
         rootKeys = orderedRootKeys.toSet()
         orderedRootKeys.forEach(::allocateRuntimeTag)
         orderedRootKeys.forEach { resolveOutbound(it) }
-        val outbounds = buildList {
-            orderedRootKeys.mapNotNullTo(this) { resolvedOutbounds[it] }
-            resolvedOutbounds.forEach { (key, outbound) ->
-                if (key !in rootKeys) add(outbound)
-            }
-        }
+        // 拓扑序输出：resolvedOutbounds 是依赖插入序——resolveOutbound
+        // 先递归解析前置成员、再插入 detour-auto 组、最后插入 owner，
+        // 即成员 → 组 → owner。旧实现把 root 提前到最前，owner 作为
+        // root 时排在组/成员之前，sing-box 按列表顺序创建并 Start，
+        // owner 穿过尚未 Start 的 urltest 组拨号会在上游 nil group
+        // Touch 处 panic。无依赖时插入序与 root 序一致。
+        val outbounds = resolvedOutbounds.values.toList()
         return ConfigRepositoryRuntimeOutboundResolution(
             outbounds = outbounds,
             runtimeTags = runtimeTags.filterKeys { it in resolvedOutbounds }
