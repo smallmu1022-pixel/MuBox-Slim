@@ -35,6 +35,9 @@ internal class DashboardTrafficMonitor(
     private var sessionAnchored: Boolean = false
 
     fun start() {
+        // 幂等：电平触发会反复调用，已在采样时不重启循环，
+        // 否则 1 秒样本永远等不到、速度假死。
+        if (job?.isActive == true) return
         job?.cancel()
         job = null
         val uid = Process.myUid()

@@ -76,8 +76,10 @@ class BatteryPowerSavingFixTest {
         // generation/标志位复查与有限重试、Root FD 通道不冒险。
         assertTrue(rebuild.contains("generation != activeCommandSessionGeneration"))
         assertTrue(rebuild.contains("isPowerSavingMode != target"))
-        assertTrue(rebuild.contains("POWER_SAVING_REBUILD_MAX_ATTEMPTS"))
-        assertTrue(source.contains("commandFdProvider == null"))
+        // 失败不放弃：退避重试直到 applied == 目标，不再 3 次放弃。
+        assertTrue(rebuild.contains("powerSavingRebuildRetryDelayMs(attempt)"))
+        assertFalse(rebuild.contains("POWER_SAVING_REBUILD_MAX_ATTEMPTS"))
+        assertTrue(source.contains("commandFdProvider != null"))
     }
 
     // ---------- #4 FD 守卫采样分级 ----------

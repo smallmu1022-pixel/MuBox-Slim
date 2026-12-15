@@ -87,9 +87,12 @@ class BackgroundPowerManager(
         Log.i(TAG, "BackgroundPowerManager initialized (threshold=$thresholdDisplay)")
     }
 
-    fun initializeDeviceState(screenOn: Boolean, appInForeground: Boolean) {
+    fun initializeDeviceState(screenOn: Boolean, appInForeground: Boolean?) {
         val wasAppInBackground = isAppInBackground
-        isAppInBackground = !appInForeground
+        // null = 未知：保留 IPC 已知电平，不覆盖回放结果；初始默认在场。
+        if (appInForeground != null) {
+            isAppInBackground = !appInForeground
+        }
         isScreenOff = !screenOn
         if (isAppInBackground) {
             if (!wasAppInBackground || backgroundStartTimeMs == 0L) {
@@ -116,43 +119,51 @@ class BackgroundPowerManager(
     }
 
     fun onAppBackground() {
-        if (isAppInBackground) return
-        isAppInBackground = true
-        backgroundStartTimeMs = SystemClock.elapsedRealtime()
-        Log.i(TAG, "[IPC] App entered background at $backgroundStartTimeMs")
+        if (!isAppInBackground) {
+            isAppInBackground = true
+            backgroundStartTimeMs = SystemClock.elapsedRealtime()
+            Log.i(TAG, "[IPC] App entered background at $backgroundStartTimeMs")
+        }
+        // 电平校准：标志已是目标值也复查，不能边沿早退后永不评估。
         evaluateUserPresence()
     }
 
     fun onAppForeground() {
-        if (!isAppInBackground) {
-            logState("[IPC] App foreground ignored: state mismatch (isAppInBackground=false)")
-            return
-        }
-
+        // 无条件清标志并复查：旧实现标志错位（已清）时直接 return，
+        // 省电模式永远退不出（isScreenOff 残留/双门边沿丢失）。
         val now = SystemClock.elapsedRealtime()
         val backgroundDuration = if (backgroundStartTimeMs > 0) {
             now - backgroundStartTimeMs
         } else {
             0L
         }
+        val wasInBackground = isAppInBackground
         isAppInBackground = false
-        logState("[IPC] App returned to foreground after ${backgroundDuration / 1000}s")
+        // 回到前台必然亮屏：顺带校准可能漏收的亮屏广播残留标志。
+        isScreenOff = false
+        if (wasInBackground) {
+            logState("[IPC] App returned to foreground after ${backgroundDuration / 1000}s")
+        } else {
+            logState("[IPC] App foreground recalibrated (flag already clear), re-evaluating power state")
+        }
         backgroundStartTimeMs = 0L
         evaluateUserPresence()
     }
 
     fun onScreenOff() {
-        if (isScreenOff) return
-        isScreenOff = true
-        Log.i(TAG, "[Screen] Screen turned OFF")
+        if (!isScreenOff) {
+            isScreenOff = true
+            Log.i(TAG, "[Screen] Screen turned OFF")
+        }
         evaluateUserPresence()
     }
 
     fun onScreenOn() {
-        if (!isScreenOff) return
-
+        val wasScreenOff = isScreenOff
         isScreenOff = false
-        logState("[Screen] Screen turned ON")
+        if (wasScreenOff) {
+            logState("[Screen] Screen turned ON")
+        }
         evaluateUserPresence()
     }
 
@@ -256,6 +267,9 @@ class BackgroundPowerManager(
     }
 
     fun cleanup() {
+        // 先 resume 再清 callbacks：旧实现直接清模式不清回调，
+        // 省电中 cleanup 后命令通道间隔永远停在降频档。
+        exitPowerSavingMode()
         synchronized(powerStateLock) {
             powerSavingJob?.cancel()
             powerSavingJob = null

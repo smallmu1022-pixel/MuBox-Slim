@@ -312,7 +312,9 @@ internal fun SingBoxService.initBackgroundPowerManager() {
     // Load user setting asynchronously to avoid blocking service initialization.
     serviceScope.launch {
         val settings = runCatching {
-            SettingsRepository.getInstance(this@initBackgroundPowerManager).settings.first()
+            val repository = SettingsRepository.getInstance(this@initBackgroundPowerManager)
+            repository.awaitSettingsReady()
+            repository.settings.first()
         }.getOrElse { e ->
             Log.w(SingBoxService.TAG, "Failed to read power saving delay setting, using default", e)
             null

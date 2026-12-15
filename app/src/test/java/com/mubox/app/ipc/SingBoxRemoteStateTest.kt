@@ -272,14 +272,16 @@ class SingBoxRemoteStateTest {
         )
 
         assertTrue(body.contains("EnsureBoundAction.NONE -> {"))
-        assertTrue(body.contains("if (!syncStateFromService(currentService))"))
+        // 已绑定不做主线程同步探活/快照：合并异步同步，失败才 rebind。
+        assertTrue(body.contains("requestStateSync(\"ensure_bound\")"))
+        assertFalse(body.contains("currentService.stateSnapshot"))
         assertTrue(body.contains("rebind(context)"))
     }
 
     @Test
     fun `service state sync failure is observable and triggers rebind`() {
         val source = File("src/main/java/com/mubox/app/ipc/SingBoxRemote.kt").readText()
-        val syncStart = source.indexOf("private fun syncStateFromService")
+        val syncStart = source.indexOf("private fun syncStateFromServiceBlocking")
         val syncBody = source.substring(syncStart, source.indexOf("private fun hasSystemVpn", syncStart))
         val queryStart = source.indexOf("fun queryAndSyncState(context: Context)")
         val queryBody = source.substring(queryStart, source.indexOf("fun rebind(context: Context)", queryStart))
@@ -291,9 +293,9 @@ class SingBoxRemoteStateTest {
 
         assertTrue(syncBody.contains("ISingBoxService?): Boolean"))
         assertTrue(syncBody.contains("}.isSuccess"))
-        assertTrue(queryBody.contains("val synced = syncStateFromService(s)"))
+        assertTrue(queryBody.contains("requestStateSync(\"query_and_sync\")"))
         assertTrue(queryBody.contains("rebind(context)"))
-        assertTrue(recoveryBody.contains("val ok = syncStateFromService(s)"))
+        assertTrue(recoveryBody.contains("requestStateSync(\"instant_recovery\")"))
         assertTrue(recoveryBody.contains("return recovering"))
         assertFalse(recoveryBody.contains("callback?.invoke(RecoveryResult.AlreadyConnected)"))
     }

@@ -128,6 +128,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         internal fun isSamplingAllowed(screenOn: Boolean, appInForeground: Boolean): Boolean =
             screenOn && appInForeground
 
+        /** 四条件真值表：任一为假都不采样，全真才采样（电平触发判定）。 */
+        internal fun isTrafficSamplingAllowed(
+            screenOn: Boolean,
+            appInForeground: Boolean,
+            statsUiActive: Boolean,
+            connected: Boolean
+        ): Boolean = screenOn && appInForeground && statsUiActive && connected
+
         /**
          * 出口 IP 结果是否可写回：必须是最新一次拉取（代次未被更新的拉取/
          * 断开作废）且仍处于已连接。旧拉取迟到时一律丢弃，不拿旧节点
@@ -167,7 +175,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // 不够——旧请求迟到完成时若只看连接态，会把旧节点 IP 写回新节点。
     @Volatile
     private var exitIpFetchGeneration = 0L
-    @Volatile internal var statsUiActive = false
+    // 裸 Boolean 有竞态且无边沿通知：改 StateFlow 参与四输入 combine，
+    // 任一条件后到都能电平触发补启动，不依赖谁先谁后。
+    internal val _statsUiActive = MutableStateFlow(false)
+    internal val statsUiActive: StateFlow<Boolean> = _statsUiActive.asStateFlow()
 
     // 速度采样是否已暂停（灭屏/切后台）：暂停时首页速度显示 "-/s"，不把
     // 暂停前的旧速度当成实时值；恢复采样后第一条新样本到达时清掉。
@@ -260,11 +271,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val stats: StateFlow<ConnectionStats> = combine(_statsBase, durationMsFlow) { base, duration ->
         base.copy(duration = duration)
     }.onStart {
-        statsUiActive = true
-        startTrafficMonitor()
+        _statsUiActive.value = true
     }.onCompletion {
-        statsUiActive = false
-        stopTrafficMonitor()
+        _statsUiActive.value = false
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -329,6 +338,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     val profiles: StateFlow<List<ProfileUi>> = configRepository.profiles
+    val profilesReady: StateFlow<Boolean> = configRepository.profilesReady
 
     val nodes: StateFlow<List<NodeUi>> = combine(
         configRepository.nodes,
@@ -501,11 +511,33 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         // 不等 WhileSubscribed 的 5 秒宽限；恢复后第一条新样本到达前，
         // 首页速度显示 "-/s"，不把暂停前的旧速度当成实时值。
         registerScreenStateReceiver()
+        // 电平触发：四条件任一变化都重算，乱序到达也能补启动；
+        // 旧实现只有三条边沿，错过一条就静默不采样且无重试。
         viewModelScope.launch {
-            combine(_screenOn, AppLifecycleObserver.isAppInForeground) { screenOn, foreground ->
-                isSamplingAllowed(screenOn, foreground)
+            combine(
+                _screenOn,
+                AppLifecycleObserver.isAppInForeground,
+                _statsUiActive,
+                connectionState
+            ) { screenOn, foreground, uiActive, state ->
+                isTrafficSamplingAllowed(
+                    screenOn = screenOn,
+                    appInForeground = foreground,
+                    statsUiActive = uiActive,
+                    connected = state == ConnectionState.Connected
+                )
             }.distinctUntilChanged().collect { allowed ->
                 applyTrafficSamplingGate(allowed)
+            }
+        }
+        // 回前台重读 PowerManager：亮灭广播在后台/进程重建时可能漏收，
+        // _screenOn 不能只靠广播维护。
+        viewModelScope.launch {
+            AppLifecycleObserver.isAppInForeground.collect { foreground ->
+                if (foreground) {
+                    refreshScreenOnFromPowerManager()
+                    startTrafficMonitor()
+                }
             }
         }
     }
@@ -617,6 +649,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         nowElapsedMs
                     }
                     _connectedAtElapsedMs.value = anchor
+                    startTrafficMonitor()
+                } else {
+                    // 已是 Connected 也幂等补启动：连接态错位时值不变
+                    // 不重发，采样门可能从未被触发过。
                     startTrafficMonitor()
                 }
             }
@@ -1194,12 +1230,30 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     ) =
         testAllNodesLatencyRuntime(methodOverride)
 
-    private fun startTrafficMonitor() {
-        // 采样门：灭屏/后台时不启动，亮屏/回前台后由门回调重新启动。
-        if (!isSamplingAllowed(_screenOn.value, AppLifecycleObserver.isAppInForeground.value)) return
-        if (statsUiActive && _connectionState.value == ConnectionState.Connected) {
-            trafficMonitor.start()
+    private fun refreshScreenOnFromPowerManager() {
+        val interactive = (getApplication<Application>()
+            .getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive
+        if (interactive != null && _screenOn.value != interactive) {
+            Log.i(TAG, "screenOn recalibrated from PowerManager: ${_screenOn.value} -> $interactive")
+            _screenOn.value = interactive
         }
+    }
+
+    private fun startTrafficMonitor() {
+        val screenOn = _screenOn.value
+        val foreground = AppLifecycleObserver.isAppInForeground.value
+        val uiActive = _statsUiActive.value
+        val connected = _connectionState.value == ConnectionState.Connected
+        if (!isTrafficSamplingAllowed(screenOn, foreground, uiActive, connected)) {
+            // 不静默 return：四条件打全，日志能直接看出卡在哪一门。
+            Log.d(
+                TAG,
+                "startTrafficMonitor rejected: screenOn=$screenOn foreground=$foreground " +
+                    "statsUiActive=$uiActive connected=$connected"
+            )
+            return
+        }
+        trafficMonitor.start()
     }
 
     private fun stopTrafficMonitor() {

@@ -1,8 +1,6 @@
 package com.mubox.app.ipc
 
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.RemoteCallbackList
 import android.os.SystemClock
 import android.util.Log
@@ -174,8 +172,6 @@ object SingBoxIpcHub {
 
     private const val MIN_BROADCAST_INTERVAL_MS = 50L
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-
     private val broadcastScheduler = ScheduledThreadPoolExecutor(1).apply {
         removeOnCancelPolicy = true
     }
@@ -221,11 +217,21 @@ object SingBoxIpcHub {
 
     private val lastStateUpdateAtMs = AtomicLong(0L)
     private val lastBackgroundAtMs = AtomicLong(0L)
-    private val appForeground = AtomicBoolean(false)
+
+    // null = 尚未收到主进程生命周期通知（未知按在场，不猜后台）。
+    @Volatile
+    private var lastKnownAppForeground: Boolean? = null
 
     fun setPowerManager(manager: BackgroundPowerManager?) {
         powerManager = manager
         Log.d(TAG, "PowerManager ${if (manager != null) "set" else "cleared"}")
+        // 回放：powerManager 为 null 期间到的前台/后台通知不能丢，
+        // 注入后按最后已知电平补发一次。
+        val known = lastKnownAppForeground
+        if (manager != null && known != null) {
+            Log.i(TAG, "Replaying last app lifecycle to PowerManager: isForeground=$known")
+            if (known) manager.onAppForeground() else manager.onAppBackground()
+        }
     }
 
     fun registerService(service: SingBoxIpcService) {
@@ -233,19 +239,24 @@ object SingBoxIpcHub {
             serviceRef?.clear()
             serviceRef = WeakReference(service)
         }
-        synchronized(stateLock) {
-            val persisted = VpnStateStore.getRuntimeStateSnapshot()
-            stateSnapshot = restoreSnapshotOnServiceRegistration(
+        // MMKV 读写在 stateLock 外：锁内只做内存快照交换，
+        // 避免跨进程文件锁/MMkv 慢 IO 堵住 getStateSnapshot 的 binder 线程。
+        val persisted = VpnStateStore.getRuntimeStateSnapshot()
+        val liveCoreState = currentLiveCoreState()
+        val restored = synchronized(stateLock) {
+            restoreSnapshotOnServiceRegistration(
                 current = stateSnapshot,
                 persisted = persisted,
-                liveCoreState = currentLiveCoreState(),
+                liveCoreState = liveCoreState,
                 serviceInstanceId = serviceInstanceId,
                 nowElapsedMs = SystemClock.elapsedRealtime()
-            )
-            if (currentLiveCoreState() == null && stateSnapshot.stateOrdinal == ServiceState.STOPPED.ordinal) {
+            ).also { stateSnapshot = it }
+        }
+        if (liveCoreState == null && restored.stateOrdinal == ServiceState.STOPPED.ordinal) {
+            ipcScope.launch {
                 VpnStateStore.setActive(false)
                 VpnStateStore.setPending("")
-                VpnStateStore.persistRuntimeStateSnapshotBestEffort(stateSnapshot)
+                VpnStateStore.persistRuntimeStateSnapshotBestEffort(restored)
             }
         }
         log("SingBoxIpcService registered")
@@ -415,7 +426,7 @@ object SingBoxIpcHub {
     }
 
     fun onAppLifecycle(isForeground: Boolean) {
-        appForeground.set(isForeground)
+        lastKnownAppForeground = isForeground
         val vpnState = stateNames.getOrNull(stateSnapshot.stateOrdinal) ?: "UNKNOWN"
         log("onAppLifecycle: isForeground=$isForeground, vpnState=$vpnState")
 
@@ -440,9 +451,11 @@ object SingBoxIpcHub {
     }
 
     private fun currentStateSnapshot(): VpnStateStore.RuntimeStateSnapshot {
+        // currentLiveCoreState 读 MMKV（mode/stopOwner），在锁外先取；
+        // stateLock 内只做内存对账，binder 线程不被存储 IO 堵住。
+        val liveCoreState = currentLiveCoreState()
         return synchronized(stateLock) {
             val snapshot = stateSnapshot
-            val liveCoreState = currentLiveCoreState()
             val visibleStateOrdinal = resolveVisibleStateOrdinal(
                 cachedStateOrdinal = snapshot.stateOrdinal,
                 liveCoreState = liveCoreState
@@ -469,7 +482,7 @@ object SingBoxIpcHub {
         }
     }
 
-    fun isAppForeground(): Boolean = appForeground.get()
+    fun isAppForeground(): Boolean = lastKnownAppForeground ?: true
 
     private fun VpnStateStore.RuntimeStateSnapshot.toBundle(): Bundle {
         return Bundle().apply {
@@ -605,7 +618,8 @@ object SingBoxIpcHub {
 
     fun registerCallback(callback: ISingBoxServiceCallback) {
         callbacks.register(callback)
-        mainHandler.post {
+        // oneway 注册的初始推送走 IPC 协程，不占 :bg 主线程。
+        ipcScope.launch {
             runCatching {
                 val snapshot = currentStateSnapshot()
                 callback.onStateChanged(

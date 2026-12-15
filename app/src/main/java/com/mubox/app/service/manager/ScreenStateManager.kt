@@ -64,17 +64,16 @@ class ScreenStateManager(
     fun initializeCurrentState() {
         val currentPowerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val screenOn = currentPowerManager?.isInteractive ?: isScreenOn
-        val appInForeground = runCatching {
-            val processInfo = ActivityManager.RunningAppProcessInfo()
-            ActivityManager.getMyMemoryState(processInfo)
-            isAppForegroundImportance(processInfo.importance)
-        }.getOrDefault(isAppInForeground)
+        // 不用 :bg 自身 importance 猜主进程前台：前台服务 importance
+        // 恒偏高，猜错会让省电双门错位。未知按在场处理，真实前后台
+        // 由主进程 IPC 生命周期通知校准（SingBoxIpcHub 回放）。
+        val appInForeground = true
 
         isScreenOn = screenOn
         isAppInForeground = appInForeground
-        startedActivityCount = if (appInForeground) 1 else 0
-        powerManager?.initializeDeviceState(screenOn = screenOn, appInForeground = appInForeground)
-        Log.i(TAG, "Initial device state: screenOn=$screenOn appInForeground=$appInForeground")
+        startedActivityCount = 1
+        powerManager?.initializeDeviceState(screenOn = screenOn, appInForeground = null)
+        Log.i(TAG, "Initial device state: screenOn=$screenOn appInForeground=unknown-assumed-present")
     }
 
     fun registerScreenStateReceiver() {
