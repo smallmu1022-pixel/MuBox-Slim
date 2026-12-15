@@ -248,7 +248,7 @@ fun SingBoxApp() {
             delay(300L)
         }
         if (!SingBoxRemote.isBound()) return@LaunchedEffect
-        if (!SingBoxRemote.queryAndSyncState(context)) return@LaunchedEffect
+        if (!SingBoxRemote.queryAndSyncStateAwait(context)) return@LaunchedEffect
 
         if (SingBoxRemote.isRunning.value || SingBoxRemote.isStarting.value) {
             autoConnectAttempted = true
@@ -264,7 +264,7 @@ fun SingBoxApp() {
 
         if (shouldAutoConnectNow()) {
             delay(1_000L)
-            if (SingBoxRemote.queryAndSyncState(context) && shouldAutoConnectNow()) {
+            if (SingBoxRemote.queryAndSyncStateAwait(context) && shouldAutoConnectNow()) {
                 autoConnectAttempted = true
                 dashboardViewModel.toggleConnection()
             }

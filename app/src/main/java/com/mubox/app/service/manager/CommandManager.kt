@@ -73,7 +73,24 @@ class CommandManager(
         // 省电 STATUS 推送间隔 10s，心跳超时须留足余量，否则夜间抖动会误判
         // 通道丢失并触发全量恢复重建，把省电收益吃回去。
         internal const val POWER_SAVING_BASE_COMMAND_HEARTBEAT_TIMEOUT_MS = 25_000L
-        internal const val POWER_SAVING_REBUILD_MAX_ATTEMPTS = 3
+        // 热替换失败不设放弃上限：退避封顶后持续重试，直到
+        // applied == isPowerSavingMode 或会话结束。旧实现 3 次失败
+        // 放弃且同标志早退，间隔永远停在错误档位。
+        internal const val POWER_SAVING_REBUILD_RETRY_MAX_DELAY_MS = 30_000L
+
+        internal fun shouldSchedulePowerSavingRebuild(
+            appliedMode: Boolean?,
+            targetMode: Boolean,
+            sessionActive: Boolean,
+            controlRecoveryStopped: Boolean,
+            hasFdProvider: Boolean
+        ): Boolean = sessionActive && !controlRecoveryStopped && !hasFdProvider &&
+            appliedMode != targetMode
+
+        internal fun powerSavingRebuildRetryDelayMs(attempt: Int): Long {
+            val shift = (attempt - 1).coerceIn(0, 6)
+            return minOf(500L * (1L shl shift), POWER_SAVING_REBUILD_RETRY_MAX_DELAY_MS)
+        }
 
         internal fun baseCommandHeartbeatTimeoutMs(powerSaving: Boolean): Long =
             if (powerSaving) {
@@ -231,17 +248,25 @@ class CommandManager(
      * 分组状态都不动，用户回前台退出省电时也不会闪 readiness。
      */
     fun setPowerSavingMode(enabled: Boolean) {
-        if (isPowerSavingMode == enabled) return
+        val changed = isPowerSavingMode != enabled
         isPowerSavingMode = enabled
-        Log.i(TAG, "Power saving mode changed: powerSaving=$enabled")
+        if (changed) {
+            Log.i(TAG, "Power saving mode changed: powerSaving=$enabled")
+        }
+        // 同标志也调度：applied 与标志不一致时（热替换曾失败）必须补换，
+        // 不能因标志未变早退。applied == 标志时 schedule 内部会跳过。
         scheduleBaseClientRebuildForPowerSaving()
     }
 
     private fun scheduleBaseClientRebuildForPowerSaving() {
         val shouldSchedule = synchronized(runtimeAccess) {
-            activeCommandSessionGeneration > 0L && runtimeHandle != null &&
-                !controlRecoveryStopped && commandFdProvider == null &&
-                appliedBaseClientPowerSavingMode != isPowerSavingMode
+            shouldSchedulePowerSavingRebuild(
+                appliedMode = appliedBaseClientPowerSavingMode,
+                targetMode = isPowerSavingMode,
+                sessionActive = activeCommandSessionGeneration > 0L && runtimeHandle != null,
+                controlRecoveryStopped = controlRecoveryStopped,
+                hasFdProvider = commandFdProvider != null
+            )
         }
         // commandFdProvider != null 是 Root 模式：其通道走 FD 并行建连未经
         // 验证，且 Root 侧目前不接省电回调；保持旧行为（下次重连生效），
@@ -366,8 +391,9 @@ class CommandManager(
                             "keeping existing clients",
                         error
                     )
-                    if (attempt >= POWER_SAVING_REBUILD_MAX_ATTEMPTS) return
-                    delay(commandLogReconnectDelay(attempt))
+                    // 不放弃：退避封顶持续重试，直到 applied == 目标
+                    // 或会话结束（plan 为 null 时循环自然退出）。
+                    delay(powerSavingRebuildRetryDelayMs(attempt))
                 }
             }
         }

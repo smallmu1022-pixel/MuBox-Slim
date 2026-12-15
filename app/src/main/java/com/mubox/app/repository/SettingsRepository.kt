@@ -52,6 +52,11 @@ class SettingsRepository(context: Context) {
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
 
+    /** 初始设置加载完成标志；ready 前 settings 为默认值占位。 */
+    val settingsReady: StateFlow<Boolean> = settingsStore.ready
+
+    suspend fun awaitSettingsReady() = settingsStore.awaitReady()
+
     private val _missingRuleSetTags = MutableStateFlow<Set<String>>(emptySet())
     val missingRuleSetTags: StateFlow<Set<String>> = _missingRuleSetTags.asStateFlow()
 
@@ -521,6 +526,7 @@ class SettingsRepository(context: Context) {
      * already in the marker set, so it is never re-processed.
      */
     suspend fun bootstrapDefaultRuleSets() = withContext(Dispatchers.IO) {
+        awaitSettingsReady()
         val defaults = getDefaultRuleSets()
         val defaultTags = defaults.map { it.tag }.toSet()
         val bootstrapped = currentBootstrappedTags()

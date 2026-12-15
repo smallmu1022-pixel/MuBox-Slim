@@ -6,9 +6,9 @@ import com.mubox.app.aidl.ISingBoxServiceCallback;
 interface ISingBoxService {
     Bundle getStateSnapshot();
 
-    void registerCallback(ISingBoxServiceCallback callback);
+    oneway void registerCallback(ISingBoxServiceCallback callback);
 
-    void unregisterCallback(ISingBoxServiceCallback callback);
+    oneway void unregisterCallback(ISingBoxServiceCallback callback);
 
     oneway void notifyAppLifecycle(boolean isForeground);
 

@@ -12,20 +12,64 @@ import com.mubox.app.model.VpnAppMode
 import com.tencent.mmkv.MMKV
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 internal class CrossProcessRuntimeStateLock(private val lockFile: File) {
-    private val processLock = Any()
+    private val processLock = ReentrantLock()
 
     fun <T> withLock(block: () -> T): T {
-        return synchronized(processLock) {
+        processLock.lock()
+        try {
+            return withFileLock(block)
+        } finally {
+            processLock.unlock()
+        }
+    }
+
+    /**
+     * 带超时的跨进程锁：超时返回 null 且不执行 block。
+     * channel.lock() 无超时等待是长后台回前台假死的来源之一，
+     * 调用方超时后应转异步落盘，不能在主/binder 线程死等。
+     */
+    fun <T> tryWithLock(timeoutMs: Long, block: () -> T): T? {
+        val deadlineMs = SystemClock.elapsedRealtime() + timeoutMs
+        if (!processLock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) return null
+        try {
             lockFile.parentFile?.let { directory ->
                 check(directory.exists() || directory.mkdirs()) {
                     "无法创建 VPN 状态锁目录: ${directory.absolutePath}"
                 }
             }
             RandomAccessFile(lockFile, "rw").use { lockAccess ->
-                lockAccess.channel.lock().use { block() }
+                while (true) {
+                    val fileLock = try {
+                        lockAccess.channel.tryLock()
+                    } catch (e: OverlappingFileLockException) {
+                        null
+                    }
+                    if (fileLock != null) {
+                        return fileLock.use { block() }
+                    }
+                    if (SystemClock.elapsedRealtime() >= deadlineMs) return null
+                    Thread.sleep(10L)
+                }
             }
+        } finally {
+            processLock.unlock()
+        }
+    }
+
+    private fun <T> withFileLock(block: () -> T): T {
+        lockFile.parentFile?.let { directory ->
+            check(directory.exists() || directory.mkdirs()) {
+                "无法创建 VPN 状态锁目录: ${directory.absolutePath}"
+            }
+        }
+        return RandomAccessFile(lockFile, "rw").use { lockAccess ->
+            lockAccess.channel.lock().use { block() }
         }
     }
 }
@@ -192,6 +236,40 @@ object VpnStateStore {
         )
     }
 
+    private const val RUNTIME_STATE_LOCK_TIMEOUT_MS = 300L
+
+    // 快照解析缓存：raw 未变不重复 Gson 解析（主线程多次读状态时）。
+    @Volatile
+    private var cachedSnapshotRaw: String? = null
+
+    @Volatile
+    private var cachedSnapshot: RuntimeStateSnapshot? = null
+
+    // 锁超时后的异步落盘线程：不在调用线程死等跨进程锁。
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "VpnStateStore-IO").apply { isDaemon = true }
+    }
+
+    private fun updateSnapshotCache(raw: String?, snapshot: RuntimeStateSnapshot) {
+        cachedSnapshotRaw = raw
+        cachedSnapshot = snapshot
+    }
+
+    private fun scheduleAsyncPersist(snapshot: RuntimeStateSnapshot) {
+        persistExecutor.execute {
+            runCatching {
+                runtimeStateFileLock.withLock {
+                    val current = readRuntimeStateSnapshot() ?: readLegacyRuntimeStateSnapshot()
+                    if (current.generation <= snapshot.generation) {
+                        persistRuntimeStateSnapshot(snapshot, previous = current)
+                    }
+                }
+            }.onFailure { error ->
+                Log.e(TAG, "Async persist runtime state failed generation=${snapshot.generation}", error)
+            }
+        }
+    }
+
     fun getActive(): Boolean {
         val snapshot = readRuntimeStateSnapshot()
         return snapshot?.stateOrdinal == ServiceState.RUNNING.ordinal ||
@@ -304,8 +382,16 @@ object VpnStateStore {
         transform: (RuntimeStateSnapshot) -> RuntimeStateSnapshot
     ): RuntimeStateSnapshot {
         return try {
-            runtimeStateFileLock.withLock {
+            runtimeStateFileLock.tryWithLock(RUNTIME_STATE_LOCK_TIMEOUT_MS) {
                 transformRuntimeStateSnapshotLocked(transform)
+            } ?: run {
+                // 锁超时：先更新内存缓存保证本进程读到新值，落盘转 IO 线程。
+                val current = readRuntimeStateSnapshot() ?: readLegacyRuntimeStateSnapshot()
+                val updated = buildNextRuntimeStateSnapshot(current, transform = transform)
+                updateSnapshotCache(encodeRuntimeStateSnapshot(updated), updated)
+                Log.w(TAG, "Runtime state lock timeout, async persist generation=${updated.generation}")
+                scheduleAsyncPersist(updated)
+                updated
             }
         } catch (error: Exception) {
             if (!isFileDescriptorExhaustion(error)) throw error
@@ -338,11 +424,21 @@ object VpnStateStore {
 
     internal fun persistRuntimeStateSnapshotBestEffort(snapshot: RuntimeStateSnapshot): Boolean {
         return runCatching {
-            runtimeStateFileLock.withLock {
+            val persisted = runtimeStateFileLock.tryWithLock(RUNTIME_STATE_LOCK_TIMEOUT_MS) {
                 val current = readRuntimeStateSnapshot() ?: readLegacyRuntimeStateSnapshot()
-                if (current.generation > snapshot.generation) return@withLock false
-                persistRuntimeStateSnapshot(snapshot, previous = current)
-                true
+                if (current.generation > snapshot.generation) {
+                    false
+                } else {
+                    persistRuntimeStateSnapshot(snapshot, previous = current)
+                    true
+                }
+            }
+            if (persisted == null) {
+                Log.w(TAG, "Persist runtime state lock timeout, async persist generation=${snapshot.generation}")
+                scheduleAsyncPersist(snapshot)
+                false
+            } else {
+                persisted
             }
         }.onFailure { error ->
             Log.e(TAG, "Failed to persist runtime state snapshot generation=${snapshot.generation}", error)
@@ -353,7 +449,9 @@ object VpnStateStore {
         snapshot: RuntimeStateSnapshot,
         previous: RuntimeStateSnapshot
     ): RuntimeStateSnapshot {
-        mmkv.encode(KEY_RUNTIME_STATE_SNAPSHOT, encodeRuntimeStateSnapshot(snapshot))
+        val encoded = encodeRuntimeStateSnapshot(snapshot)
+        mmkv.encode(KEY_RUNTIME_STATE_SNAPSHOT, encoded)
+        updateSnapshotCache(encoded, snapshot)
         mmkv.encode(KEY_VPN_ACTIVE, snapshot.stateOrdinal == ServiceState.RUNNING.ordinal)
         mmkv.encode(KEY_VPN_ACTIVE_LABEL, snapshot.activeLabel)
         mmkv.encode(KEY_VPN_LAST_ERROR, snapshot.lastError)
@@ -368,8 +466,24 @@ object VpnStateStore {
     }
 
     private fun readRuntimeStateSnapshot(): RuntimeStateSnapshot? {
-        val raw = mmkv.decodeString(KEY_RUNTIME_STATE_SNAPSHOT, null) ?: return null
-        return decodeRuntimeStateSnapshot(raw)
+        val raw = mmkv.decodeString(KEY_RUNTIME_STATE_SNAPSHOT, null)
+        if (raw == null) {
+            // 异步落盘尚未写入时，本进程缓存的新快照仍然有效。
+            return cachedSnapshot
+        }
+        if (raw == cachedSnapshotRaw) {
+            cachedSnapshot?.let { return it }
+        }
+        val parsed = decodeRuntimeStateSnapshot(raw)
+        val cached = cachedSnapshot
+        if (cached != null && (parsed == null || cached.generation > parsed.generation)) {
+            // 缓存比落盘新（锁超时异步落盘中）：不回退到旧值。
+            return cached
+        }
+        if (parsed != null) {
+            updateSnapshotCache(raw, parsed)
+        }
+        return parsed
     }
 
     private fun readLegacyRuntimeStateSnapshot(): RuntimeStateSnapshot {
@@ -684,7 +798,11 @@ object VpnStateStore {
 
     fun clearAll() {
         Log.w(TAG, "Clearing all VPN state store data")
-        runtimeStateFileLock.withLock { mmkv.clearAll() }
+        runtimeStateFileLock.withLock {
+            mmkv.clearAll()
+            cachedSnapshotRaw = null
+            cachedSnapshot = null
+        }
     }
 
     fun getAppliedPerAppPolicy(): AppliedPerAppPolicySnapshot = runCatching {
@@ -829,6 +947,8 @@ object VpnStateStore {
 
     fun clearConfig() {
         runtimeStateFileLock.withLock {
+            cachedSnapshotRaw = null
+            cachedSnapshot = null
             mmkv.removeValueForKey(KEY_RUNTIME_STATE_SNAPSHOT)
             mmkv.removeValueForKey(KEY_VPN_ACTIVE)
             mmkv.removeValueForKey(KEY_VPN_PENDING)

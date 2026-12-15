@@ -1,6 +1,7 @@
 package com.mubox.app.repository.store
 
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -401,9 +403,34 @@ class SettingsStore private constructor(context: Context) {
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _ready = MutableStateFlow(false)
+
+    /** 初始加载是否完成。ready 前 settings 是默认值占位，决策点须 awaitReady。 */
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    suspend fun awaitReady() {
+        _ready.first { it }
+    }
+
     init {
-        runBlocking(Dispatchers.IO) {
-            loadSettings()
+        // 主线程创建时不 runBlocking 卡首帧：异步加载，写路径靠
+        // writeMutex 排序等加载完成，不会拿默认值覆盖落盘设置。
+        // 后台线程创建（:bg 服务路径）保持同步加载语义，启动决策
+        // 读到的仍是真实设置，不因异步化读到默认值。
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch {
+                writeMutex.withLock {
+                    loadSettings()
+                    _ready.value = true
+                }
+            }
+        } else {
+            runBlocking(Dispatchers.IO) {
+                writeMutex.withLock {
+                    loadSettings()
+                    _ready.value = true
+                }
+            }
         }
     }
 
@@ -421,7 +448,7 @@ class SettingsStore private constructor(context: Context) {
                     lastKnownPersistedJson = entity.data
                     _settings.value = migrated
                     if (shouldPersistMigratedSettings(entity.version, loaded, migrated)) {
-                        saveSettingsInternal(migrated)
+                        saveSettingsLocked(migrated)
                     }
                     val elapsed = System.currentTimeMillis() - startTime
                     Log.i(TAG, "Settings loaded from Room in ${elapsed}ms")
@@ -457,12 +484,6 @@ class SettingsStore private constructor(context: Context) {
             val persisted = saveSettingsLocked(newSettings)
             _settings.value = resolveSettingsAfterPersistence(previousSettings, newSettings, persisted)
             persisted
-        }
-    }
-
-    private suspend fun saveSettingsInternal(settings: AppSettings) {
-        writeMutex.withLock {
-            saveSettingsLocked(settings)
         }
     }
 

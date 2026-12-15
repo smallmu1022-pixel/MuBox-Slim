@@ -100,6 +100,7 @@ fun DashboardScreen(
     val isSpeedStale by viewModel.isSpeedStale.collectAsStateWithLifecycle()
     val todayProxyTotal by viewModel.todayProxyTotal.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val profilesReady by viewModel.profilesReady.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
     val activeNodeId by viewModel.activeNodeId.collectAsStateWithLifecycle()
     val isAutoSelectionEnabled by viewModel.isAutoSelectionEnabled.collectAsStateWithLifecycle()
@@ -358,11 +359,16 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.Start
                 ) {
                     StatusChip(
-                        label = activeProfileName ?: stringResource(R.string.dashboard_no_profile_selected),
+                        // 加载中显示占位，不把空列表误报成“无配置”。
+                        label = activeProfileName ?: if (profilesReady) {
+                            stringResource(R.string.dashboard_no_profile_selected)
+                        } else {
+                            stringResource(R.string.nodes_auto_selection_selecting)
+                        },
                         onClick = {
                             if (profiles.isNotEmpty()) {
                                 showProfileDialog = true
-                            } else {
+                            } else if (profilesReady) {
                                 AppNotificationManager.showMessage(context, noProfileMsg)
                             }
                         }

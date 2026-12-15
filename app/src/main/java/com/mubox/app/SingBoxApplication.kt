@@ -52,6 +52,9 @@ class SingBoxApplication : Application(), Configuration.Provider {
             val settingsRepository = withContext(Dispatchers.IO) {
                 SettingsRepository.getInstance(this@SingBoxApplication)
             }
+            // 异步加载完成前 settings 是默认值：等 ready 再读
+            // debugLogging/backgroundPowerSavingDelay，避免拿默认值决策。
+            settingsRepository.awaitSettingsReady()
             val logRepository = LogRepository.getInstance()
             withContext(Dispatchers.IO) {
                 logRepository.setEnabled(settingsRepository.settings.value.debugLoggingEnabled)

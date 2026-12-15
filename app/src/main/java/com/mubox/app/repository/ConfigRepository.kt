@@ -196,6 +196,11 @@ class ConfigRepository(context: Context) {
 
     val profiles: StateFlow<List<ProfileUi>> = _profiles.asStateFlow()
 
+    private val _profilesReady = MutableStateFlow(false)
+
+    /** 初始 profiles 加载完成标志：区分“加载中空列表”与“真无配置”。 */
+    val profilesReady: StateFlow<Boolean> = _profilesReady.asStateFlow()
+
     internal val _nodes = MutableStateFlow<List<NodeUi>>(emptyList())
 
     val nodes: StateFlow<List<NodeUi>> = _nodes.asStateFlow()
@@ -302,9 +307,13 @@ class ConfigRepository(context: Context) {
     init {
         startConfigCacheCleanup()
         initialProfilesLoadJob = scope.launch {
-            loadProfileNodeMemory()
-            loadProfileAutoSelections()
-            loadSavedProfiles()
+            try {
+                loadProfileNodeMemory()
+                loadProfileAutoSelections()
+                loadSavedProfiles()
+            } finally {
+                _profilesReady.value = true
+            }
         }
         scope.launch {
             settingsRepository.settings.collect { settings ->

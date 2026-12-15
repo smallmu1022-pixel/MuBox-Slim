@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -21,6 +23,8 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
     private const val TAG = "AppLifecycleObserver"
     private const val ACTION_KILL_PROCESS = "com.mubox.app.ACTION_KILL_MAIN_PROCESS"
     private const val REQUEST_CODE_KILL = 19527
+    private const val MAIN_THREAD_WATCHDOG_DELAY_MS = 2_000L
+    private const val MAIN_THREAD_WATCHDOG_THRESHOLD_MS = 2_500L
 
     private val _isAppInForeground = MutableStateFlow(true)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
@@ -56,8 +60,30 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
         backgroundAtMs = 0L
 
         cancelKillAlarm()
+        startMainThreadWatchdog()
 
         SingBoxRemote.notifyAppLifecycle(isForeground = true)
+        // 回前台电平校准：主动异步同步一次，不等界面 resume 才发现
+        // binder 已失效/状态错位。同步在 IPC 线程，不卡主线程。
+        appContext?.let { SingBoxRemote.ensureBound(it) }
+    }
+
+    /**
+     * 主线程看门狗：回前台后 2 秒的延迟任务若被推迟执行，
+     * 说明主线程被堵，记录实际延迟便于定位假死。
+     */
+    private fun startMainThreadWatchdog() {
+        val scheduledAtMs = SystemClock.elapsedRealtime()
+        Handler(Looper.getMainLooper()).postDelayed({
+            val delayMs = SystemClock.elapsedRealtime() - scheduledAtMs
+            if (delayMs > MAIN_THREAD_WATCHDOG_THRESHOLD_MS) {
+                Log.w(
+                    TAG,
+                    "Main thread watchdog: foreground task delayed ${delayMs}ms " +
+                        "(expected ${MAIN_THREAD_WATCHDOG_DELAY_MS}ms)"
+                )
+            }
+        }, MAIN_THREAD_WATCHDOG_DELAY_MS)
     }
 
     override fun onStop(owner: LifecycleOwner) {

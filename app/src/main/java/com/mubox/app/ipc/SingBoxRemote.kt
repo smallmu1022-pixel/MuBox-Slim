@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.Build
@@ -21,7 +22,10 @@ import com.mubox.app.model.Outbound
 import com.mubox.app.service.ServiceState
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -150,6 +154,35 @@ object SingBoxRemote {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // 同步 Binder（getStateSnapshot/hotReload 之外的探活与同步）一律离主线程：
+    // :bg 卡住时主线程不再被无超时 Binder 拖死。单线程保证快照顺序；
+    // 在途合并避免回前台时广播洪泛排队重复拉同一份快照。
+    private val ipcExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "SingBoxRemote-IPC").apply { isDaemon = true }
+    }
+
+    // oneway 生命周期通知单独一条线程：不能排在可能挂住的同步快照后面，
+    // 否则回前台通知到不了 :bg，省电退出被同步 IPC 堵住。
+    private val lifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "SingBoxRemote-Lifecycle").apply { isDaemon = true }
+    }
+
+    // ServiceConnection 回调走后台 Handler，不占主线程。
+    // bindService 无 Handler 重载，用 Executor 重载（API 29+，minSdk 36）转发到该 Handler。
+    private val bindHandler: Handler by lazy {
+        val thread = HandlerThread("SingBoxRemote-Bind").apply { start() }
+        Handler(thread.looper)
+    }
+    private val bindExecutor = Executor { runnable -> bindHandler.post(runnable) }
+
+    private val syncInFlight = AtomicBoolean(false)
+    private val syncPending = AtomicBoolean(false)
+    private val pendingSyncCallbacks = ConcurrentLinkedQueue<(Boolean) -> Unit>()
+
+    // 绑定代际：每次 connect/disconnect/connected 递增，旧绑定在途的
+    // 快照结果回来时按代际丢弃，不覆盖新绑定的状态、不误触发 rebind。
+    private val bindGeneration = AtomicLong(0L)
+
     internal data class DisconnectedStopState(
         val preserveLastError: Boolean,
         val lastError: String,
@@ -181,15 +214,28 @@ object SingBoxRemote {
 
     private val callback = object : ISingBoxServiceCallback.Stub() {
         override fun onStateChanged(
-            @Suppress("UNUSED_PARAMETER") state: Int,
-            @Suppress("UNUSED_PARAMETER") activeLabel: String?,
-            @Suppress("UNUSED_PARAMETER") lastError: String?,
-            @Suppress("UNUSED_PARAMETER") manuallyStopped: Boolean,
-            @Suppress("UNUSED_PARAMETER") generation: Long
+            state: Int,
+            activeLabel: String?,
+            lastError: String?,
+            manuallyStopped: Boolean,
+            generation: Long
         ) {
             lastCallbackReceivedAtMs = SystemClock.elapsedRealtime()
-            mainHandler.post {
-                if (!syncStateFromService(service)) {
+            // 直接用回调参数更新 UI 状态，不再回主线程同步拉快照；
+            // readiness/chainLabel 不在参数里，由合并后的异步快照补齐。
+            val applied = stateGenerationGate.tryCommit(generation) {
+                updateState(
+                    ServiceState.values().getOrNull(state) ?: ServiceState.STOPPED,
+                    activeLabel.orEmpty(),
+                    lastError.orEmpty(),
+                    manuallyStopped
+                )
+            }
+            if (!applied) {
+                Log.d(TAG, "onStateChanged: stale generation=$generation, snapshot sync will reconcile")
+            }
+            requestStateSync("callback") { synced ->
+                if (!synced) {
                     markReadinessRecovering("callback_snapshot_failed")
                     contextRef?.get()?.let(::rebind)
                 }
@@ -328,9 +374,11 @@ object SingBoxRemote {
                 if (snapshot.status != DataPlaneStatus.STOPPED &&
                     !snapshot.isFresh(SystemClock.elapsedRealtime())
                 ) {
-                    if (!syncStateFromService(service)) {
-                        markReadinessRecovering("readiness_heartbeat_stale")
-                        contextRef?.get()?.let(::rebind)
+                    requestStateSync("readiness_watchdog") { synced ->
+                        if (!synced) {
+                            markReadinessRecovering("readiness_heartbeat_stale")
+                            contextRef?.get()?.let(::rebind)
+                        }
                     }
                 }
                 mainHandler.postDelayed(this, READINESS_WATCHDOG_INTERVAL_MS)
@@ -360,7 +408,7 @@ object SingBoxRemote {
         )
     }
 
-    private fun syncStateFromStore() {
+    private fun syncStateFromStoreBlocking() {
         // 有 context 就查真实 VPN transport，避免把运行中的 VPN 误判成 STOPPED
         val hasVpnTransport = contextRef?.get()?.let { hasSystemVpn(it) } ?: false
         val state = resolvePersistedState(hasVpnTransport = hasVpnTransport)
@@ -368,6 +416,53 @@ object SingBoxRemote {
 
         Log.i(TAG, "syncStateFromStore: state=$state, generation=${snapshot.generation}")
         applyStateSnapshot(snapshot)
+    }
+
+    /** 冷启动首帧快照：MMKV/Gson 在 IPC 线程读，状态流随后更新，不卡首帧。 */
+    private fun syncStateFromStoreAsync() {
+        ipcExecutor.execute { runCatching { syncStateFromStoreBlocking() } }
+    }
+
+    /**
+     * 合并式异步快照同步：在途时只记 pending 并排队回调，当前轮结束
+     * 若有 pending 再补一轮。回前台广播洪泛不会排成 N 次同步 Binder。
+     * 回调在 IPC 线程执行，调用方只做状态流更新/rebind 等线程安全动作。
+     */
+    private fun requestStateSync(reason: String, onResult: ((Boolean) -> Unit)? = null) {
+        onResult?.let { pendingSyncCallbacks.add(it) }
+        if (!syncInFlight.compareAndSet(false, true)) {
+            syncPending.set(true)
+            return
+        }
+        ipcExecutor.execute {
+            var currentReason = reason
+            while (true) {
+                // 本轮只兑现轮次开始前排队的回调；拉取期间新到的请求
+                // 必须等下一轮快照，不能拿本轮旧结果冒充已同步。
+                val callbacksThisRound = mutableListOf<(Boolean) -> Unit>()
+                while (true) {
+                    callbacksThisRound.add(pendingSyncCallbacks.poll() ?: break)
+                }
+                val startedAtMs = SystemClock.elapsedRealtime()
+                val synced = syncStateFromServiceBlocking(service)
+                Log.i(
+                    TAG,
+                    "IPC returned: reason=$currentReason synced=$synced " +
+                        "elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs}"
+                )
+                callbacksThisRound.forEach { cb ->
+                    runCatching { cb(synced) }
+                        .onFailure { Log.e(TAG, "State sync callback failed", it) }
+                }
+                if (!syncPending.getAndSet(false) && pendingSyncCallbacks.isEmpty()) break
+                currentReason = "coalesced"
+            }
+            syncInFlight.set(false)
+            // 释放与 pending 置位竞态：释放后若已有 pending 且无人接手，补一轮。
+            if (syncPending.getAndSet(false)) {
+                requestStateSync("coalesced-after-release")
+            }
+        }
     }
 
     private fun syncStoppedStateAfterDisconnect() {
@@ -407,7 +502,10 @@ object SingBoxRemote {
             bound = false
             stopReadinessFreshnessWatchdog()
 
-            mainHandler.post {
+            bindGeneration.incrementAndGet()
+            // MMKV 读取离主线程：binderDied 本就在 binder 线程，
+            // 不再 post 回主线程做同步存储读取。
+            ipcExecutor.execute {
                 val ctx = contextRef?.get()
                 if (ctx != null && !SagerConnection_restartingApp) {
                     val systemVpn = hasSystemVpn(ctx)
@@ -503,21 +601,21 @@ object SingBoxRemote {
             pendingLifecycleRetryVersion = version
             pendingLifecycleRetryAttempts = 0
         }
-        if (pendingLifecycleRetryAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "notifyAppLifecycle: retry limit reached for version=$version")
-            return
-        }
+        // 电平语义：未送达的前台/后台状态不放弃重试（旧实现约 102s 后
+        // 放弃，:bg 永远等不到回前台通知）。退避封顶后低频续重试，
+        // 直到送达或被更新版本取代。
         val attempt = pendingLifecycleRetryAttempts
         pendingLifecycleRetryAttempts++
         val delayMs = minOf(RECONNECT_DELAY_MS * (1L shl minOf(attempt, 6)), RECONNECT_BACKOFF_MAX)
         val retryTask = Runnable {
             if (pendingLifecycleVersion != version) return@Runnable
             val pending = pendingAppLifecycle ?: return@Runnable
-
-            if (tryNotifyLifecycle(version, pending)) return@Runnable
-
-            ensureBindIfNeeded()
-            schedulePendingLifecycleRetry(version)
+            lifecycleExecutor.execute {
+                if (pendingLifecycleVersion != version) return@execute
+                if (tryNotifyLifecycle(version, pending)) return@execute
+                ensureBindIfNeeded()
+                schedulePendingLifecycleRetry(version)
+            }
         }
         pendingLifecycleRetry = retryTask
         mainHandler.postDelayed(retryTask, delayMs)
@@ -533,6 +631,11 @@ object SingBoxRemote {
     }
 
     private fun flushPendingAppLifecycle(tag: String = "pending") {
+        // oneway 调用也离主线程，且与同步快照分线程互不阻塞。
+        lifecycleExecutor.execute { flushPendingAppLifecycleBlocking(tag) }
+    }
+
+    private fun flushPendingAppLifecycleBlocking(tag: String = "pending") {
         val pending = pendingAppLifecycle ?: return
         val version = pendingLifecycleVersion
         if (version <= sentLifecycleVersion) {
@@ -565,9 +668,19 @@ object SingBoxRemote {
         }
     }
 
-    private val conn = object : ServiceConnection {
+    // 显式类型：onServiceConnected 内自引用 conn 解绑，无标注会 recursive type 推断失败。
+    private val conn: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             Log.i(TAG, "Service connected")
+            if (!connectionActive) {
+                // disconnect 后迟到的绑定回调：立即解绑，不复活旧连接。
+                Log.w(TAG, "Service connected after disconnect, unbinding stale connection")
+                contextRef?.get()?.let { ctx ->
+                    runCatching { ctx.applicationContext.unbindService(conn) }
+                }
+                return
+            }
+            bindGeneration.incrementAndGet()
             this@SingBoxRemote.binder = binder
             reconnectAttempts = 0
             clearPendingReconnect()
@@ -580,20 +693,26 @@ object SingBoxRemote {
             bindingInProgress = false
 
             if (s != null && !callbackRegistered) {
-                runCatching {
-                    s.registerCallback(callback)
-                    callbackRegistered = true
+                callbackRegistered = true
+                lifecycleExecutor.execute {
+                    runCatching { s.registerCallback(callback) }
+                        .onFailure {
+                            callbackRegistered = false
+                            Log.w(TAG, "registerCallback failed", it)
+                        }
                 }
             }
 
-            if (!syncStateFromService(s)) {
-                Log.w(TAG, "Initial service state sync failed, rebinding")
-                contextRef?.get()?.let { rebind(it) }
-                return
-            }
-
-            startReadinessFreshnessWatchdog()
+            // 先 flush 生命周期（回前台通知不能等快照），再异步拉快照；
+            // 快照失败才 rebind。看门狗不等快照结果先启动。
             flushPendingAppLifecycle()
+            startReadinessFreshnessWatchdog()
+            requestStateSync("service_connected") { synced ->
+                if (!synced) {
+                    Log.w(TAG, "Initial service state sync failed, rebinding")
+                    contextRef?.get()?.let { rebind(it) }
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -625,16 +744,26 @@ object SingBoxRemote {
 
     private fun unregisterCallback() {
         val s = service
-        if (s != null && callbackRegistered) {
-            runCatching { s.unregisterCallback(callback) }
-        }
+        val wasRegistered = callbackRegistered
         callbackRegistered = false
+        if (s != null && wasRegistered) {
+            lifecycleExecutor.execute {
+                runCatching { s.unregisterCallback(callback) }
+            }
+        }
     }
 
-    private fun syncStateFromService(s: ISingBoxService?): Boolean {
+    /** 同步 Binder 快照：只允许在 ipcExecutor 上调用，禁止主线程直调。 */
+    private fun syncStateFromServiceBlocking(s: ISingBoxService?): Boolean {
         if (s == null) return false
+        val capturedBindGeneration = bindGeneration.get()
         return runCatching {
             val snapshot = s.stateSnapshot.toRuntimeStateSnapshot()
+            if (bindGeneration.get() != capturedBindGeneration || service !== s) {
+                // 绑定已换代：旧结果丢弃且不算失败，避免误 rebind 新绑定。
+                Log.w(TAG, "Discarded snapshot from stale bind generation=$capturedBindGeneration")
+                return@runCatching
+            }
             val st = ServiceState.values().getOrNull(snapshot.stateOrdinal)
                 ?: ServiceState.STOPPED
             if (!applyStateSnapshot(snapshot, fromBoundService = true)) {
@@ -725,9 +854,28 @@ object SingBoxRemote {
     }
 
     private fun doBindService(context: Context) {
+        // bindService 本身离主线程，回调 Handler 也是后台线程；
+        // 代际守卫防止 disconnect 后排队的 bind 复活旧连接。
+        val capturedBindGeneration = bindGeneration.get()
+        bindingInProgress = true
+        ipcExecutor.execute {
+            if (!connectionActive || bindGeneration.get() != capturedBindGeneration) {
+                if (!connectionActive) bindingInProgress = false
+                return@execute
+            }
+            doBindServiceBlocking(context)
+        }
+    }
+
+    private fun doBindServiceBlocking(context: Context) {
         val intent = Intent(context, SingBoxIpcService::class.java)
         runCatching {
-            context.applicationContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+            context.applicationContext.bindService(
+                intent,
+                Context.BIND_AUTO_CREATE,
+                bindExecutor,
+                conn
+            )
         }.onSuccess { boundSuccessfully ->
             if (!boundSuccessfully) {
                 Log.w(TAG, "bindService returned false, scheduling reconnect")
@@ -764,6 +912,7 @@ object SingBoxRemote {
     }
 
     fun disconnect(context: Context) {
+        bindGeneration.incrementAndGet()
         unregisterCallback()
         resetPendingLifecycleRetryState()
         clearPendingReconnect()
@@ -783,11 +932,9 @@ object SingBoxRemote {
 
         val currentService = service
         val servicePresent = currentService != null
-        val serviceAlive = if (connectionActive && bound && servicePresent) {
-            runCatching { currentService.stateSnapshot }.isSuccess
-        } else {
-            false
-        }
+        // 不在调用线程探活：已绑定先按存活处理，异步快照失败再 rebind。
+        // 旧实现已绑定时连做两次同步快照（探活+同步），主线程全程阻塞。
+        val serviceAlive = connectionActive && bound && servicePresent
 
         when (resolveSingBoxEnsureBoundAction(
             connectionActive = connectionActive,
@@ -797,50 +944,71 @@ object SingBoxRemote {
             bindingInProgress = bindingInProgress
         )) {
             EnsureBoundAction.NONE -> {
-                if (!syncStateFromService(currentService)) {
-                    Log.w(TAG, "ensureBound: live service state sync failed, rebinding")
-                    rebind(context)
+                requestStateSync("ensure_bound") { synced ->
+                    if (!synced) {
+                        Log.w(TAG, "ensureBound: live service state sync failed, rebinding")
+                        rebind(context)
+                    }
                 }
                 return
             }
             EnsureBoundAction.CONNECT -> connect(context)
             EnsureBoundAction.WAIT_FOR_BIND -> Log.d(TAG, "ensureBound: binding already in progress")
             EnsureBoundAction.REBIND -> {
-                if (bound && servicePresent && !serviceAlive) {
-                    Log.w(TAG, "Service connection stale, rebinding...")
-                }
                 disconnect(context)
                 connect(context)
             }
         }
     }
 
+    /**
+     * 异步版：立即返回是否已绑定/连接中，快照在 IPC 线程同步。
+     * 需要等同步结果再决策的调用方用 [queryAndSyncStateAwait]。
+     */
     fun queryAndSyncState(context: Context): Boolean {
         contextRef = WeakReference(context.applicationContext)
         reconnectAttempts = 0
-
-        val s = service
-        if (connectionActive && bound && s != null) {
-            val synced = syncStateFromService(s)
-
-            if (synced) {
-                Log.i(TAG, "queryAndSyncState: synced from service")
-                return true
-            } else {
-                Log.w(TAG, "queryAndSyncState: sync failed, rebinding")
-                rebind(context)
-                return false
+        if (connectionActive && bound && service != null) {
+            requestStateSync("query_and_sync") { synced ->
+                if (!synced) {
+                    Log.w(TAG, "queryAndSyncState: sync failed, rebinding")
+                    rebind(context)
+                }
             }
+            return true
         }
+        ipcExecutor.execute { queryPersistedStateAndConnect(context) }
+        return connectionActive
+    }
 
-        val ctx = contextRef?.get() ?: return false
+    /** 等异步快照真正回来（超时按未同步处理），供自动连接等决策点使用。 */
+    suspend fun queryAndSyncStateAwait(context: Context, timeoutMs: Long = 3_000L): Boolean {
+        contextRef = WeakReference(context.applicationContext)
+        reconnectAttempts = 0
+        if (connectionActive && bound && service != null) {
+            val deferred = CompletableDeferred<Boolean>()
+            requestStateSync("query_and_sync_await") { synced ->
+                if (!synced) rebind(context)
+                deferred.complete(synced)
+            }
+            return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        }
+        val deferred = CompletableDeferred<Boolean>()
+        ipcExecutor.execute {
+            deferred.complete(runCatching { queryPersistedStateAndConnect(context) }.getOrDefault(false))
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+    }
+
+    /** MMKV 持久态读取 + 连接决策，只在 IPC 线程跑。 */
+    private fun queryPersistedStateAndConnect(context: Context): Boolean {
+        val ctx = contextRef?.get() ?: context.applicationContext
         val hasVpn = hasSystemVpn(ctx)
         val persistedState = resolvePersistedState(hasVpn)
 
         if (persistedState != ServiceState.STOPPED && !connectionActive) {
             Log.i(TAG, "queryAndSyncState: persisted state=$persistedState, connecting")
             connect(ctx)
-
             if (_state.value != persistedState) {
                 applyStateSnapshot(
                     resolveLocalStateSnapshot(VpnStateStore.getRuntimeStateSnapshot(), persistedState)
@@ -863,7 +1031,6 @@ object SingBoxRemote {
         if (!connectionActive) {
             connect(ctx)
         }
-
         return connectionActive
     }
 
@@ -875,15 +1042,15 @@ object SingBoxRemote {
         disconnect(context)
         connect(context)
 
-        syncStateFromStore()
+        syncStateFromStoreAsync()
     }
 
     fun instantRecovery(
         context: Context,
         callback: ((RecoveryResult) -> Unit)?
     ): RecoveryResult {
-        syncStateFromStore()
-        Log.i(TAG, "instantRecovery: Phase 1 done, state=${_state.value}")
+        syncStateFromStoreAsync()
+        Log.i(TAG, "instantRecovery: Phase 1 queued, state=${_state.value}")
 
         contextRef = WeakReference(context.applicationContext)
 
@@ -904,22 +1071,13 @@ object SingBoxRemote {
 
         val recovering = startPendingRecovery(callback, System.currentTimeMillis())
         callback?.invoke(recovering)
-        mainHandler.post {
-            val s = service ?: run {
-                Log.w(TAG, "instantRecovery: service became null, rebinding")
-                rebind(context)
-                return@post
-            }
-
-            val ok = syncStateFromService(s)
-
+        requestStateSync("instant_recovery") { ok ->
             if (ok) {
                 Log.i(TAG, "instantRecovery: Phase 2 AIDL verify ok")
-                return@post
+            } else {
+                Log.w(TAG, "instantRecovery: AIDL verify failed, rebinding")
+                rebind(context)
             }
-
-            Log.w(TAG, "instantRecovery: AIDL verify failed, rebinding")
-            rebind(context)
         }
 
         return recovering
@@ -1066,6 +1224,11 @@ object SingBoxRemote {
     }
 
     fun hotReloadConfig(configContent: String): Int {
+        // 同步 Binder 且有返回值，无法异步化：调用方必须在 IO 线程
+        // （DashboardViewModel 已 withContext(IO)）。主线程调用只记警告。
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "hotReloadConfig called on main thread; caller must use IO dispatcher")
+        }
         val s = service
         if (s == null || !connectionActive || !bound) {
             Log.w(TAG, "hotReloadConfig: service not connected")

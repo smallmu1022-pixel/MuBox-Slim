@@ -444,7 +444,7 @@ class DashboardViewModelStateResolutionTest {
             .readText(Charsets.UTF_8)
 
         assertTrue(source.contains("SingBoxRemote.ensureBound(context)"))
-        assertTrue(source.contains("SingBoxRemote.queryAndSyncState(context)"))
+        assertTrue(source.contains("SingBoxRemote.queryAndSyncStateAwait(context)"))
         assertTrue(source.contains("if (!SingBoxRemote.isBound()) return@LaunchedEffect"))
         assertTrue(source.contains("SingBoxRemote.isRunning.value || SingBoxRemote.isStarting.value"))
         assertTrue(source.contains("autoConnectAttempted = true"))
@@ -534,8 +534,9 @@ class DashboardViewModelStateResolutionTest {
         // 启动也查门：灭屏/后台时不启动，亮屏/回前台后由门回调重新启动
         val starter = source.substringAfter("private fun startTrafficMonitor()")
             .substringBefore("private fun stopTrafficMonitor()")
-        assertTrue(starter.contains("isSamplingAllowed(_screenOn.value"))
+        assertTrue(starter.contains("isTrafficSamplingAllowed(screenOn, foreground, uiActive, connected)"))
         assertTrue(starter.contains("AppLifecycleObserver.isAppInForeground.value"))
+        assertTrue(starter.contains("startTrafficMonitor rejected"))
         // 恢复后第一条新样本到达才清 stale，不是恢复瞬间就把 0 当成实时值
         assertTrue(source.contains("_isSpeedStale.value = false"))
         // 首页：暂停时速度显示 "-/s"，不把旧速度当成实时值
