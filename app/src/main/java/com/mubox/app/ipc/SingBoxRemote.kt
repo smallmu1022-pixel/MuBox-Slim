@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -167,10 +168,12 @@ object SingBoxRemote {
     }
 
     // ServiceConnection 回调走后台 Handler，不占主线程。
+    // bindService 无 Handler 重载，用 Executor 重载（API 29+，minSdk 36）转发到该 Handler。
     private val bindHandler: Handler by lazy {
         val thread = HandlerThread("SingBoxRemote-Bind").apply { start() }
         Handler(thread.looper)
     }
+    private val bindExecutor = Executor { runnable -> bindHandler.post(runnable) }
 
     private val syncInFlight = AtomicBoolean(false)
     private val syncPending = AtomicBoolean(false)
@@ -665,7 +668,8 @@ object SingBoxRemote {
         }
     }
 
-    private val conn = object : ServiceConnection {
+    // 显式类型：onServiceConnected 内自引用 conn 解绑，无标注会 recursive type 推断失败。
+    private val conn: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             Log.i(TAG, "Service connected")
             if (!connectionActive) {
@@ -868,9 +872,9 @@ object SingBoxRemote {
         runCatching {
             context.applicationContext.bindService(
                 intent,
-                conn,
                 Context.BIND_AUTO_CREATE,
-                bindHandler
+                bindExecutor,
+                conn
             )
         }.onSuccess { boundSuccessfully ->
             if (!boundSuccessfully) {
