@@ -818,14 +818,24 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 userAgent = userAgent,
                 isRemembered = rememberedUserAgent.equals(userAgent, ignoreCase = true)
             )
-            val client = getSubscriptionProxyClient(timeoutBudget) ?: getSubscriptionClient(timeoutBudget)
-            fun attemptOnce(state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
+            val proxyClient = getSubscriptionProxyClient(timeoutBudget)
+            val client = proxyClient ?: getSubscriptionClient(timeoutBudget)
+            fun attemptWith(useClient: OkHttpClient, state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
                 if (LanSubscriptionHttpFetcher.isEligible(url)) {
-                    executeLanSubscriptionAttempt(client, url, timeoutBudget, attemptContext, onProgress, onStageChanged, state)
+                    executeLanSubscriptionAttempt(useClient, url, timeoutBudget, attemptContext, onProgress, onStageChanged, state)
                 } else {
-                    executeSubscriptionAttempt(client, url, attemptContext, onProgress, onStageChanged, state)
+                    executeSubscriptionAttempt(useClient, url, attemptContext, onProgress, onStageChanged, state)
                 }
+            fun attemptOnce(state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
+                attemptWith(client, state)
             var attemptResult = attemptOnce(effectiveCacheState)
+            if (attemptResult.httpStatusCode == 403 && proxyClient != null) {
+                // 经代理出口（机房/共享 IP）被机场 WAF 403 时，同 UA 直连重试一次；
+                // 直连成功即证明是出口 IP 问题，不烧 UA。反之直连 403 不再经代理连打。
+                Log.w(ConfigRepository.TAG, "Subscription proxy 403, retrying direct: host=$host")
+                Thread.sleep(ConfigRepository.resolveSubscriptionRetryDelayMs(1))
+                attemptResult = attemptWith(getSubscriptionClient(timeoutBudget), effectiveCacheState)
+            }
             if (ConfigRepository.shouldRetryWithoutConditionalHeaders(
                     attemptResult.httpStatusCode, effectiveCacheState, conditionalRetryDone
                 )

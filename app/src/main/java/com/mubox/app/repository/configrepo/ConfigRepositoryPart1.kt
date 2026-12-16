@@ -118,11 +118,11 @@ internal fun ConfigRepository.getSubscriptionCacheState(url: String): Subscripti
     val contentHash = runCatching {
         subscriptionCacheMmkv.decodeString("$key|content_hash", null)
     }.getOrNull()
-    if (isSubscriptionConditionalDisabled(url)) {
-        return contentHash?.takeIf { it.isNotBlank() }?.let { SubscriptionCacheState(contentHash = it) }
-    }
-    if (eTag.isNullOrBlank() && lastModified.isNullOrBlank() && contentHash.isNullOrBlank()) return null
-    return SubscriptionCacheState(eTag = eTag, lastModified = lastModified, contentHash = contentHash)
+    // 更新与导入必须同形：永不发 If-None-Match/If-Modified-Since。
+    // 实测顺畅网络导入（无条件）成功、更新（带条件头）403，去条件头重试仍可能
+    // 被 WAF 连带拦截；只保留内容哈希做未变跳过，校验器不再下发也不再种下。
+    if (contentHash.isNullOrBlank()) return null
+    return SubscriptionCacheState(contentHash = contentHash)
 }
 
 /**
@@ -130,9 +130,7 @@ internal fun ConfigRepository.getSubscriptionCacheState(url: String): Subscripti
  * 解析失败、网络失败时不调用，旧的 ETag / Last-Modified / 哈希原样保留。
  */
 internal fun ConfigRepository.saveSubscriptionCacheState(url: String, rawState: SubscriptionCacheState) {
-    val state = if (isSubscriptionConditionalDisabled(url)) {
-        rawState.copy(eTag = null, lastModified = null)
-    } else rawState
+    val state = rawState.copy(eTag = null, lastModified = null)
     val key = ConfigRepository.subscriptionCacheKey(url)
     runCatching {
         if (state.eTag.isNullOrBlank()) {
