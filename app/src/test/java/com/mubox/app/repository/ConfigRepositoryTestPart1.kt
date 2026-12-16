@@ -314,23 +314,41 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
 
     @Test
     override fun testPrioritizeUserAgentsWithPreferredValue() {
-        val prioritized = ConfigRepository.prioritizeUserAgents("sing-box/1.14.9")
+        val currentSingBoxUa = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") }
+        val prioritized = ConfigRepository.prioritizeUserAgents(currentSingBoxUa)
 
-        assertEquals("sing-box/1.14.9", prioritized.first())
+        assertEquals(currentSingBoxUa, prioritized.first())
         assertEquals(prioritized.size, prioritized.distinct().size)
-        assertTrue(prioritized.contains("ClashMeta/1.19.34; mihomo/1.19.34"))
+        assertTrue(prioritized.any { it.contains("; mihomo/1.19.") })
     }
 
     @Test
     override fun testPrioritizeUserAgentsWithoutPreferredValue() {
         val prioritized = ConfigRepository.prioritizeUserAgents(null)
 
-        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", prioritized.first())
+        assertTrue(prioritized.first().startsWith("ClashMeta/1.19."))
         // 前 3 个尝试必须跨家族：mihomo + sing-box
         assertTrue(prioritized.take(3).any { it.contains("mihomo") })
         assertTrue(prioritized.take(3).any { it.startsWith("sing-box/") })
-        assertTrue(prioritized.contains("sing-box/1.14.9"))
+        assertTrue(prioritized.any { it.startsWith("sing-box/1.14.") })
     }
+    @Test
+    fun testBuildUserAgentsAutoAdvancesVersion() {
+        val anchorMs = 1797379200000L // 2026-12-16
+        val dayMs = 86_400_000L
+        // 锚点日：核实的真实版本
+        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", buildUserAgents(anchorMs).first())
+        assertTrue(buildUserAgents(anchorMs).contains("sing-box/1.14.9"))
+        // 锚点前不倒退
+        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", buildUserAgents(anchorMs - 30 * dayMs).first())
+        // mihomo 每周 +1，sing-box 每月 +1
+        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs + 7 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 30 * dayMs).contains("sing-box/1.14.10"))
+        // 封顶：mihomo 最多 +26，sing-box 最多 +12
+        assertEquals("ClashMeta/1.19.60; mihomo/1.19.60", buildUserAgents(anchorMs + 3650 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 3650 * dayMs).contains("sing-box/1.14.21"))
+    }
+
 
     @Test
     override fun testFilterCircuitBrokenUserAgents() {
@@ -356,11 +374,11 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
     @Test
     override fun testBuildSubscriptionAttemptUserAgentsKeepsRememberedUserAgentFirst() {
         val userAgents = ConfigRepository.buildSubscriptionAttemptUserAgents(
-            preferredUserAgent = "sing-box/1.14.9",
+            preferredUserAgent = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") },
             circuitBrokenUserAgents = setOf("Clash/1.18.0")
         )
 
-        assertEquals("sing-box/1.14.9", userAgents.first())
+        assertTrue(userAgents.first().startsWith("sing-box/1.14."))
         assertTrue(!userAgents.contains("Clash/1.18.0"))
         assertTrue(userAgents.size <= 3)
     }

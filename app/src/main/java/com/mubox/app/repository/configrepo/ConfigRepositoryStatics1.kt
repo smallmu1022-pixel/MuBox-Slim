@@ -504,18 +504,41 @@ internal val REGEX_HTML_INPUT_VALUE = Regex(
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
 
-// 订阅 UA 版本号集中维护：旧 UA（ClashMeta/1.18.0 等）会被机场面板/WAF 直接 403。
+// 订阅 UA 自动推算：旧 UA（ClashMeta/1.18.0 等）会被机场面板/WAF 直接 403，
+// 硬编码版本号几个月后又变旧。锚点为 2026-12-16 核实的真实版本，之后按
+// 上游发版节奏推算 patch 号：mihomo 约每周 +1，sing-box 约每月 +1；
+// 推算封顶，避免长期不更新 App 时报出不存在的夸张版本号。
 // 前 3 个必须跨家族（mihomo + sing-box），因为单次拉取最多试 3 个。
-internal const val MIHOMO_UA_VERSION = "1.19.34"
-internal const val SING_BOX_UA_VERSION = "1.14.9"
+internal const val UA_ANCHOR_EPOCH_DAY = 20803L // 2026-12-16
+internal const val MIHOMO_UA_BASE_PATCH = 34 // 1.19.34
+internal const val SING_BOX_UA_BASE_PATCH = 9 // 1.14.9
 
-internal val USER_AGENTS = listOf(
-    "ClashMeta/$MIHOMO_UA_VERSION; mihomo/$MIHOMO_UA_VERSION",
-    "clash.meta/$MIHOMO_UA_VERSION",
-    "sing-box/$SING_BOX_UA_VERSION",
-    "SFA (sing-box $SING_BOX_UA_VERSION; language zh_CN)",
-    "ClashMeta/1.18.0"
-)
+internal fun resolveUaPatch(
+    basePatch: Int,
+    nowMs: Long,
+    daysPerPatch: Long,
+    maxAdvance: Int
+): Int {
+    val elapsedDays = nowMs / 86_400_000L - UA_ANCHOR_EPOCH_DAY
+    if (elapsedDays <= 0L) return basePatch
+    val advance = (elapsedDays / daysPerPatch).coerceAtMost(maxAdvance.toLong())
+    return basePatch + advance.toInt()
+}
+
+internal fun buildUserAgents(nowMs: Long): List<String> {
+    val mihomoVersion = "1.19." + resolveUaPatch(MIHOMO_UA_BASE_PATCH, nowMs, 7L, 26)
+    val singBoxVersion = "1.14." + resolveUaPatch(SING_BOX_UA_BASE_PATCH, nowMs, 30L, 12)
+    return listOf(
+        "ClashMeta/$mihomoVersion; mihomo/$mihomoVersion",
+        "clash.meta/$mihomoVersion",
+        "sing-box/$singBoxVersion",
+        "SFA (sing-box $singBoxVersion; language zh_CN)",
+        "ClashMeta/1.18.0"
+    )
+}
+
+// 每次访问按当前日期推算，不缓存旧版本号。
+internal val USER_AGENTS: List<String> get() = buildUserAgents(System.currentTimeMillis())
 
 internal val DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG = "dns-bootstrap"
 
