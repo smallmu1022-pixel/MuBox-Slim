@@ -416,7 +416,7 @@ internal fun ConfigRepository.Companion.buildOutboundServerAddressStrategyLog(
         "strategy=$resolvedStrategy"
 }
 
-internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "10m"
+internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "30m"
 
 internal val ROUTE_GROUP_AUTO_TEST_TOLERANCE = 50
 
