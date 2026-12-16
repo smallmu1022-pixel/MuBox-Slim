@@ -386,16 +386,16 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         val anchorMs = 1797379200000L // 2026-12-16
         val dayMs = 86_400_000L
         // 锚点日：核实的真实版本
-        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", buildUserAgents(anchorMs).first())
+        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs).first())
         assertTrue(buildUserAgents(anchorMs).contains("sing-box/1.14.9"))
         // 锚点前不倒退
-        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", buildUserAgents(anchorMs - 30 * dayMs).first())
-        // mihomo 每周 +1，sing-box 每月 +1
-        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs + 7 * dayMs).first())
-        assertTrue(buildUserAgents(anchorMs + 30 * dayMs).contains("sing-box/1.14.10"))
-        // 封顶：mihomo 最多 +26，sing-box 最多 +12
-        assertEquals("ClashMeta/1.19.60; mihomo/1.19.60", buildUserAgents(anchorMs + 3650 * dayMs).first())
-        assertTrue(buildUserAgents(anchorMs + 3650 * dayMs).contains("sing-box/1.14.21"))
+        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs - 30 * dayMs).first())
+        // mihomo 约 22 天 +1，sing-box 约 10 天 +1
+        assertEquals("ClashMeta/1.19.36; mihomo/1.19.36", buildUserAgents(anchorMs + 22 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 10 * dayMs).contains("sing-box/1.14.10"))
+        // 封顶：mihomo 最多 +12，sing-box 最多 +8
+        assertEquals("ClashMeta/1.19.47; mihomo/1.19.47", buildUserAgents(anchorMs + 3650 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 3650 * dayMs).contains("sing-box/1.14.17"))
     }
 
 
