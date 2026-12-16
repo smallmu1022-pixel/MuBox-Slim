@@ -505,7 +505,8 @@ internal fun ConfigRepository.handleUnsuccessfulSubscriptionResponse(
     responseCode: Int,
     responseMessage: String,
     context: ConfigRepositorySubscriptionAttemptContext,
-    costMs: Long
+    costMs: Long,
+    retryAfterHeader: String? = null
 ): ConfigRepositorySubscriptionAttemptResult {
     val shouldStopFallback = ConfigRepository.shouldStopSubscriptionFallback(httpStatusCode = responseCode)
     val error = Exception(
@@ -522,10 +523,13 @@ internal fun ConfigRepository.handleUnsuccessfulSubscriptionResponse(
         costMs = costMs,
         extra = "code=$responseCode"
     )
-    if (!shouldStopFallback) {
-        throw error
-    }
-    return ConfigRepositorySubscriptionAttemptResult(shouldStopFallback = true, terminalError = error)
+    // 不再抛错：把状态码带回循环，403 记 UA 熔断、429 记 host 冷却后再决定是否继续。
+    return ConfigRepositorySubscriptionAttemptResult(
+        shouldStopFallback = shouldStopFallback,
+        terminalError = error,
+        httpStatusCode = responseCode,
+        retryAfterSeconds = retryAfterHeader?.trim()?.toLongOrNull()
+    )
 }
 
 internal fun ConfigRepository.executeSubscriptionAttempt(
@@ -561,7 +565,8 @@ internal fun ConfigRepository.executeSubscriptionAttempt(
                 responseCode = response.code,
                 responseMessage = response.message,
                 context = context,
-                costMs = costMs
+                costMs = costMs,
+                retryAfterHeader = response.header("Retry-After")
             )
         }
 
@@ -676,7 +681,8 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
                     responseCode = response.code,
                     responseMessage = response.message,
                     context = context,
-                    costMs = costMs
+                    costMs = costMs,
+                    retryAfterHeader = response.header("Retry-After")
                 )
             }
 
@@ -759,6 +765,12 @@ internal fun ConfigRepository.fetchAndParseSubscription(
         (cachedSettings ?: AppSettings()).subscriptionUpdateTimeout
     )
     val startedAt = System.currentTimeMillis()
+    // 429 冷却期内不发请求，避免手动反复点更新把限频窗口越打越长。
+    val rateLimitedUntilMs = getSubscriptionRateLimitedUntilMs(host, startedAt)
+    if (rateLimitedUntilMs > startedAt) {
+        val waitMinutes = ((rateLimitedUntilMs - startedAt + 59_999L) / 60_000L).coerceAtLeast(1L)
+        throw Exception(context.getString(R.string.subscription_rate_limited_cooldown, waitMinutes))
+    }
     // 只在成功或 304 / 哈希未变时落盘；解析失败、网络失败不调用，旧缓存原样保留。
     fun persistCacheAfterAttempt(attemptResult: ConfigRepositorySubscriptionAttemptResult) {
         ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
@@ -770,6 +782,15 @@ internal fun ConfigRepository.fetchAndParseSubscription(
     }
 
     for ((index, userAgent) in userAgents.withIndex()) {
+        val retryDelayMs = ConfigRepository.resolveSubscriptionRetryDelayMs(index)
+        if (retryDelayMs > 0L) {
+            try {
+                Thread.sleep(retryDelayMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("Subscription fetch interrupted")
+            }
+        }
         val elapsedMs = System.currentTimeMillis() - startedAt
         val timeoutBudget = ConfigRepository.resolveSubscriptionAttemptTimeoutBudget(totalBudgetSeconds, elapsedMs)
         if (timeoutBudget == null) {
@@ -820,6 +841,7 @@ internal fun ConfigRepository.fetchAndParseSubscription(
             if (attemptResult.notModified) {
                 rememberSuccessfulSubscriptionUserAgent(url, userAgent)
                 clearSubscriptionUserAgentFailure(host, userAgent)
+                clearSubscriptionRateLimited(host)
                 persistCacheAfterAttempt(attemptResult)
                 return SubscriptionFetchOutcome.NotModified
             }
@@ -827,6 +849,7 @@ internal fun ConfigRepository.fetchAndParseSubscription(
             if (fetchResult != null) {
                 rememberSuccessfulSubscriptionUserAgent(url, userAgent)
                 clearSubscriptionUserAgentFailure(host, userAgent)
+                clearSubscriptionRateLimited(host)
                 persistCacheAfterAttempt(attemptResult)
                 return SubscriptionFetchOutcome.Fetched(fetchResult)
             }
@@ -835,6 +858,20 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 // 该 UA 拿到的格式里没有可用节点：记一次失败，
                 // 下次拉取不再优先试它（熔断 10 分钟），直接试能用的 UA。
                 recordSubscriptionUserAgentFailure(host, userAgent)
+            }
+            if (attemptResult.httpStatusCode == 403) {
+                // 403 多为 UA 被机场拦截：该 UA 熔断 10 分钟，下次直接跳过。
+                recordSubscriptionUserAgentFailure(host, userAgent)
+                lastError = attemptResult.terminalError
+            } else if (attemptResult.httpStatusCode == 429) {
+                recordSubscriptionRateLimited(
+                    host,
+                    ConfigRepository.resolveSubscriptionRateLimitCooldownMs(
+                        attemptResult.retryAfterSeconds?.toString()
+                    )
+                )
+            } else if (attemptResult.httpStatusCode != null) {
+                lastError = attemptResult.terminalError
             }
             if (attemptResult.shouldStopFallback) {
                 lastError = attemptResult.terminalError

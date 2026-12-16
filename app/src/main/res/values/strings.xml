@@ -301,6 +301,7 @@
     <string name="subscription_import_parsing">正在解析订阅响应…</string>
     <string name="subscription_import_empty_response">订阅响应内容为空</string>
     <string name="subscription_import_http_error">订阅请求失败（HTTP %1$d：%2$s）</string>
+    <string name="subscription_rate_limited_cooldown">机场限频中，约 %1$d 分钟后再试</string>
     <string name="subscription_import_timeout">连接超时，请检查网络</string>
     <string name="subscription_import_dns_failed">域名解析失败，请检查订阅链接</string>
     <string name="subscription_import_ssl_failed">SSL 证书校验失败</string>

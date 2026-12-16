@@ -242,6 +242,24 @@ internal fun ConfigRepository.recordSubscriptionUserAgentFailure(
     }
 }
 
+internal fun ConfigRepository.getSubscriptionRateLimitedUntilMs(host: String, nowMs: Long = System.currentTimeMillis()): Long {
+    val key = "$host|rate_limited_until"
+    val until = readSubscriptionUaBlockedUntil(key)
+    if (until <= nowMs) {
+        if (until > 0L) persistSubscriptionUaBlockedUntil(key, 0L)
+        return 0L
+    }
+    return until
+}
+
+internal fun ConfigRepository.recordSubscriptionRateLimited(host: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()) {
+    persistSubscriptionUaBlockedUntil("$host|rate_limited_until", nowMs + cooldownMs)
+}
+
+internal fun ConfigRepository.clearSubscriptionRateLimited(host: String) {
+    clearSubscriptionUaHealthKey("$host|rate_limited_until", subscriptionUaBlockedUntilMemory)
+}
+
 internal fun ConfigRepository.buildSubscriptionUserAgents(url: String): List<String> {
     val rememberedUserAgent = getRememberedSubscriptionUserAgent(url)
     val host = ConfigRepository.extractSubscriptionHost(url)
