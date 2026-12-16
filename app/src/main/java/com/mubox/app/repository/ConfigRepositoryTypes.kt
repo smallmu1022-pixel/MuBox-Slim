@@ -72,7 +72,9 @@ data class ConfigRepositorySubscriptionAttemptResult(
     // 本次响应的校验器与内容哈希（304 时无 body，contentHash 为 null；失败时全部为 null）。
     val responseETag: String? = null,
     val responseLastModified: String? = null,
-    val responseContentHash: String? = null
+    val responseContentHash: String? = null,
+    val httpStatusCode: Int? = null,
+    val retryAfterSeconds: Long? = null
 )
 
 data class ConfigRepositoryRunOutboundsContext(

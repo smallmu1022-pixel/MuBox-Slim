@@ -314,20 +314,41 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
 
     @Test
     override fun testPrioritizeUserAgentsWithPreferredValue() {
-        val prioritized = ConfigRepository.prioritizeUserAgents("sing-box/1.13.1")
+        val currentSingBoxUa = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") }
+        val prioritized = ConfigRepository.prioritizeUserAgents(currentSingBoxUa)
 
-        assertEquals("sing-box/1.13.1", prioritized.first())
+        assertEquals(currentSingBoxUa, prioritized.first())
         assertEquals(prioritized.size, prioritized.distinct().size)
-        assertTrue(prioritized.contains("ClashMeta/1.18.0"))
+        assertTrue(prioritized.any { it.contains("; mihomo/1.19.") })
     }
 
     @Test
     override fun testPrioritizeUserAgentsWithoutPreferredValue() {
         val prioritized = ConfigRepository.prioritizeUserAgents(null)
 
-        assertEquals("ClashMeta/1.18.0", prioritized.first())
-        assertTrue(prioritized.contains("sing-box/1.13.1"))
+        assertTrue(prioritized.first().startsWith("ClashMeta/1.19."))
+        // 前 3 个尝试必须跨家族：mihomo + sing-box
+        assertTrue(prioritized.take(3).any { it.contains("mihomo") })
+        assertTrue(prioritized.take(3).any { it.startsWith("sing-box/") })
+        assertTrue(prioritized.any { it.startsWith("sing-box/1.14.") })
     }
+    @Test
+    fun testBuildUserAgentsAutoAdvancesVersion() {
+        val anchorMs = 1797379200000L // 2026-12-16
+        val dayMs = 86_400_000L
+        // 锚点日：核实的真实版本
+        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs).first())
+        assertTrue(buildUserAgents(anchorMs).contains("sing-box/1.14.9"))
+        // 锚点前不倒退
+        assertEquals("ClashMeta/1.19.35; mihomo/1.19.35", buildUserAgents(anchorMs - 30 * dayMs).first())
+        // mihomo 约 22 天 +1，sing-box 约 10 天 +1
+        assertEquals("ClashMeta/1.19.36; mihomo/1.19.36", buildUserAgents(anchorMs + 22 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 10 * dayMs).contains("sing-box/1.14.10"))
+        // 封顶：mihomo 最多 +12，sing-box 最多 +8
+        assertEquals("ClashMeta/1.19.47; mihomo/1.19.47", buildUserAgents(anchorMs + 3650 * dayMs).first())
+        assertTrue(buildUserAgents(anchorMs + 3650 * dayMs).contains("sing-box/1.14.17"))
+    }
+
 
     @Test
     override fun testFilterCircuitBrokenUserAgents() {
@@ -353,12 +374,13 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
     @Test
     override fun testBuildSubscriptionAttemptUserAgentsKeepsRememberedUserAgentFirst() {
         val userAgents = ConfigRepository.buildSubscriptionAttemptUserAgents(
-            preferredUserAgent = "sing-box/1.13.1",
+            preferredUserAgent = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") },
             circuitBrokenUserAgents = setOf("Clash/1.18.0")
         )
 
-        assertEquals("sing-box/1.13.1", userAgents.first())
+        assertTrue(userAgents.first().startsWith("sing-box/1.14."))
         assertTrue(!userAgents.contains("Clash/1.18.0"))
+        assertTrue(userAgents.size <= 3)
     }
 
     @Test
@@ -376,11 +398,11 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
         )
 
         assertNotNull(budget)
-        // 单次尝试封顶 10 秒：总预算 30 秒也不再全部分给一次尝试。
-        assertEquals(10L, budget?.connectTimeoutSeconds)
-        assertEquals(10L, budget?.readTimeoutSeconds)
-        assertEquals(10L, budget?.writeTimeoutSeconds)
-        assertEquals(10L, budget?.callTimeoutSeconds)
+        // 单次尝试封顶 8 秒：总预算 30 秒也不再全部分给一次尝试。
+        assertEquals(8L, budget?.connectTimeoutSeconds)
+        assertEquals(8L, budget?.readTimeoutSeconds)
+        assertEquals(8L, budget?.writeTimeoutSeconds)
+        assertEquals(8L, budget?.callTimeoutSeconds)
     }
 
     @Test
@@ -520,6 +542,11 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
         )
 
         assertTrue(result)
+        assertEquals(0L, ConfigRepository.resolveSubscriptionRetryDelayMs(0))
+        assertTrue(ConfigRepository.resolveSubscriptionRetryDelayMs(1) >= 1500L)
+        assertEquals(5 * 60_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs(null))
+        assertEquals(120_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs("120"))
+        assertEquals(30 * 60_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs("99999"))
     }
 
     @Test

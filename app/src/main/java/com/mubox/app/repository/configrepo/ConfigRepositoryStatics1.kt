@@ -416,7 +416,7 @@ internal fun ConfigRepository.Companion.buildOutboundServerAddressStrategyLog(
         "strategy=$resolvedStrategy"
 }
 
-internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "10m"
+internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "30m"
 
 internal val ROUTE_GROUP_AUTO_TEST_TOLERANCE = 50
 
@@ -504,16 +504,42 @@ internal val REGEX_HTML_INPUT_VALUE = Regex(
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
 
-internal val USER_AGENTS = listOf(
-    "ClashMeta/1.18.0",
-    "Clash.Meta/1.18.0",
-    "Clash/1.18.0",
-    "sing-box/1.13.1",
-    "sing-box/1.13.0",
-    "SFA/1.13.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-)
+// 订阅 UA 自动推算：旧 UA（ClashMeta/1.18.0 等）会被机场面板/WAF 直接 403，
+// 硬编码版本号几个月后又变旧。锚点为 2026-12-16 核实的真实版本，之后按
+// 上游发版节奏推算 patch 号（2026-12-16 按上游 release 日期核验：
+// mihomo 近 5 个 patch 平均约 22 天/个，sing-box 1.14.x 近 5 个平均约 10 天/个）；
+// 推算封顶，避免长期不更新 App 时报出不存在的夸张版本号。
+// 前 3 个必须跨家族（mihomo + sing-box），因为单次拉取最多试 3 个。
+internal const val UA_ANCHOR_EPOCH_DAY = 20803L // 2026-12-16
+internal const val MIHOMO_UA_BASE_PATCH = 35 // 1.19.35（2026-12-12 发布）
+internal const val SING_BOX_UA_BASE_PATCH = 9 // 1.14.9（2026-12-11 发布）
+
+internal fun resolveUaPatch(
+    basePatch: Int,
+    nowMs: Long,
+    daysPerPatch: Long,
+    maxAdvance: Int
+): Int {
+    val elapsedDays = nowMs / 86_400_000L - UA_ANCHOR_EPOCH_DAY
+    if (elapsedDays <= 0L) return basePatch
+    val advance = (elapsedDays / daysPerPatch).coerceAtMost(maxAdvance.toLong())
+    return basePatch + advance.toInt()
+}
+
+internal fun buildUserAgents(nowMs: Long): List<String> {
+    val mihomoVersion = "1.19." + resolveUaPatch(MIHOMO_UA_BASE_PATCH, nowMs, 22L, 12)
+    val singBoxVersion = "1.14." + resolveUaPatch(SING_BOX_UA_BASE_PATCH, nowMs, 10L, 8)
+    return listOf(
+        "ClashMeta/$mihomoVersion; mihomo/$mihomoVersion",
+        "clash.meta/$mihomoVersion",
+        "sing-box/$singBoxVersion",
+        "SFA (sing-box $singBoxVersion; language zh_CN)",
+        "ClashMeta/1.18.0"
+    )
+}
+
+// 每次访问按当前日期推算，不缓存旧版本号。
+internal val USER_AGENTS: List<String> get() = buildUserAgents(System.currentTimeMillis())
 
 internal val DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG = "dns-bootstrap"
 

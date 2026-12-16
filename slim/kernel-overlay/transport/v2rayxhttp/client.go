@@ -443,16 +443,16 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 				// a network switch surfaces as an error and the outbound
 				// redials instead of sitting "connected" with no traffic
 				// (the fake-death seen on device 2026-12-08). The timeouts
-				// match Xray's (ChromeH2KeepAlivePeriod 45 s,
+				// are slower than Xray's (ChromeH2KeepAlivePeriod 45 s,
 				// ConnIdleTimeout 300 s): 30 s killed stalled connections
 				// before they could recover on slow WiFi.
 				//
 				// HKeepAlivePeriod (Xray xmux.h_keep_alive_period,
-				// seconds) tunes the ping interval: 0 keeps the 45 s
+				// seconds) tunes the ping interval: 0 keeps the 90 s
 				// default, a negative value disables the ping
 				// (x/net/http2: ReadIdleTimeout 0 means no health-check
 				// ping is sent), and a positive value is used as-is.
-				readIdleTimeout := 45 * time.Second
+				readIdleTimeout := 90 * time.Second
 				switch {
 				case options.HKeepAlivePeriod < 0:
 					readIdleTimeout = 0

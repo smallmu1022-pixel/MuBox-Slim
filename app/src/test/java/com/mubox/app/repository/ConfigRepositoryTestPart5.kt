@@ -363,20 +363,25 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
 
     @Test
     override fun testPrioritizeUserAgentsWithPreferredValue() {
-        val prioritized = ConfigRepository.prioritizeUserAgents("sing-box/1.13.1")
+        val currentSingBoxUa = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") }
+        val prioritized = ConfigRepository.prioritizeUserAgents(currentSingBoxUa)
 
-        assertEquals("sing-box/1.13.1", prioritized.first())
+        assertEquals(currentSingBoxUa, prioritized.first())
         assertEquals(prioritized.size, prioritized.distinct().size)
-        assertTrue(prioritized.contains("ClashMeta/1.18.0"))
+        assertTrue(prioritized.any { it.contains("; mihomo/1.19.") })
     }
 
     @Test
     override fun testPrioritizeUserAgentsWithoutPreferredValue() {
         val prioritized = ConfigRepository.prioritizeUserAgents(null)
 
-        assertEquals("ClashMeta/1.18.0", prioritized.first())
-        assertTrue(prioritized.contains("sing-box/1.13.1"))
+        assertTrue(prioritized.first().startsWith("ClashMeta/1.19."))
+        // 前 3 个尝试必须跨家族：mihomo + sing-box
+        assertTrue(prioritized.take(3).any { it.contains("mihomo") })
+        assertTrue(prioritized.take(3).any { it.startsWith("sing-box/") })
+        assertTrue(prioritized.any { it.startsWith("sing-box/1.14.") })
     }
+
 
     @Test
     override fun testFilterCircuitBrokenUserAgents() {
@@ -402,12 +407,13 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
     @Test
     override fun testBuildSubscriptionAttemptUserAgentsKeepsRememberedUserAgentFirst() {
         val userAgents = ConfigRepository.buildSubscriptionAttemptUserAgents(
-            preferredUserAgent = "sing-box/1.13.1",
+            preferredUserAgent = ConfigRepository.USER_AGENTS.first { it.startsWith("sing-box/") },
             circuitBrokenUserAgents = setOf("Clash/1.18.0")
         )
 
-        assertEquals("sing-box/1.13.1", userAgents.first())
+        assertTrue(userAgents.first().startsWith("sing-box/1.14."))
         assertTrue(!userAgents.contains("Clash/1.18.0"))
+        assertTrue(userAgents.size <= 3)
     }
 
     @Test
@@ -425,11 +431,11 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         )
 
         assertNotNull(budget)
-        // 单次尝试封顶 10 秒：总预算 30 秒也不再全部分给一次尝试。
-        assertEquals(10L, budget?.connectTimeoutSeconds)
-        assertEquals(10L, budget?.readTimeoutSeconds)
-        assertEquals(10L, budget?.writeTimeoutSeconds)
-        assertEquals(10L, budget?.callTimeoutSeconds)
+        // 单次尝试封顶 8 秒：总预算 30 秒也不再全部分给一次尝试。
+        assertEquals(8L, budget?.connectTimeoutSeconds)
+        assertEquals(8L, budget?.readTimeoutSeconds)
+        assertEquals(8L, budget?.writeTimeoutSeconds)
+        assertEquals(8L, budget?.callTimeoutSeconds)
     }
 
     @Test
@@ -569,6 +575,11 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         )
 
         assertTrue(result)
+        assertEquals(0L, ConfigRepository.resolveSubscriptionRetryDelayMs(0))
+        assertTrue(ConfigRepository.resolveSubscriptionRetryDelayMs(1) >= 1500L)
+        assertEquals(5 * 60_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs(null))
+        assertEquals(120_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs("120"))
+        assertEquals(30 * 60_000L, ConfigRepository.resolveSubscriptionRateLimitCooldownMs("99999"))
     }
 
     @Test
@@ -799,5 +810,17 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         assertEquals(listOf("dns.google", "dns.alidns.com"), rules[0].domain)
         assertEquals(listOf("dns.google", "dns.alidns.com"), rules[1].domain)
         assertEquals(listOf("dns.google", "dns.alidns.com"), rules[2].domain)
+    }
+
+    @Test
+    fun testShouldRetryWithoutConditionalHeadersOnlyOnConditional403() {
+        val state = SubscriptionCacheState(eTag = "\"v1\"", lastModified = null, contentHash = "hash")
+        assertTrue(ConfigRepository.shouldRetryWithoutConditionalHeaders(403, state, false))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(403, state, true))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(429, state, false))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(403, SubscriptionCacheState(contentHash = "hash"), false))
+        val stripped = ConfigRepository.stripConditionalValidators(state)
+        assertEquals(null, stripped?.eTag)
+        assertEquals("hash", stripped?.contentHash)
     }
 }

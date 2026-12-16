@@ -315,7 +315,7 @@ internal suspend fun ConfigRepository.extractNodesFromConfig(
                 semaphore.withPermit {
                     val node = createNodeUi(outbound, profileId, nodeToGroup, trafficRepo)
                     val done = completed.incrementAndGet()
-                    if (done % 100 == 0 || done == total) {
+                    if (done % 10 == 0 || done == total) {
                         onProgress?.invoke(context.getString(R.string.profiles_extracting_nodes, done, total))
                     }
                     node

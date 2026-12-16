@@ -93,6 +93,22 @@ internal fun ConfigRepository.rememberSuccessfulSubscriptionUserAgent(url: Strin
  * 三者全空（首次拉取或老版本无此数据）返回 null，调用方走现有无条件拉取流程。
  * 键为 URL 的 SHA-256，不把可能含 token 的原 URL 存入 MMKV 键或日志。
  */
+internal fun ConfigRepository.isSubscriptionConditionalDisabled(url: String): Boolean {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    val until = runCatching { subscriptionCacheMmkv.decodeLong("$key|conditional_disabled_until", 0L) }.getOrDefault(0L)
+    return until > System.currentTimeMillis()
+}
+
+internal fun ConfigRepository.disableSubscriptionConditionalHeaders(url: String) {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    runCatching {
+        subscriptionCacheMmkv.removeValueForKey("$key|etag")
+        subscriptionCacheMmkv.removeValueForKey("$key|last_modified")
+        // 30 天内不再发条件头，避免成功响应重新种下校验器后隔次 403。
+        subscriptionCacheMmkv.encode("$key|conditional_disabled_until", System.currentTimeMillis() + 30L * 24 * 3600 * 1000)
+    }
+}
+
 internal fun ConfigRepository.getSubscriptionCacheState(url: String): SubscriptionCacheState? {
     val key = ConfigRepository.subscriptionCacheKey(url)
     val eTag = runCatching { subscriptionCacheMmkv.decodeString("$key|etag", null) }.getOrNull()
@@ -102,15 +118,19 @@ internal fun ConfigRepository.getSubscriptionCacheState(url: String): Subscripti
     val contentHash = runCatching {
         subscriptionCacheMmkv.decodeString("$key|content_hash", null)
     }.getOrNull()
-    if (eTag.isNullOrBlank() && lastModified.isNullOrBlank() && contentHash.isNullOrBlank()) return null
-    return SubscriptionCacheState(eTag = eTag, lastModified = lastModified, contentHash = contentHash)
+    // 更新与导入必须同形：永不发 If-None-Match/If-Modified-Since。
+    // 实测顺畅网络导入（无条件）成功、更新（带条件头）403，去条件头重试仍可能
+    // 被 WAF 连带拦截；只保留内容哈希做未变跳过，校验器不再下发也不再种下。
+    if (contentHash.isNullOrBlank()) return null
+    return SubscriptionCacheState(contentHash = contentHash)
 }
 
 /**
  * 保存订阅条件请求缓存。只在解析成功或 304 / 哈希未变时由 fetchAndParseSubscription 调用；
  * 解析失败、网络失败时不调用，旧的 ETag / Last-Modified / 哈希原样保留。
  */
-internal fun ConfigRepository.saveSubscriptionCacheState(url: String, state: SubscriptionCacheState) {
+internal fun ConfigRepository.saveSubscriptionCacheState(url: String, rawState: SubscriptionCacheState) {
+    val state = rawState.copy(eTag = null, lastModified = null)
     val key = ConfigRepository.subscriptionCacheKey(url)
     runCatching {
         if (state.eTag.isNullOrBlank()) {
@@ -240,6 +260,24 @@ internal fun ConfigRepository.recordSubscriptionUserAgentFailure(
     if (nextFailureCount >= ConfigRepository.SUBSCRIPTION_FAILURE_THRESHOLD) {
         persistSubscriptionUaBlockedUntil(blockedUntilKey, nowMs + ConfigRepository.SUBSCRIPTION_CIRCUIT_BREAKER_WINDOW_MS)
     }
+}
+
+internal fun ConfigRepository.getSubscriptionRateLimitedUntilMs(host: String, nowMs: Long = System.currentTimeMillis()): Long {
+    val key = "$host|rate_limited_until"
+    val until = readSubscriptionUaBlockedUntil(key)
+    if (until <= nowMs) {
+        if (until > 0L) persistSubscriptionUaBlockedUntil(key, 0L)
+        return 0L
+    }
+    return until
+}
+
+internal fun ConfigRepository.recordSubscriptionRateLimited(host: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()) {
+    persistSubscriptionUaBlockedUntil("$host|rate_limited_until", nowMs + cooldownMs)
+}
+
+internal fun ConfigRepository.clearSubscriptionRateLimited(host: String) {
+    clearSubscriptionUaHealthKey("$host|rate_limited_until", subscriptionUaBlockedUntilMemory)
 }
 
 internal fun ConfigRepository.buildSubscriptionUserAgents(url: String): List<String> {

@@ -505,7 +505,8 @@ internal fun ConfigRepository.handleUnsuccessfulSubscriptionResponse(
     responseCode: Int,
     responseMessage: String,
     context: ConfigRepositorySubscriptionAttemptContext,
-    costMs: Long
+    costMs: Long,
+    retryAfterHeader: String? = null
 ): ConfigRepositorySubscriptionAttemptResult {
     val shouldStopFallback = ConfigRepository.shouldStopSubscriptionFallback(httpStatusCode = responseCode)
     val error = Exception(
@@ -522,10 +523,13 @@ internal fun ConfigRepository.handleUnsuccessfulSubscriptionResponse(
         costMs = costMs,
         extra = "code=$responseCode"
     )
-    if (!shouldStopFallback) {
-        throw error
-    }
-    return ConfigRepositorySubscriptionAttemptResult(shouldStopFallback = true, terminalError = error)
+    // 不再抛错：把状态码带回循环，403 记 UA 熔断、429 记 host 冷却后再决定是否继续。
+    return ConfigRepositorySubscriptionAttemptResult(
+        shouldStopFallback = shouldStopFallback,
+        terminalError = error,
+        httpStatusCode = responseCode,
+        retryAfterSeconds = retryAfterHeader?.trim()?.toLongOrNull()
+    )
 }
 
 internal fun ConfigRepository.executeSubscriptionAttempt(
@@ -561,7 +565,8 @@ internal fun ConfigRepository.executeSubscriptionAttempt(
                 responseCode = response.code,
                 responseMessage = response.message,
                 context = context,
-                costMs = costMs
+                costMs = costMs,
+                retryAfterHeader = response.header("Retry-After")
             )
         }
 
@@ -676,7 +681,8 @@ internal fun ConfigRepository.executeLanSubscriptionAttempt(
                     responseCode = response.code,
                     responseMessage = response.message,
                     context = context,
-                    costMs = costMs
+                    costMs = costMs,
+                    retryAfterHeader = response.header("Retry-After")
                 )
             }
 
@@ -759,10 +765,18 @@ internal fun ConfigRepository.fetchAndParseSubscription(
         (cachedSettings ?: AppSettings()).subscriptionUpdateTimeout
     )
     val startedAt = System.currentTimeMillis()
+    // 429 冷却期内不发请求，避免手动反复点更新把限频窗口越打越长。
+    val rateLimitedUntilMs = getSubscriptionRateLimitedUntilMs(host, startedAt)
+    if (rateLimitedUntilMs > startedAt) {
+        val waitMinutes = ((rateLimitedUntilMs - startedAt + 59_999L) / 60_000L).coerceAtLeast(1L)
+        throw Exception(context.getString(R.string.subscription_rate_limited_cooldown, waitMinutes))
+    }
     // 只在成功或 304 / 哈希未变时落盘；解析失败、网络失败不调用，旧缓存原样保留。
+    var effectiveCacheState = cacheState
+    var conditionalRetryDone = false
     fun persistCacheAfterAttempt(attemptResult: ConfigRepositorySubscriptionAttemptResult) {
         ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
-            previous = cacheState,
+            previous = effectiveCacheState,
             eTag = attemptResult.responseETag,
             lastModified = attemptResult.responseLastModified,
             contentHash = attemptResult.responseContentHash
@@ -770,6 +784,15 @@ internal fun ConfigRepository.fetchAndParseSubscription(
     }
 
     for ((index, userAgent) in userAgents.withIndex()) {
+        val retryDelayMs = ConfigRepository.resolveSubscriptionRetryDelayMs(index)
+        if (retryDelayMs > 0L) {
+            try {
+                Thread.sleep(retryDelayMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("Subscription fetch interrupted")
+            }
+        }
         val elapsedMs = System.currentTimeMillis() - startedAt
         val timeoutBudget = ConfigRepository.resolveSubscriptionAttemptTimeoutBudget(totalBudgetSeconds, elapsedMs)
         if (timeoutBudget == null) {
@@ -795,31 +818,41 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 userAgent = userAgent,
                 isRemembered = rememberedUserAgent.equals(userAgent, ignoreCase = true)
             )
-            val client = getSubscriptionProxyClient(timeoutBudget) ?: getSubscriptionClient(timeoutBudget)
-            val attemptResult = if (LanSubscriptionHttpFetcher.isEligible(url)) {
-                executeLanSubscriptionAttempt(
-                    client = client,
-                    url = url,
-                    timeoutBudget = timeoutBudget,
-                    context = attemptContext,
-                    onProgress = onProgress,
-                    onStageChanged = onStageChanged,
-                    cacheState = cacheState
+            val proxyClient = getSubscriptionProxyClient(timeoutBudget)
+            val client = proxyClient ?: getSubscriptionClient(timeoutBudget)
+            fun attemptWith(useClient: OkHttpClient, state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
+                if (LanSubscriptionHttpFetcher.isEligible(url)) {
+                    executeLanSubscriptionAttempt(useClient, url, timeoutBudget, attemptContext, onProgress, onStageChanged, state)
+                } else {
+                    executeSubscriptionAttempt(useClient, url, attemptContext, onProgress, onStageChanged, state)
+                }
+            fun attemptOnce(state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
+                attemptWith(client, state)
+            var attemptResult = attemptOnce(effectiveCacheState)
+            if (attemptResult.httpStatusCode == 403 && proxyClient != null) {
+                // 经代理出口（机房/共享 IP）被机场 WAF 403 时，同 UA 直连重试一次；
+                // 直连成功即证明是出口 IP 问题，不烧 UA。反之直连 403 不再经代理连打。
+                Log.w(ConfigRepository.TAG, "Subscription proxy 403, retrying direct: host=$host")
+                Thread.sleep(ConfigRepository.resolveSubscriptionRetryDelayMs(1))
+                attemptResult = attemptWith(getSubscriptionClient(timeoutBudget), effectiveCacheState)
+            }
+            if (ConfigRepository.shouldRetryWithoutConditionalHeaders(
+                    attemptResult.httpStatusCode, effectiveCacheState, conditionalRetryDone
                 )
-            } else {
-                executeSubscriptionAttempt(
-                    client = client,
-                    url = url,
-                    context = attemptContext,
-                    onProgress = onProgress,
-                    onStageChanged = onStageChanged,
-                    cacheState = cacheState
-                )
+            ) {
+                // 条件头触发 403：不烧 UA，同 UA 去条件头重试一次并持久禁用 30 天。
+                conditionalRetryDone = true
+                disableSubscriptionConditionalHeaders(url)
+                effectiveCacheState = ConfigRepository.stripConditionalValidators(effectiveCacheState)
+                Log.w(ConfigRepository.TAG, "Subscription conditional 403, retrying without validators: host=$host")
+                Thread.sleep(ConfigRepository.resolveSubscriptionRetryDelayMs(1))
+                attemptResult = attemptOnce(effectiveCacheState)
             }
             // 304 / 内容哈希未变：立即返回，不再试其他 UA，不解析、不重建、不触发 VPN 重载。
             if (attemptResult.notModified) {
                 rememberSuccessfulSubscriptionUserAgent(url, userAgent)
                 clearSubscriptionUserAgentFailure(host, userAgent)
+                clearSubscriptionRateLimited(host)
                 persistCacheAfterAttempt(attemptResult)
                 return SubscriptionFetchOutcome.NotModified
             }
@@ -827,6 +860,7 @@ internal fun ConfigRepository.fetchAndParseSubscription(
             if (fetchResult != null) {
                 rememberSuccessfulSubscriptionUserAgent(url, userAgent)
                 clearSubscriptionUserAgentFailure(host, userAgent)
+                clearSubscriptionRateLimited(host)
                 persistCacheAfterAttempt(attemptResult)
                 return SubscriptionFetchOutcome.Fetched(fetchResult)
             }
@@ -835,6 +869,20 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 // 该 UA 拿到的格式里没有可用节点：记一次失败，
                 // 下次拉取不再优先试它（熔断 10 分钟），直接试能用的 UA。
                 recordSubscriptionUserAgentFailure(host, userAgent)
+            }
+            if (attemptResult.httpStatusCode == 403) {
+                // 403 多为 UA 被机场拦截：该 UA 熔断 10 分钟，下次直接跳过。
+                recordSubscriptionUserAgentFailure(host, userAgent)
+                lastError = attemptResult.terminalError
+            } else if (attemptResult.httpStatusCode == 429) {
+                recordSubscriptionRateLimited(
+                    host,
+                    ConfigRepository.resolveSubscriptionRateLimitCooldownMs(
+                        attemptResult.retryAfterSeconds?.toString()
+                    )
+                )
+            } else if (attemptResult.httpStatusCode != null) {
+                lastError = attemptResult.terminalError
             }
             if (attemptResult.shouldStopFallback) {
                 lastError = attemptResult.terminalError
@@ -959,7 +1007,8 @@ internal suspend fun ConfigRepository.importFromSubscription(
             )
         }
         if (dnsPreResolve) {
-            preResolveDomainsForProfileBestEffort(profileId, deduplicatedConfig, dnsServer)
+            // 预解析 best-effort 改后台，不阻塞导入完成（45/45 后假死观感主因）。
+            scope.launch { preResolveDomainsForProfileBestEffort(profileId, deduplicatedConfig, dnsServer) }
         }
         onProgress(context.getString(R.string.profiles_import_success, nodes.size.toString()))
 

@@ -92,9 +92,10 @@ const (
 	// xmuxMaintainInterval is the background maintainer cadence: it
 	// re-probes warm entries (keeps the NAT mapping fresh and proves
 	// the entry is still alive) and tops the pool back up to
-	// poolMaxEntries. 30 s is under the H2 ReadIdleTimeout (45 s), so
+	// poolMaxEntries. 60 s halves the overnight wakeups versus the
+	// old 30 s cadence; the H2 ReadIdleTimeout default is 90 s, so
 	// an entry never dies of ping timeout between probes.
-	xmuxMaintainInterval = 30 * time.Second
+	xmuxMaintainInterval = 60 * time.Second
 )
 
 type poolEntry struct {

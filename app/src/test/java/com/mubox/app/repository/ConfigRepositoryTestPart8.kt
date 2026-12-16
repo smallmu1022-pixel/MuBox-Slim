@@ -49,7 +49,7 @@ abstract class ConfigRepositoryTestPart8 : ConfigRepositoryTestPart7() {
         assertEquals(listOf("node-a", "node-b"), autoGroup.outbounds)
         assertNull(autoGroup.default)
         assertEquals("https://probe.example/204", autoGroup.url)
-        assertEquals("10m", autoGroup.interval)
+        assertEquals("30m", autoGroup.interval)
         assertEquals(50, autoGroup.tolerance)
 
         val outerGroup = outbounds[1]

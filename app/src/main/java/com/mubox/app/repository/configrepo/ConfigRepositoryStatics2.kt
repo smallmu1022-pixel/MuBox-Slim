@@ -599,7 +599,10 @@ internal fun ConfigRepository.Companion.looksLikeSubscriptionUrlForImport(conten
 }
 
 internal fun ConfigRepository.Companion.prioritizeUserAgents(preferredUserAgent: String?): List<String> {
-    if (preferredUserAgent.isNullOrBlank()) return USER_AGENTS
+    // 记忆 UA 迁移：不在新列表内的旧 UA 直接丢弃，避免占掉第一个名额继续被 403。
+    if (preferredUserAgent.isNullOrBlank() ||
+        USER_AGENTS.none { it.equals(preferredUserAgent, ignoreCase = true) }
+    ) return USER_AGENTS
     return buildList {
         add(preferredUserAgent)
         USER_AGENTS.forEach { userAgent ->
@@ -610,14 +613,33 @@ internal fun ConfigRepository.Companion.prioritizeUserAgents(preferredUserAgent:
     }
 }
 
+internal val SUBSCRIPTION_MAX_USER_AGENT_ATTEMPTS = 3
+
 internal fun ConfigRepository.Companion.buildSubscriptionAttemptUserAgents(
     preferredUserAgent: String?,
     circuitBrokenUserAgents: Set<String>
 ): List<String> {
+    // 最多试 3 个 UA：7 个无间隔连打会把机场的 403 打成 429 限频。
     return filterCircuitBrokenUserAgents(
         userAgents = prioritizeUserAgents(preferredUserAgent),
         circuitBrokenUserAgents = circuitBrokenUserAgents
-    )
+    ).take(SUBSCRIPTION_MAX_USER_AGENT_ATTEMPTS)
+}
+
+// UA 尝试间隔（毫秒）：第 2 次起等待，避免连打触发限频。
+internal fun ConfigRepository.Companion.resolveSubscriptionRetryDelayMs(attemptIndex: Int): Long {
+    if (attemptIndex <= 0) return 0L
+    return 1500L + (attemptIndex - 1) * 500L
+}
+
+// 429 冷却（毫秒）：优先 Retry-After 秒数，缺失默认 5 分钟，上限 30 分钟。
+internal fun ConfigRepository.Companion.resolveSubscriptionRateLimitCooldownMs(retryAfterHeader: String?): Long {
+    val seconds = retryAfterHeader?.trim()?.toLongOrNull()
+    val cooldownSeconds = when {
+        seconds == null || seconds <= 0L -> 5 * 60L
+        else -> seconds.coerceAtMost(30 * 60L)
+    }
+    return cooldownSeconds * 1000L
 }
 
 internal fun ConfigRepository.Companion.filterCircuitBrokenUserAgents(
@@ -654,7 +676,7 @@ internal fun ConfigRepository.Companion.resolveSubscriptionUpdateBudgetSeconds(c
 
 // 单次订阅尝试的超时上限（秒）：某个 UA 响应慢时，不把整段预算耗光，
 // 尽快换下一个 UA；总预算仍由订阅更新超时设置控制。
-internal val SUBSCRIPTION_PER_ATTEMPT_TIMEOUT_SECONDS = 10L
+internal val SUBSCRIPTION_PER_ATTEMPT_TIMEOUT_SECONDS = 8L
 
 internal fun ConfigRepository.Companion.resolveSubscriptionAttemptTimeoutBudget(
     totalBudgetSeconds: Long,
@@ -697,6 +719,18 @@ internal fun ConfigRepository.Companion.buildSubscriptionConditionalHeaders(
         sanitized(cacheState.lastModified)?.let { put("If-Modified-Since", it) }
     }
 }
+
+// 更新 403 且带条件头时，同 UA 去掉条件头重试一次（删重导入成功即无条件请求成功）。
+internal fun ConfigRepository.Companion.shouldRetryWithoutConditionalHeaders(
+    httpStatusCode: Int?,
+    cacheState: SubscriptionCacheState?,
+    alreadyRetried: Boolean
+): Boolean = httpStatusCode == 403 && !alreadyRetried &&
+    buildSubscriptionConditionalHeaders(cacheState).isNotEmpty()
+
+internal fun ConfigRepository.Companion.stripConditionalValidators(
+    cacheState: SubscriptionCacheState?
+): SubscriptionCacheState? = cacheState?.copy(eTag = null, lastModified = null)
 
 /** 内容哈希比对：无已存哈希时一律视为已变（走现有解析流程），绝不静默丢数据。 */
 internal fun ConfigRepository.Companion.isSubscriptionContentUnchanged(
