@@ -314,19 +314,22 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
 
     @Test
     override fun testPrioritizeUserAgentsWithPreferredValue() {
-        val prioritized = ConfigRepository.prioritizeUserAgents("sing-box/1.13.1")
+        val prioritized = ConfigRepository.prioritizeUserAgents("sing-box/1.14.9")
 
-        assertEquals("sing-box/1.13.1", prioritized.first())
+        assertEquals("sing-box/1.14.9", prioritized.first())
         assertEquals(prioritized.size, prioritized.distinct().size)
-        assertTrue(prioritized.contains("ClashMeta/1.18.0"))
+        assertTrue(prioritized.contains("ClashMeta/1.19.34; mihomo/1.19.34"))
     }
 
     @Test
     override fun testPrioritizeUserAgentsWithoutPreferredValue() {
         val prioritized = ConfigRepository.prioritizeUserAgents(null)
 
-        assertEquals("ClashMeta/1.18.0", prioritized.first())
-        assertTrue(prioritized.contains("sing-box/1.13.1"))
+        assertEquals("ClashMeta/1.19.34; mihomo/1.19.34", prioritized.first())
+        // 前 3 个尝试必须跨家族：mihomo + sing-box
+        assertTrue(prioritized.take(3).any { it.contains("mihomo") })
+        assertTrue(prioritized.take(3).any { it.startsWith("sing-box/") })
+        assertTrue(prioritized.contains("sing-box/1.14.9"))
     }
 
     @Test
@@ -353,11 +356,11 @@ abstract class ConfigRepositoryTestPart1 : ConfigRepositoryTestBase() {
     @Test
     override fun testBuildSubscriptionAttemptUserAgentsKeepsRememberedUserAgentFirst() {
         val userAgents = ConfigRepository.buildSubscriptionAttemptUserAgents(
-            preferredUserAgent = "sing-box/1.13.1",
+            preferredUserAgent = "sing-box/1.14.9",
             circuitBrokenUserAgents = setOf("Clash/1.18.0")
         )
 
-        assertEquals("sing-box/1.13.1", userAgents.first())
+        assertEquals("sing-box/1.14.9", userAgents.first())
         assertTrue(!userAgents.contains("Clash/1.18.0"))
         assertTrue(userAgents.size <= 3)
     }

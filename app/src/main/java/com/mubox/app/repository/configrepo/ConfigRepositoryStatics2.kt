@@ -599,7 +599,10 @@ internal fun ConfigRepository.Companion.looksLikeSubscriptionUrlForImport(conten
 }
 
 internal fun ConfigRepository.Companion.prioritizeUserAgents(preferredUserAgent: String?): List<String> {
-    if (preferredUserAgent.isNullOrBlank()) return USER_AGENTS
+    // 记忆 UA 迁移：不在新列表内的旧 UA 直接丢弃，避免占掉第一个名额继续被 403。
+    if (preferredUserAgent.isNullOrBlank() ||
+        USER_AGENTS.none { it.equals(preferredUserAgent, ignoreCase = true) }
+    ) return USER_AGENTS
     return buildList {
         add(preferredUserAgent)
         USER_AGENTS.forEach { userAgent ->

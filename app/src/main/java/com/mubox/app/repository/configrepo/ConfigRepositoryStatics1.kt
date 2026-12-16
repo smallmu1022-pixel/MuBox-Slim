@@ -504,15 +504,17 @@ internal val REGEX_HTML_INPUT_VALUE = Regex(
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
 
+// 订阅 UA 版本号集中维护：旧 UA（ClashMeta/1.18.0 等）会被机场面板/WAF 直接 403。
+// 前 3 个必须跨家族（mihomo + sing-box），因为单次拉取最多试 3 个。
+internal const val MIHOMO_UA_VERSION = "1.19.34"
+internal const val SING_BOX_UA_VERSION = "1.14.9"
+
 internal val USER_AGENTS = listOf(
-    "ClashMeta/1.18.0",
-    "Clash.Meta/1.18.0",
-    "Clash/1.18.0",
-    "sing-box/1.13.1",
-    "sing-box/1.13.0",
-    "SFA/1.13.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "ClashMeta/$MIHOMO_UA_VERSION; mihomo/$MIHOMO_UA_VERSION",
+    "clash.meta/$MIHOMO_UA_VERSION",
+    "sing-box/$SING_BOX_UA_VERSION",
+    "SFA (sing-box $SING_BOX_UA_VERSION; language zh_CN)",
+    "ClashMeta/1.18.0"
 )
 
 internal val DEFAULT_ROUTE_DOMAIN_RESOLVER_TAG = "dns-bootstrap"
