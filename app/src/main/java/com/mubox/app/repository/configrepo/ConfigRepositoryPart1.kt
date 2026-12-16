@@ -93,6 +93,22 @@ internal fun ConfigRepository.rememberSuccessfulSubscriptionUserAgent(url: Strin
  * 三者全空（首次拉取或老版本无此数据）返回 null，调用方走现有无条件拉取流程。
  * 键为 URL 的 SHA-256，不把可能含 token 的原 URL 存入 MMKV 键或日志。
  */
+internal fun ConfigRepository.isSubscriptionConditionalDisabled(url: String): Boolean {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    val until = runCatching { subscriptionCacheMmkv.decodeLong("$key|conditional_disabled_until", 0L) }.getOrDefault(0L)
+    return until > System.currentTimeMillis()
+}
+
+internal fun ConfigRepository.disableSubscriptionConditionalHeaders(url: String) {
+    val key = ConfigRepository.subscriptionCacheKey(url)
+    runCatching {
+        subscriptionCacheMmkv.removeValueForKey("$key|etag")
+        subscriptionCacheMmkv.removeValueForKey("$key|last_modified")
+        // 30 天内不再发条件头，避免成功响应重新种下校验器后隔次 403。
+        subscriptionCacheMmkv.encode("$key|conditional_disabled_until", System.currentTimeMillis() + 30L * 24 * 3600 * 1000)
+    }
+}
+
 internal fun ConfigRepository.getSubscriptionCacheState(url: String): SubscriptionCacheState? {
     val key = ConfigRepository.subscriptionCacheKey(url)
     val eTag = runCatching { subscriptionCacheMmkv.decodeString("$key|etag", null) }.getOrNull()
@@ -102,6 +118,9 @@ internal fun ConfigRepository.getSubscriptionCacheState(url: String): Subscripti
     val contentHash = runCatching {
         subscriptionCacheMmkv.decodeString("$key|content_hash", null)
     }.getOrNull()
+    if (isSubscriptionConditionalDisabled(url)) {
+        return contentHash?.takeIf { it.isNotBlank() }?.let { SubscriptionCacheState(contentHash = it) }
+    }
     if (eTag.isNullOrBlank() && lastModified.isNullOrBlank() && contentHash.isNullOrBlank()) return null
     return SubscriptionCacheState(eTag = eTag, lastModified = lastModified, contentHash = contentHash)
 }
@@ -110,7 +129,10 @@ internal fun ConfigRepository.getSubscriptionCacheState(url: String): Subscripti
  * 保存订阅条件请求缓存。只在解析成功或 304 / 哈希未变时由 fetchAndParseSubscription 调用；
  * 解析失败、网络失败时不调用，旧的 ETag / Last-Modified / 哈希原样保留。
  */
-internal fun ConfigRepository.saveSubscriptionCacheState(url: String, state: SubscriptionCacheState) {
+internal fun ConfigRepository.saveSubscriptionCacheState(url: String, rawState: SubscriptionCacheState) {
+    val state = if (isSubscriptionConditionalDisabled(url)) {
+        rawState.copy(eTag = null, lastModified = null)
+    } else rawState
     val key = ConfigRepository.subscriptionCacheKey(url)
     runCatching {
         if (state.eTag.isNullOrBlank()) {

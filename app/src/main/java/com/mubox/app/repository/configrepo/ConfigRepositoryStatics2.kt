@@ -720,6 +720,18 @@ internal fun ConfigRepository.Companion.buildSubscriptionConditionalHeaders(
     }
 }
 
+// 更新 403 且带条件头时，同 UA 去掉条件头重试一次（删重导入成功即无条件请求成功）。
+internal fun ConfigRepository.Companion.shouldRetryWithoutConditionalHeaders(
+    httpStatusCode: Int?,
+    cacheState: SubscriptionCacheState?,
+    alreadyRetried: Boolean
+): Boolean = httpStatusCode == 403 && !alreadyRetried &&
+    buildSubscriptionConditionalHeaders(cacheState).isNotEmpty()
+
+internal fun ConfigRepository.Companion.stripConditionalValidators(
+    cacheState: SubscriptionCacheState?
+): SubscriptionCacheState? = cacheState?.copy(eTag = null, lastModified = null)
+
 /** 内容哈希比对：无已存哈希时一律视为已变（走现有解析流程），绝不静默丢数据。 */
 internal fun ConfigRepository.Companion.isSubscriptionContentUnchanged(
     storedContentHash: String?,

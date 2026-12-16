@@ -811,4 +811,16 @@ abstract class ConfigRepositoryTestPart5 : ConfigRepositoryTestPart4() {
         assertEquals(listOf("dns.google", "dns.alidns.com"), rules[1].domain)
         assertEquals(listOf("dns.google", "dns.alidns.com"), rules[2].domain)
     }
+
+    @Test
+    fun testShouldRetryWithoutConditionalHeadersOnlyOnConditional403() {
+        val state = SubscriptionCacheState(eTag = "\"v1\"", lastModified = null, contentHash = "hash")
+        assertTrue(ConfigRepository.shouldRetryWithoutConditionalHeaders(403, state, false))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(403, state, true))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(429, state, false))
+        assertTrue(!ConfigRepository.shouldRetryWithoutConditionalHeaders(403, SubscriptionCacheState(contentHash = "hash"), false))
+        val stripped = ConfigRepository.stripConditionalValidators(state)
+        assertEquals(null, stripped?.eTag)
+        assertEquals("hash", stripped?.contentHash)
+    }
 }

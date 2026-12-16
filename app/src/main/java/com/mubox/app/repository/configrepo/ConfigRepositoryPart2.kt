@@ -772,9 +772,11 @@ internal fun ConfigRepository.fetchAndParseSubscription(
         throw Exception(context.getString(R.string.subscription_rate_limited_cooldown, waitMinutes))
     }
     // 只在成功或 304 / 哈希未变时落盘；解析失败、网络失败不调用，旧缓存原样保留。
+    var effectiveCacheState = cacheState
+    var conditionalRetryDone = false
     fun persistCacheAfterAttempt(attemptResult: ConfigRepositorySubscriptionAttemptResult) {
         ConfigRepository.resolveSubscriptionCacheStateAfterAttempt(
-            previous = cacheState,
+            previous = effectiveCacheState,
             eTag = attemptResult.responseETag,
             lastModified = attemptResult.responseLastModified,
             contentHash = attemptResult.responseContentHash
@@ -817,25 +819,24 @@ internal fun ConfigRepository.fetchAndParseSubscription(
                 isRemembered = rememberedUserAgent.equals(userAgent, ignoreCase = true)
             )
             val client = getSubscriptionProxyClient(timeoutBudget) ?: getSubscriptionClient(timeoutBudget)
-            val attemptResult = if (LanSubscriptionHttpFetcher.isEligible(url)) {
-                executeLanSubscriptionAttempt(
-                    client = client,
-                    url = url,
-                    timeoutBudget = timeoutBudget,
-                    context = attemptContext,
-                    onProgress = onProgress,
-                    onStageChanged = onStageChanged,
-                    cacheState = cacheState
+            fun attemptOnce(state: SubscriptionCacheState?): ConfigRepositorySubscriptionAttemptResult =
+                if (LanSubscriptionHttpFetcher.isEligible(url)) {
+                    executeLanSubscriptionAttempt(client, url, timeoutBudget, attemptContext, onProgress, onStageChanged, state)
+                } else {
+                    executeSubscriptionAttempt(client, url, attemptContext, onProgress, onStageChanged, state)
+                }
+            var attemptResult = attemptOnce(effectiveCacheState)
+            if (ConfigRepository.shouldRetryWithoutConditionalHeaders(
+                    attemptResult.httpStatusCode, effectiveCacheState, conditionalRetryDone
                 )
-            } else {
-                executeSubscriptionAttempt(
-                    client = client,
-                    url = url,
-                    context = attemptContext,
-                    onProgress = onProgress,
-                    onStageChanged = onStageChanged,
-                    cacheState = cacheState
-                )
+            ) {
+                // 条件头触发 403：不烧 UA，同 UA 去条件头重试一次并持久禁用 30 天。
+                conditionalRetryDone = true
+                disableSubscriptionConditionalHeaders(url)
+                effectiveCacheState = ConfigRepository.stripConditionalValidators(effectiveCacheState)
+                Log.w(ConfigRepository.TAG, "Subscription conditional 403, retrying without validators: host=$host")
+                Thread.sleep(ConfigRepository.resolveSubscriptionRetryDelayMs(1))
+                attemptResult = attemptOnce(effectiveCacheState)
             }
             // 304 / 内容哈希未变：立即返回，不再试其他 UA，不解析、不重建、不触发 VPN 重载。
             if (attemptResult.notModified) {
@@ -996,7 +997,8 @@ internal suspend fun ConfigRepository.importFromSubscription(
             )
         }
         if (dnsPreResolve) {
-            preResolveDomainsForProfileBestEffort(profileId, deduplicatedConfig, dnsServer)
+            // 预解析 best-effort 改后台，不阻塞导入完成（45/45 后假死观感主因）。
+            scope.launch { preResolveDomainsForProfileBestEffort(profileId, deduplicatedConfig, dnsServer) }
         }
         onProgress(context.getString(R.string.profiles_import_success, nodes.size.toString()))
 
