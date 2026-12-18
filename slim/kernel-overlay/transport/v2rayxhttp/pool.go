@@ -68,6 +68,12 @@ const (
 	// bounds the header wait: once Do returns, it is disarmed and the
 	// established body stream is unaffected.
 	poolHeaderTimeout = 5 * time.Second
+	// packetPostHeaderTimeout bounds a packet-up POST. Unlike a dial,
+	// its response headers only arrive after the server consumes the
+	// uploaded packet (up to 1 MiB by default), so the 5 s dial header
+	// timeout falsely kills slow-but-healthy uploads and retires the
+	// pool entry. postPacket's stall watchdog is the real bound; this is only an absolute cap.
+	packetPostHeaderTimeout = 5 * time.Minute
 	// poolHeaderTimeoutGrace bounds the wait for the aborted Do to
 	// unwind after the header timeout cancels it. A transport that
 	// ignores context cancellation (stuck dialer) must not hang doOn
@@ -804,12 +810,19 @@ func (p *transportPool) markBrokenLocked(entry *poolEntry) {
 // whenever a transport was picked, even when Do itself failed; it is
 // nil only when the outbound ctx is done.
 func (p *transportPool) Do(req *http.Request) (*http.Response, *poolEntry, error) {
+	return p.DoWithHeaderTimeout(req, poolHeaderTimeout)
+}
+
+// DoWithHeaderTimeout is Do with an explicit response-header timeout,
+// for requests whose headers legitimately arrive late (packet-up
+// upload POSTs: the server answers only after consuming the packet).
+func (p *transportPool) DoWithHeaderTimeout(req *http.Request, headerTimeout time.Duration) (*http.Response, *poolEntry, error) {
 	entry, fresh := p.pickEntry()
 	if entry == nil {
 		return nil, nil, E.New("xhttp: transport pool closed or exhausted")
 	}
 	log.DebugContext(req.Context(), "xhttp: pool Do start, entry: ", entry.id, ", fresh: ", fresh)
-	resp, err := p.doOn(entry, req)
+	resp, err := p.doOnWithTimeout(entry, req, headerTimeout, poolHeaderTimeoutGrace)
 	return resp, entry, err
 }
 
