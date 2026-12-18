@@ -1134,3 +1134,46 @@ func TestPoolStartWarmingAfterCloseAndContextDone(t *testing.T) {
 		t.Fatalf("pick with done ctx = entry %v, want nil", e)
 	}
 }
+
+type slowRoundTripper struct{ delay time.Duration }
+
+func (s slowRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
+	return &http.Response{
+		Status:     http.StatusText(http.StatusOK),
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    req,
+	}, nil
+}
+
+// A packet-up POST whose headers arrive after the dial header timeout
+// (slow upload, server answers after consuming the packet) must not be
+// killed or retire the entry when given the packet timeout.
+func TestPoolDoWithHeaderTimeoutAllowsSlowPacketPost(t *testing.T) {
+	p := newTestPool(nil, slowRoundTripper{delay: 150 * time.Millisecond})
+	defer p.Close()
+	req, err := http.NewRequest(http.MethodPost, "https://example.com/upload", strings.NewReader("x"))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, entry, err := p.DoWithHeaderTimeout(req, time.Second)
+	if err != nil {
+		t.Fatalf("DoWithHeaderTimeout error = %v, want success", err)
+	}
+	resp.Body.Close()
+	p.mu.Lock()
+	broken := entry.broken
+	p.mu.Unlock()
+	if broken {
+		t.Fatal("slow packet post retired the pool entry")
+	}
+	if packetPostHeaderTimeout <= poolHeaderTimeout {
+		t.Fatal("packet post timeout must exceed dial header timeout")
+	}
+}

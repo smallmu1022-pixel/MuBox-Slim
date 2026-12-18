@@ -40,6 +40,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/uuid/v5"
@@ -1314,8 +1315,9 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 // postPacket sends one packet-up upload POST for the given sequence number and
 // discards the (empty) response body. A non-200 status or a transport error
 // is returned so the packet writer can retry instead of dropping the packet.
-// Each attempt is bounded by a 30s timeout so a hung server cannot stall the
-// writer's graceful close indefinitely.
+// Attempts are bounded by a stall watchdog (no upload progress for
+// 15 s) plus a 5-minute absolute cap, not a fixed duration: a slow but
+// progressing upload must not be killed.
 //
 // The payload placement follows Xray's FillPacketRequest: "body" (and
 // "auto", which Xray treats as body) sends the payload as the request
@@ -1326,12 +1328,23 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 // cookie). Header / cookie placement only exists for packet-up, and
 // postPacket is only called from the packet-up path.
 func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, payload []byte) error {
-	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	placement := c.uplinkDataPlacement()
-	var body io.Reader = bytes.NewReader(payload)
+	// Header/cookie placement has no body to count progress on; scale
+	// its bound by payload size at a pessimistic 32 KiB/s floor.
+	absolute := 5 * time.Minute
+	if placement == placementHeader || placement == placementCookie {
+		absolute = 10*time.Second + time.Duration(len(payload)/(32<<10))*time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, absolute)
+	defer cancel()
+	var body io.Reader
 	if placement == placementHeader || placement == placementCookie {
 		body = nil
+	} else {
+		progress := &progressReader{reader: bytes.NewReader(payload)}
+		progress.lastProgress.Store(time.Now().UnixNano())
+		body = progress
+		go stallWatchdog(reqCtx, cancel, progress)
 	}
 	request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, seq, true), body, false, c.headers, c.host, sessionID, formatSeq(seq), true)
 	if err != nil {
@@ -1343,7 +1356,7 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 	request = request.WithContext(reqCtx)
 	// postPacket is a fire-and-forget upload: no long-lived stream is
 	// kept, so the entry it used needs no per-entry error binding.
-	resp, _, err := c.httpClient.Do(request)
+	resp, _, err := c.httpClient.DoWithHeaderTimeout(request, packetPostHeaderTimeout)
 	if err != nil {
 		return E.Cause(err, "xhttp upload packet")
 	}
@@ -1353,6 +1366,38 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 		return E.New("xhttp: unexpected upload packet status: ", resp.Status)
 	}
 	return nil
+}
+
+type progressReader struct {
+	reader       io.Reader
+	lastProgress atomic.Int64
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.lastProgress.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// stallWatchdog cancels the request only when the transport stops
+// consuming upload bytes for 15 s (dead link), never merely because
+// the upload is slow.
+func stallWatchdog(ctx context.Context, cancel context.CancelFunc, progress *progressReader) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if now.UnixNano()-progress.lastProgress.Load() > int64(15*time.Second) {
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 // applyUplinkPayload carries a packet-up payload in chunked headers or
