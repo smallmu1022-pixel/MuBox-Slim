@@ -242,3 +242,74 @@ func TestConnExtendedDeadlineSurvives(t *testing.T) {
 		t.Fatalf("Read = %q, %v; want x, nil", buf, err)
 	}
 }
+
+// errReadCloser always fails Read with err.
+type errReadCloser struct{ err error }
+
+func (r errReadCloser) Read([]byte) (int, error) { return 0, r.err }
+func (r errReadCloser) Close() error             { return nil }
+
+// Normal download teardown must not surface as an ERROR upstream:
+// "http2: response body closed" (local close after upload finished,
+// pool rotation, server ending the stream) reads as EOF, while the
+// pool entry is still retired when the close was not local. Real
+// transport failures keep their error.
+func TestConnReadBodyClosedIsEOF(t *testing.T) {
+	bodyClosed := errors.New("http2: response body closed")
+
+	// Not locally closed: EOF for the caller, entry retired once.
+	retired := 0
+	conn := newXHTTPConn(M.Socksaddr{}, errReadCloser{bodyClosed}, nil, nil)
+	conn.onTransportError = func() { retired++ }
+	if _, err := conn.Read(make([]byte, 16)); err != io.EOF {
+		t.Fatalf("Read err = %v, want io.EOF", err)
+	}
+	if retired != 1 {
+		t.Fatalf("retired = %d, want 1", retired)
+	}
+
+	// Locally closed first (upload finished, sing-box closed the
+	// conn): EOF and no retirement of a healthy entry.
+	retired = 0
+	conn = newXHTTPConn(M.Socksaddr{}, errReadCloser{bodyClosed}, nil, nil)
+	conn.onTransportError = func() { retired++ }
+	_ = conn.Close()
+	if _, err := conn.Read(make([]byte, 16)); err != io.EOF {
+		t.Fatalf("closed Read err = %v, want io.EOF", err)
+	}
+	if retired != 0 {
+		t.Fatalf("retired after local close = %d, want 0", retired)
+	}
+
+	// Close cancelling the download context: EOF, no retirement.
+	retired = 0
+	conn = newXHTTPConn(M.Socksaddr{}, errReadCloser{context.Canceled}, nil, nil)
+	conn.onTransportError = func() { retired++ }
+	_ = conn.Close()
+	if _, err := conn.Read(make([]byte, 16)); err != io.EOF {
+		t.Fatalf("cancelled Read err = %v, want io.EOF", err)
+	}
+	if retired != 0 {
+		t.Fatalf("retired after cancel = %d, want 0", retired)
+	}
+
+	// A real transport failure is not masked.
+	reset := errors.New("connection reset by peer")
+	retired = 0
+	conn = newXHTTPConn(M.Socksaddr{}, errReadCloser{reset}, nil, nil)
+	conn.onTransportError = func() { retired++ }
+	if _, err := conn.Read(make([]byte, 16)); !errors.Is(err, reset) {
+		t.Fatalf("Read err = %v, want %v", err, reset)
+	}
+	if retired != 1 {
+		t.Fatalf("retired on reset = %d, want 1", retired)
+	}
+
+	// A stored failure cause still wins over the EOF downgrade.
+	cause := errors.New("upload failed")
+	conn = newXHTTPConn(M.Socksaddr{}, errReadCloser{bodyClosed}, nil, nil)
+	conn.fail(cause)
+	if _, err := conn.Read(make([]byte, 16)); !errors.Is(err, cause) {
+		t.Fatalf("Read err = %v, want stored %v", err, cause)
+	}
+}

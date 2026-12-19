@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,6 +103,35 @@ func (c *xhttpConn) Read(p []byte) (int, error) {
 		if stored := c.loadErr(); stored != nil {
 			return n, stored
 		}
+		// "http2: response body closed" is how an H2 download stream
+		// ends in most normal teardowns, not a user-visible failure:
+		// sing-box finishes the upload side and closes this conn
+		// (device log 2026-12-20: "connection upload finished" then
+		// 1 ms later "connection download closed: http2: response
+		// body closed" as ERROR, dozens of times during a 400 MB
+		// download that completed), the pool rotates an entry at its
+		// Xmux lifetime, or the server ends the stream. Returning it
+		// verbatim makes sing-box log every clean session end as an
+		// ERROR. Report EOF instead (sing-box: "download finished"),
+		// but still retire the pool entry when the close was not
+		// initiated locally, so a genuinely dead H2 connection is
+		// not handed out again. Real failures (reset, unexpected
+		// EOF, 413, timeouts) keep their error: fail()/deadline
+		// record a stored cause above, which takes precedence.
+		if isResponseBodyClosed(err) {
+			if c.onTransportError != nil && !c.closed.Load() {
+				c.transportErrorOnce.Do(c.onTransportError)
+			}
+			return n, io.EOF
+		}
+		// A Read unblocked only because Close() cancelled the
+		// download context / closed the pipe is a normal teardown
+		// too; without this it also surfaces as a download ERROR.
+		if c.closed.Load() && (errors.Is(err, context.Canceled) ||
+			errors.Is(err, net.ErrClosed) ||
+			errors.Is(err, io.ErrClosedPipe)) {
+			return n, io.EOF
+		}
 		// A transport error on the download side (e.g. "http2: response
 		// body closed" after the H2 connection died) retires the pool
 		// entry the stream used. EOF is a clean end and a deadline is
@@ -118,6 +148,14 @@ func (c *xhttpConn) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// isResponseBodyClosed matches the x/net/http2 sentinel for a
+// response body that was closed (locally, by pool rotation, or by
+// the peer ending the stream). http2 does not export the error, so
+// match its message, including wrapped forms.
+func isResponseBodyClosed(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "http2: response body closed")
 }
 
 // isTransportReadError reports whether a download Read error is
