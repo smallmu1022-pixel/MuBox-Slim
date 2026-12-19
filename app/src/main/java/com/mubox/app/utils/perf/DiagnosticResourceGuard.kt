@@ -38,6 +38,16 @@ internal data class FdPressureDecision(
     val shouldRecover: Boolean
 )
 
+/**
+ * 全量采样/写 CSV 门控：省电且 NORMAL 时停写（诊断历史夜间不再每 5 分钟
+ * 落盘）；OBSERVE 以上或 breakdown 诊断仍写，恢复证据不丢。
+ */
+internal fun shouldPersistFdFullSample(
+    level: FdPressureLevel,
+    powerSaving: Boolean,
+    breakdownDue: Boolean
+): Boolean = breakdownDue || !powerSaving || level != FdPressureLevel.NORMAL
+
 internal fun evaluateFdPressure(
     fdCount: Int?,
     fdSoftLimit: Long?,
@@ -329,6 +339,8 @@ internal fun mergeDiagnosticResourceSamples(
 
 internal interface ResourceGuardOwner {
     fun isRecoveryAllowed(): Boolean
+    /** 省电中 NORMAL 全量采样停写 CSV（压力采样/恢复路径不受影响）。 */
+    fun isPowerSaving(): Boolean = false
     fun connectionAttributionSnapshot(): ConnectionAttributionSnapshot
     fun restartCore(reason: String, attemptId: Long): Boolean
     fun recycleProcess(reason: String)
@@ -576,8 +588,9 @@ internal object BackgroundResourceGuard {
                     levelChanged || lastBreakdownAtMs == null ||
                         pressureSample.elapsedRealtimeMs - checkNotNull(lastBreakdownAtMs) >= FD_BREAKDOWN_INTERVAL_MS
                     )
-                val fullSampleDue = lastFullSampleAtMs == null || breakdownDue ||
-                    pressureSample.elapsedRealtimeMs - checkNotNull(lastFullSampleAtMs) >= FD_FULL_SAMPLE_INTERVAL_MS
+                val fullSampleDue = (lastFullSampleAtMs == null || breakdownDue ||
+                    pressureSample.elapsedRealtimeMs - checkNotNull(lastFullSampleAtMs) >= FD_FULL_SAMPLE_INTERVAL_MS) &&
+                    shouldPersistFdFullSample(decision.level, activeOwner.isPowerSaving(), breakdownDue)
                 val rawSample = if (fullSampleDue) {
                     activeSampler.captureCurrentProcess(includeFdBreakdown = breakdownDue)
                 } else {
@@ -975,7 +988,9 @@ internal const val NATIVE_PRECONNECT_SOCKET_MINIMUM = 128
 internal const val FD_NORMAL_SAMPLE_INTERVAL_MS = 30_000L
 internal const val FD_OBSERVE_SAMPLE_INTERVAL_MS = 1_000L
 internal const val FD_WARNING_SAMPLE_INTERVAL_MS = 1_000L
-internal const val FD_FULL_SAMPLE_INTERVAL_MS = 60_000L
+// 全量采样写 CSV 降频到 5 分钟（原 60s）；OBSERVE 以上 1s 压力采样不动，
+// 否则 isRapidGrowth 的 5s 窗 3 样本恒凑不齐、快速增长检测失效。
+internal const val FD_FULL_SAMPLE_INTERVAL_MS = 5 * 60_000L
 internal const val FD_BREAKDOWN_INTERVAL_MS = 5_000L
 internal const val FD_GROWTH_WINDOW_MS = 5 * 60_000L
 internal const val FD_FIVE_MINUTE_GROWTH_WARNING = 1_024

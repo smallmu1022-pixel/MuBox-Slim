@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -44,6 +43,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.viewmodel.DashboardViewModel
+import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.ConnectionState
 import com.mubox.app.utils.LocaleHelper
 import com.mubox.app.utils.DeepLinkHandler
@@ -288,9 +288,11 @@ fun SingBoxApp() {
         }
     }
 
-    val appTheme = settings.appTheme
-
-    SingBoxTheme(appTheme = appTheme) {
+    SingBoxTheme(
+        gradientTheme = settings.appGradientTheme,
+        // 跟随系统开关：SYSTEM=开随系统，LIGHT=关默认亮色。
+        followSystemTheme = settings.appTheme == AppThemeMode.SYSTEM
+    ) {
         val navController = rememberNavController()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()

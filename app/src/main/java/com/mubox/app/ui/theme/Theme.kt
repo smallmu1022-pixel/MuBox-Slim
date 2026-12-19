@@ -14,12 +14,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
-import com.mubox.app.model.AppThemeMode
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeStyle
+
+/** Gradient theme chosen in the drawer; light/dark per follow-system switch. */
+val LocalAppGradientTheme = staticCompositionLocalOf { AppGradientTheme.OCEAN }
 
 private val DarkColorScheme = darkColorScheme(
     primary = BrandBlueLight,
@@ -65,25 +70,14 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun appBackgroundBrush(): Brush {
-    val isDark = MaterialTheme.colorScheme.background == AppBackground
-    return remember(isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF0C2037),
-                    Color(0xFF091827),
-                    Color(0xFF071522)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFFE8F4FF),
-                    Color(0xFFF8FBFF),
-                    Color(0xFFEEF6FF)
-                )
-            )
-        }
+    // Dual-mode gradient: pick the dark or light stop list from the active
+    // color scheme itself (same luminance criterion as the liquid-glass
+    // panel brush), so following the system always lands on the matching
+    // palette even if the scheme background color changes later.
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gradientTheme = LocalAppGradientTheme.current
+    return remember(isDark, gradientTheme) {
+        Brush.linearGradient(colors = backgroundGradientColors(gradientTheme, isDark))
     }
 }
 
@@ -91,16 +85,41 @@ fun appBackgroundBrush(): Brush {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SingBoxTheme(
-    appTheme: AppThemeMode = AppThemeMode.SYSTEM,
+    gradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
+    // 主题“跟随系统”开关：开 = 深/浅随系统；关 = 默认亮色，
+    // 系统切暗色也不变。无手动暗色选项。
+    followSystemTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val isSystemDark = isSystemInDarkTheme()
-    val useDarkTheme = when (appTheme) {
-        AppThemeMode.SYSTEM -> isSystemDark
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-    }
-    val colorScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
+    // The gradient theme only picks the colour palette, and each
+    // palette has a light and a dark variant, so a mode switch
+    // swaps the whole palette automatically.
+    val useDarkTheme = followSystemTheme && isSystemInDarkTheme()
+    val baseScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
+    // Whole-UI gradient: every surface role follows the chosen
+    // gradient, so home cards, the drawer and settings pages change
+    // together with the background instead of staying deep blue.
+    val surfaces = gradientSurfacePalette(gradientTheme, useDarkTheme)
+    val colorScheme = baseScheme.copy(
+        primary = gradientAccentColor(gradientTheme, useDarkTheme),
+        tertiary = gradientAccentColor(gradientTheme, useDarkTheme),
+        background = surfaces.background,
+        surface = surfaces.surface,
+        surfaceVariant = surfaces.surfaceVariant,
+        surfaceContainerLowest = surfaces.surface,
+        surfaceContainerLow = surfaces.surface,
+        surfaceContainer = surfaces.surfaceVariant,
+        surfaceContainerHigh = surfaces.surfaceVariant,
+        surfaceContainerHighest = surfaces.surfaceVariant,
+        primaryContainer = surfaces.primaryContainer,
+        onPrimaryContainer = surfaces.onPrimaryContainer,
+        secondary = surfaces.secondary,
+        secondaryContainer = surfaces.secondaryContainer,
+        onSecondaryContainer = surfaces.onSecondaryContainer,
+        onSurfaceVariant = surfaces.onSurfaceVariant,
+        outline = surfaces.outline,
+        outlineVariant = surfaces.outlineVariant
+    )
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -117,6 +136,7 @@ fun SingBoxTheme(
         }
     }
     CompositionLocalProvider(
+        LocalAppGradientTheme provides gradientTheme,
         LocalAppThemeStyle provides AppThemeStyle.DEFAULT,
         LocalRippleConfiguration provides RippleConfiguration()
     ) {

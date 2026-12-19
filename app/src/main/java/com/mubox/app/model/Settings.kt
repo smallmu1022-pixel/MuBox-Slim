@@ -12,9 +12,19 @@ data class AppSettings(
     @SerializedName("networkAutoSwitchEnabled") val networkAutoSwitchEnabled: Boolean = false,
     @SerializedName("trustedWifiSsids") val trustedWifiSsids: String = "",
     @SerializedName("excludeFromRecent") val excludeFromRecent: Boolean = false,
+    // 主题“跟随系统”开关：SYSTEM = 开（深/浅随系统），LIGHT = 关
+    // （默认亮色，不随系统变暗）。无手动暗色选项；旧备份的 DARK
+    // 在 normalized() 归一化为 SYSTEM。默认 SYSTEM（开关开），与
+    // 此前版本一直跟随系统的行为一致，升级不改变外观。
     @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    // Gradient colour theme picked in the drawer 应用主题 entry. Light
+    // vs dark is decided by appTheme above; each gradient carries a
+    // light and a dark palette and the system mode picks which one
+    // renders. Missing in old records/backups: Gson reads it as null,
+    // normalized() restores OCEAN.
+    @SerializedName("appGradientTheme") val appGradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
     @SerializedName("appLanguage") val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     @SerializedName("showNotificationSpeed") val showNotificationSpeed: Boolean = true,
     // 主界面出口 IP 眼睛开关：true = 隐藏（遮后两段），持久化，随设置保存。
@@ -145,6 +155,7 @@ data class AppSettings(
     fun normalized(): AppSettings {
         val appThemeOrNull: AppThemeMode? = appTheme
         val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
+        val appGradientThemeOrNull: AppGradientTheme? = appGradientTheme
         val appLanguageOrNull: AppLanguage? = appLanguage
         val ipVersionModeOrNull: IpVersionMode? = ipVersionMode
         val vpnRouteModeOrNull: VpnRouteMode? = vpnRouteMode
@@ -178,8 +189,16 @@ data class AppSettings(
         val nodeFilterOrNull: NodeFilter? = nodeFilter
         val resolvedMode = resolvedTrafficCaptureMode()
         return copy(
-            appTheme = appThemeOrNull ?: AppThemeMode.SYSTEM,
+            // 跟随系统开关：LIGHT（关，默认亮色）保留；SYSTEM（开）
+            // 保留；旧备份的 DARK 与缺失值（null）归一化为 SYSTEM，
+            // 不提供手动暗色。
+            appTheme = if (appThemeOrNull == AppThemeMode.LIGHT) {
+                AppThemeMode.LIGHT
+            } else {
+                AppThemeMode.SYSTEM
+            },
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
+            appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.OCEAN,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
             trafficCaptureMode = resolvedMode,
             tunEnabled = resolvedMode == TrafficCaptureMode.VPN,
@@ -432,6 +451,20 @@ enum class AppThemeMode(@StringRes val displayNameRes: Int) {
     @SerializedName("SYSTEM") SYSTEM(R.string.theme_system),
     @SerializedName("LIGHT") LIGHT(R.string.theme_light),
     @SerializedName("DARK") DARK(R.string.theme_dark);
+
+    companion object {
+    }
+}
+
+enum class AppGradientTheme(@StringRes val displayNameRes: Int) {
+    @SerializedName("OCEAN") OCEAN(R.string.gradient_theme_ocean),
+    @SerializedName("VIOLET") VIOLET(R.string.gradient_theme_violet),
+    @SerializedName("TEAL") TEAL(R.string.gradient_theme_teal),
+    @SerializedName("ROSE") ROSE(R.string.gradient_theme_rose),
+    @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset),
+    @SerializedName("FOREST") FOREST(R.string.gradient_theme_forest),
+    @SerializedName("INDIGO") INDIGO(R.string.gradient_theme_indigo),
+    @SerializedName("AMBER") AMBER(R.string.gradient_theme_amber);
 
     companion object {
     }

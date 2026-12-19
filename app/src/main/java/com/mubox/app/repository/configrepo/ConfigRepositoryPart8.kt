@@ -92,8 +92,10 @@ internal fun expandDetourAutoGroups(
                         tag = groupTag,
                         outbounds = memberTags,
                         url = groupUrl(),
-                        interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
+                        interval = DETOUR_AUTO_TEST_INTERVAL,
                         tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
+                        // 存量连接不打断（与 Statics1 同口径）：切换只对新
+                        // 拨号生效，旧连接钉死旧前置直到自然关闭。
                         interruptExistConnections = false
                     )
                 )

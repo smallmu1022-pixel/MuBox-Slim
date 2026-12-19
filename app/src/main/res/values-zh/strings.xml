@@ -478,6 +478,7 @@
     <string name="node_detail_metered_protection">高价计费节点保护</string>
     <string name="node_detail_metered_protection_subtitle">仅在明确手动选中时进入运行配置；阻止分流、DNS、链式代理和后台探测偷跑流量</string>
     <string name="traffic_unattributed">未归属流量</string>
+    <string name="traffic_direct">直连流量</string>
     <string name="traffic_background_probe">后台测速流量</string>
     <string name="traffic_health_check">健康检查流量</string>
     <string name="node_detail_tcp_fast_open">TCP Fast Open</string>
@@ -708,6 +709,14 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">亮色模式</string>
     <string name="theme_dark">暗色模式</string>
+    <string name="gradient_theme_ocean">海洋蓝</string>
+    <string name="gradient_theme_violet">梦幻紫</string>
+    <string name="gradient_theme_teal">薄荷青</string>
+    <string name="gradient_theme_rose">樱花粉</string>
+    <string name="gradient_theme_sunset">落日橙</string>
+    <string name="gradient_theme_forest">翡翠绿</string>
+    <string name="gradient_theme_indigo">星空靛</string>
+    <string name="gradient_theme_amber">琥珀金</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">跟随系统</string>
     <string name="language_chinese">简体中文</string>

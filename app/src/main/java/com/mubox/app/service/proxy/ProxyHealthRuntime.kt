@@ -85,6 +85,7 @@ private fun setLastError(message: String?) = ProxyOnlyService.setLastError(messa
 
 internal fun ProxyOnlyService.startRuntimeCommandClient() {
     trafficMonitor.reset()
+    proxyTrafficSpeedTracker.reset()
     connectionTrafficAttributor.clear()
     connectionStormGuard.clear()
     activeRuntimeConnectionIds.clear()
@@ -138,11 +139,14 @@ internal fun ProxyOnlyService.handleRuntimeLogs(messages: LogIterator?) {
 internal fun ProxyOnlyService.handleRuntimeStatus(message: StatusMessage?) {
     if (!isRunning || isStopping) return
     message ?: return
-    val snapshot = trafficMonitor.updateTotals(
+    val nowMs = SystemClock.elapsedRealtime()
+    // 总量（含 direct）保留差分但不写通知；通知只写代理聚合速率。
+    trafficMonitor.updateTotals(
         uploadTotal = message.uplinkTotal,
         downloadTotal = message.downlinkTotal,
-        sampleTimeMs = SystemClock.elapsedRealtime()
+        sampleTimeMs = nowMs
     )
+    val snapshot = proxyTrafficSpeedTracker.snapshot(nowMs)
     currentUploadSpeed = snapshot.uploadSpeed
     currentDownloadSpeed = snapshot.downloadSpeed
     if (showNotificationSpeed) {
@@ -566,6 +570,7 @@ internal fun ProxyOnlyService.handleRuntimeConnectionEvents(events: ConnectionEv
         if (events.reset) {
             activeRuntimeConnectionIds.clear()
             connectionTrafficAttributor.clear()
+            proxyTrafficSpeedTracker.reset()
         }
         enforceConnectionStormGuard(
             connectionStormGuard.observe(
@@ -655,11 +660,20 @@ internal fun ProxyOnlyService.recordAttributedTraffic(records: List<AttributedCo
         // 应用自己发起的探测流量（测速、出口 IP 查询）不计入总数和分应用；
         // 包名拿不到（未归属）的记录照常记。
         if (record.packageName == packageName) return@forEach
+        if (record.route == AppTrafficRoute.PROXY) {
+            proxyTrafficSpeedTracker.addProxyDelta(record.uploadDelta, record.downloadDelta)
+        }
         val targets = record.targets.ifEmpty {
             setOf(
                 RuntimeNodeRef(
-                    nodeId = TrafficRepository.UNATTRIBUTED_NODE_ID,
-                    nodeName = getString(R.string.traffic_unattributed)
+                    nodeId = TrafficRepository.fallbackNodeId(record.route),
+                    nodeName = getString(
+                        if (record.route == AppTrafficRoute.DIRECT) {
+                            R.string.traffic_direct
+                        } else {
+                            R.string.traffic_unattributed
+                        }
+                    )
                 )
             )
         }

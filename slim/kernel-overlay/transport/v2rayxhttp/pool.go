@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,6 +75,14 @@ const (
 	// timeout falsely kills slow-but-healthy uploads and retires the
 	// pool entry. postPacket's stall watchdog is the real bound; this is only an absolute cap.
 	packetPostHeaderTimeout = 5 * time.Minute
+	// streamHeaderTimeout bounds the response-header wait for the
+	// long-lived streams (download GET, stream-up upload, stream-one).
+	// Their dials already return on GotConn, so this timer only guards
+	// the background header wait: a server/middlebox that delays stream
+	// headers past the 5 s dial timeout used to have its established
+	// stream killed and its entry retired seconds after a successful
+	// dial. 60 s still bounds a truly dead stream.
+	streamHeaderTimeout = 60 * time.Second
 	// poolHeaderTimeoutGrace bounds the wait for the aborted Do to
 	// unwind after the header timeout cancels it. A transport that
 	// ignores context cancellation (stuck dialer) must not hang doOn
@@ -117,6 +126,14 @@ type poolEntry struct {
 	// prefers warm entries so DNS dials never pay a cold handshake
 	// once the pool is warmed up.
 	warm bool
+	// inflight counts requests currently running on this entry (Do
+	// header wait plus, on success, until the response body closes, so
+	// a long-lived download/stream counts for its whole life). pick()
+	// prefers the least-loaded warm entry instead of blind round-robin
+	// feeding a slow/dead entry its fixed 1/3 of new packets, and the
+	// maintainer never re-probes an entry with live streams (a probe
+	// queued behind a saturated upload used to retire a healthy entry).
+	inflight int
 	// warming guards warmEntry/reprobeEntry so at most one probe runs
 	// per entry at a time.
 	warming bool
@@ -376,7 +393,7 @@ func (p *transportPool) warmEntry(entry *poolEntry) {
 // alive only by probes never spent the budget Xmux rotation assumes.
 func (p *transportPool) reprobeEntry(entry *poolEntry) {
 	p.mu.Lock()
-	if p.closed || p.contextDone() || p.warm == nil || !entry.warm || entry.warming || entry.broken {
+	if p.closed || p.contextDone() || p.warm == nil || !entry.warm || entry.warming || entry.broken || entry.inflight > 0 {
 		p.mu.Unlock()
 		return
 	}
@@ -527,7 +544,7 @@ func (p *transportPool) maintainOnce() {
 			// check) because nothing else exercises it. Among the
 			// idle warm entries only the idlest is probed this
 			// pass (audit 30, see above).
-			if reprobeDue && now.Sub(e.lastUsed) > xmuxMaintainInterval &&
+			if reprobeDue && e.inflight == 0 && now.Sub(e.lastUsed) > xmuxMaintainInterval &&
 				(reprobe == nil || e.lastUsed.Before(reprobe.lastUsed)) {
 				reprobe = e
 			}
@@ -635,7 +652,18 @@ func (p *transportPool) pickLocked() (*poolEntry, bool) {
 	if len(candidates) == 0 {
 		candidates = p.entries
 	}
+	// Least-inflight among the candidates, round-robin as tie-break
+	// (starting the scan at p.next keeps the old even spread when all
+	// entries are idle, which the DNS cold-handshake behaviour relies
+	// on). A slow entry accumulating stuck packet POSTs stops
+	// receiving its blind 1/3 share of new seq numbers.
 	e := candidates[p.next%len(candidates)]
+	for i := 1; i < len(candidates); i++ {
+		c := candidates[(p.next+i)%len(candidates)]
+		if c.inflight < e.inflight {
+			e = c
+		}
+	}
 	p.next++
 	e.requests++
 	e.lastUsed = now
@@ -684,6 +712,10 @@ func (p *transportPool) markBrokenEntry(entry *poolEntry) {
 	p.mu.Lock()
 	entry.broken = true
 	p.mu.Unlock()
+	// Warm a replacement now instead of waiting for the next pick or
+	// the 60 s maintainer tick: after a stall retirement the pool is
+	// down to two entries exactly while an upload is struggling.
+	p.topUpAsync()
 }
 
 // cancelOnCloseBody cancels the Do request context when the response body
@@ -691,11 +723,16 @@ func (p *transportPool) markBrokenEntry(entry *poolEntry) {
 // past the stream's lifetime.
 type cancelOnCloseBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	onClose func()
+	once    sync.Once
 }
 
 func (b *cancelOnCloseBody) Close() error {
 	b.cancel()
+	if b.onClose != nil {
+		b.once.Do(b.onClose)
+	}
 	return b.ReadCloser.Close()
 }
 
@@ -714,11 +751,30 @@ func (p *transportPool) doOn(entry *poolEntry, req *http.Request) (*http.Respons
 	return p.doOnWithTimeout(entry, req, poolHeaderTimeout, poolHeaderTimeoutGrace)
 }
 
+// doOnStream is doOn for the long-lived streams (download GET,
+// stream-up, stream-one): the header wait gets streamHeaderTimeout
+// instead of the 5 s dial bound (see the constant). The dial itself
+// already returned on GotConn, so the longer bound cannot stall it.
+func (p *transportPool) doOnStream(entry *poolEntry, req *http.Request) (*http.Response, error) {
+	return p.doOnWithTimeout(entry, req, streamHeaderTimeout, poolHeaderTimeoutGrace)
+}
+
 // doOnWithTimeout is doOn with explicit header timeout and unwind
 // grace, split out so tests can simulate a transport that ignores
 // cancellation without waiting out the production 5 s + 2 s.
 func (p *transportPool) doOnWithTimeout(entry *poolEntry, req *http.Request, headerTimeout, grace time.Duration) (*http.Response, error) {
 	start := time.Now()
+	p.mu.Lock()
+	entry.inflight++
+	p.mu.Unlock()
+	// releaseInflight runs exactly once: on every error return below,
+	// or from the response body's Close on success (so a long-lived
+	// stream keeps counting against the entry for its whole life).
+	releaseInflight := func() {
+		p.mu.Lock()
+		entry.inflight--
+		p.mu.Unlock()
+	}
 	doCtx, cancel := context.WithCancel(req.Context())
 	type doResult struct {
 		resp *http.Response
@@ -774,14 +830,22 @@ func (p *transportPool) doOnWithTimeout(entry *poolEntry, req *http.Request, hea
 			p.markBrokenLocked(entry)
 			p.mu.Unlock()
 			log.DebugContext(req.Context(), "xhttp: pool entry broken (header timeout), entry: ", entry.id, ", duration: ", duration)
+			releaseInflight()
 			return nil, E.New("xhttp: pool header timeout")
 		}
+		releaseInflight()
 		return nil, result.err
 	}
 	duration := time.Since(start)
 	if result.err != nil {
 		cancel() // Do failed; no body to protect.
-		if req.Context().Err() == nil {
+		releaseInflight()
+		// REFUSED_STREAM is the server declining ONE stream (usually
+		// its concurrent-stream limit), not a dead connection:
+		// retiring the whole entry for it forces a cold handshake and
+		// shrinks the pool exactly when streams are contended. The
+		// caller retries the request on a sibling entry.
+		if req.Context().Err() == nil && !isRefusedStreamError(result.err) {
 			p.mu.Lock()
 			p.markBrokenLocked(entry)
 			p.mu.Unlock()
@@ -794,8 +858,15 @@ func (p *transportPool) doOnWithTimeout(entry *poolEntry, req *http.Request, hea
 	entry.warm = true
 	p.mu.Unlock()
 	log.DebugContext(req.Context(), "xhttp: pool Do finish, entry: ", entry.id, ", duration: ", duration)
-	result.resp.Body = &cancelOnCloseBody{ReadCloser: result.resp.Body, cancel: cancel}
+	result.resp.Body = &cancelOnCloseBody{ReadCloser: result.resp.Body, cancel: cancel, onClose: releaseInflight}
 	return result.resp, nil
+}
+
+// isRefusedStreamError reports whether err is an HTTP/2 REFUSED_STREAM
+// (x/net/http2 surfaces it as a StreamError whose text carries the code
+// name; the stdlib transport wraps it, so match on the text).
+func isRefusedStreamError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "REFUSED_STREAM")
 }
 
 // markBrokenLocked retires an entry so it is never handed out again. The

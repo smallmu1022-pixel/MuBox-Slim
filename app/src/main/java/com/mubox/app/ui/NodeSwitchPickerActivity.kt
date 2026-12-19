@@ -46,7 +46,6 @@ import androidx.lifecycle.lifecycleScope
 import com.mubox.app.R
 import com.mubox.app.model.NodeUi
 import com.mubox.app.repository.ConfigRepository
-import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.repository.setActiveNodeWithResult
 import com.mubox.app.ui.theme.LiquidGlassDialogEffect
 import com.mubox.app.ui.theme.SingBoxTheme
@@ -58,8 +57,8 @@ import kotlinx.coroutines.launch
 /**
  * 通知栏“切换节点”弹窗：透明 Activity，只显示一个居中的节点选择框。
  *
- * 主题跟随系统：内容包在 SingBoxTheme 里，appTheme 默认 SYSTEM，
- * 由 isSystemInDarkTheme 决定深浅色，和主界面同一套主题，不写死深色。
+ * 主题只跟随系统：内容包在 SingBoxTheme 里，由 isSystemInDarkTheme
+ * 决定深浅色，和主界面同一套主题，不写死深色。
  * 点某个节点后走 ConfigRepository.setActiveNodeWithResult 完整选择事务
  * （授权 + 重新生成配置 + 热切或重启，和节点列表里点选同一条路），
  * 切完 Toast 提示并关闭。
@@ -69,9 +68,7 @@ class NodeSwitchPickerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val settingsRepository = remember { SettingsRepository.getInstance(this) }
-            val settings by settingsRepository.settings.collectAsStateWithLifecycle()
-            SingBoxTheme(appTheme = settings.appTheme) {
+            SingBoxTheme {
                 NodeSwitchPickerDialog(
                     onDismiss = { finish() },
                     onSwitch = { node -> switchToNode(node) }

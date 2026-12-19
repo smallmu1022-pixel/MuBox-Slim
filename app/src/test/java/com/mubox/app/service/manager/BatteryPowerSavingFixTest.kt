@@ -7,7 +7,9 @@ import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.ipc.persistenceKey
 import com.mubox.app.ipc.readinessHeartbeatIntervalMs
 import com.mubox.app.service.ServiceState
+import com.mubox.app.utils.perf.FD_FULL_SAMPLE_INTERVAL_MS
 import com.mubox.app.utils.perf.FdPressureLevel
+import com.mubox.app.utils.perf.shouldPersistFdFullSample
 import com.mubox.app.utils.perf.evaluateFdPressure
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -108,6 +110,14 @@ class BatteryPowerSavingFixTest {
         assertEquals(FdPressureLevel.EMERGENCY, emergency.level)
         assertEquals(1_000L, emergency.sampleIntervalMs)
         assertTrue(emergency.shouldRecover)
+    }
+
+    @Test
+    fun fdFullSampleCsvSlowedToFiveMinutesAndStopsInPowerSavingNormal() {
+        // 全量采样写 CSV 60s -> 5min；OBSERVE 以上 1s 压力采样不变（上测）。
+        assertEquals(5 * 60_000L, FD_FULL_SAMPLE_INTERVAL_MS)
+        assertFalse(shouldPersistFdFullSample(FdPressureLevel.NORMAL, true, false))
+        assertTrue(shouldPersistFdFullSample(FdPressureLevel.WARNING, true, false))
     }
 
     @Test

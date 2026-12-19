@@ -29,6 +29,7 @@ package v2rayxhttp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
@@ -36,6 +37,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -188,6 +190,11 @@ type Client struct {
 	// uplinkMethod is the normalized upload HTTP method (POST by
 	// default), validated in NewClient.
 	uplinkMethod string
+	// alpn is the effective ALPN list ("h2", "http/1.1", ...), recorded
+	// for the per-dial log line: an http/1.1-only node turns packet-up
+	// concurrency into a connection storm, and that must be visible in
+	// the device log instead of guessed at.
+	alpn string
 	padding      intRange
 	// httpClient is the pooled upload/main transport (full Xmux, pool.go):
 	// up to 3 H2 connections, retired per-entry on failure, so a transport
@@ -218,6 +225,43 @@ type Client struct {
 	browserOnce sync.Once
 	browserUA   string
 	browserUACH string
+	// learnedMaxPost is the packet-size cap learned from a 413
+	// answer on this Client (0 = nothing learned). It only ever
+	// shrinks, and later packet-up connections start at
+	// min(configured, learned) so a server whose
+	// scMaxEachPostBytes is below the configured value is not
+	// re-probed at the failing size on every connection.
+	learnedMaxPost atomic.Int64
+}
+
+// notePacketTooLarge records a packet-size cap learned from a 413.
+func (c *Client) notePacketTooLarge(capBytes int) {
+	if capBytes <= 0 {
+		return
+	}
+	for {
+		current := c.learnedMaxPost.Load()
+		if current != 0 && current <= int64(capBytes) {
+			return
+		}
+		if c.learnedMaxPost.CompareAndSwap(current, int64(capBytes)) {
+			return
+		}
+	}
+}
+
+// effectivePacketPostBytes resolves the chunk cap for a new
+// packet-up connection: the configured scMaxEachPostBytes (or the
+// Xray default when unset), lowered to the learned cap when a
+// previous connection proved the server accepts less.
+func (c *Client) effectivePacketPostBytes(configured int) int {
+	if configured <= 0 {
+		configured = defaultPacketPostBytes
+	}
+	if learned := c.learnedMaxPost.Load(); learned > 0 && learned < int64(configured) {
+		return int(learned)
+	}
+	return configured
 }
 
 // isRealityConfig reports whether the TLS config is a REALITY client
@@ -433,12 +477,14 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			}
 			tlsDialer := tls.NewDialer(dialer, tlsCfg)
 			if hasH2(tlsCfg.NextProtos()) {
-				// The initial flow-control window is Go's http2 default
-				// (4 MiB per stream, 1 GiB per connection): x/net/http2 does
-				// not expose initial SETTINGS as a settable field, and the
-				// default was already ruled out as a bottleneck (4 MiB at
-				// 250 ms RTT admits ~16 MB/s, far above the 27 kB/s observed
-				// on device). ReadIdleTimeout is the part that matters here:
+				// Go's http2 default initial window (4 MiB per stream,
+				// 1 GiB per connection) is the window WE advertise to the
+				// server: it bounds download, not upload. Upload is
+				// bounded by the server's advertised window and its
+				// WINDOW_UPDATE cadence, which the client cannot set —
+				// packet-up's many concurrent POSTs are what aggregate
+				// past a small per-stream server window. ReadIdleTimeout
+				// is the part that matters here:
 				// it makes the transport ping an idle connection and close
 				// it when the peer is gone, so a download stream killed by
 				// a network switch surfaces as an error and the outbound
@@ -452,13 +498,20 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 				// seconds) tunes the ping interval: 0 keeps the 90 s
 				// default, a negative value disables the ping
 				// (x/net/http2: ReadIdleTimeout 0 means no health-check
-				// ping is sent), and a positive value is used as-is.
+				// ping is sent), and a positive value is used with a
+				// 15 s floor: a subscription value of a few seconds makes
+				// the ping itself time out on a congested chain and
+				// kills every stream on the entry.
 				readIdleTimeout := 90 * time.Second
 				switch {
 				case options.HKeepAlivePeriod < 0:
 					readIdleTimeout = 0
 				case options.HKeepAlivePeriod > 0:
-					readIdleTimeout = time.Duration(options.HKeepAlivePeriod) * time.Second
+					secs := options.HKeepAlivePeriod
+					if secs < 15 {
+						secs = 15
+					}
+					readIdleTimeout = time.Duration(secs) * time.Second
 				}
 				return &http2.Transport{
 					DialTLSContext: func(dialCtx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
@@ -479,6 +532,10 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		}
 	}
 	newRoundTripper := newRoundTripperFor(tlsConfig)
+	alpn := "http/1.1"
+	if tlsConfig != nil && len(tlsConfig.NextProtos()) > 0 {
+		alpn = strings.Join(tlsConfig.NextProtos(), ",")
+	}
 
 	// DownloadSettings: a separate download pool when present, so the
 	// stream-up download stream runs on its own transport (Xray
@@ -570,6 +627,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		mode:               mode,
 		options:            options,
 		uplinkMethod:       uplinkMethod,
+		alpn:               alpn,
 		padding:            padding,
 		downloadPath:       downloadPath,
 		downloadHeaders:    downloadHeaders,
@@ -750,7 +808,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	// instead, so it is recorded on every dial including the first one
 	// captured in the log.
 	start := time.Now()
-	log.DebugContext(ctx, "xhttp: dial start, effective mode: ", c.mode, " (configured: ", c.options.Mode, ")")
+	log.DebugContext(ctx, "xhttp: dial start, effective mode: ", c.mode, " (configured: ", c.options.Mode, "), alpn: ", c.alpn, ", uplink placement: ", c.uplinkDataPlacement())
 	var conn net.Conn
 	var dialErr error
 	// Retry once on transport errors: a dead H2 connection fails the
@@ -1256,9 +1314,11 @@ func (c *Client) buildRequestWith(method, rawURL string, body io.Reader, isDownl
 // runs before the meta, matching Xray's Fill*Request order.
 func (c *Client) buildRequestWithMeta(method, rawURL string, body io.Reader, isDownload bool, baseHeaders http.Header, host, sessionID, seqStr string, withSeq bool) (*http.Request, error) {
 	// http.NewRequest is used (instead of a literal &http.Request) so
-	// ContentLength is set correctly for sized bodies such as the
-	// *bytes.Reader used by packet-up POSTs; a streaming body (io.Pipe)
-	// keeps an unknown length and is sent chunked / streamed.
+	// ContentLength is set correctly for sized bodies; a streaming body
+	// (io.Pipe) keeps an unknown length and is sent chunked / streamed.
+	// Packet-up POSTs wrap their payload in progressReader, which hides
+	// the size from NewRequest, so postPacket sets ContentLength (and
+	// GetBody) explicitly after building the request.
 	request, err := http.NewRequest(method, rawURL, body)
 	if err != nil {
 		return nil, E.Cause(err, "parse xhttp session url")
@@ -1312,12 +1372,42 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 	setIfAbsent("DNT", "1")
 }
 
+// Packet POST bounds. The stall watchdog is the real bound; the
+// absolute cap only stops a trickling-but-never-finishing attempt.
+const (
+	// packetStallTimeout: no upload-body consumption for this long
+	// after the connection is established means a dead/saturated link.
+	packetStallTimeout = 15 * time.Second
+	// packetConnectGrace: before GotConn / first body read, a cold
+	// chain handshake (airport front + Reality/TLS) may legitimately
+	// take far longer than the stall timeout; only past this grace is
+	// the attempt treated as stalled.
+	packetConnectGrace = 45 * time.Second
+	// packetHeaderAfterEOFTimeout: once the transport has consumed the
+	// whole body, the server may still delay its response while the
+	// packet waits in the reorder buffer or the destination drains.
+	// That wait gets its own generous bound instead of inheriting the
+	// 15 s stall timeout (which used to kill fully-uploaded packets
+	// and re-send them under the same seq).
+	packetHeaderAfterEOFTimeout = 60 * time.Second
+)
+
+var (
+	errPacketStall           = errors.New("xhttp: packet upload stalled (no progress)")
+	errPacketAbsoluteTimeout = errors.New("xhttp: packet upload absolute timeout")
+)
+
 // postPacket sends one packet-up upload POST for the given sequence number and
 // discards the (empty) response body. A non-200 status or a transport error
 // is returned so the packet writer can retry instead of dropping the packet.
-// Attempts are bounded by a stall watchdog (no upload progress for
-// 15 s) plus a 5-minute absolute cap, not a fixed duration: a slow but
-// progressing upload must not be killed.
+// Attempts are bounded by a progress watchdog (see the constants above)
+// plus a 5-minute absolute cap, not a fixed duration: a slow but
+// progressing upload must not be killed. A watchdog/absolute cancel
+// retires the pool entry it ran on — without that, the cancelled
+// request context masked the dead entry from the pool's broken-entry
+// accounting and the entry kept receiving its round-robin share of
+// packets, each stalling a full watchdog period (head-of-line seq
+// blocking on the server).
 //
 // The payload placement follows Xray's FillPacketRequest: "body" (and
 // "auto", which Xray treats as body) sends the payload as the request
@@ -1328,6 +1418,7 @@ func (c *Client) applyDefaultBrowserHeaders(request *http.Request) {
 // cookie). Header / cookie placement only exists for packet-up, and
 // postPacket is only called from the packet-up path.
 func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, payload []byte) error {
+	start := time.Now()
 	placement := c.uplinkDataPlacement()
 	// Header/cookie placement has no body to count progress on; scale
 	// its bound by payload size at a pessimistic 32 KiB/s floor.
@@ -1335,16 +1426,18 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 	if placement == placementHeader || placement == placementCookie {
 		absolute = 10*time.Second + time.Duration(len(payload)/(32<<10))*time.Second
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, absolute)
-	defer cancel()
+	reqCtx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
+	absoluteTimer := time.AfterFunc(absolute, func() { cancelCause(errPacketAbsoluteTimeout) })
+	defer absoluteTimer.Stop()
 	var body io.Reader
+	var progress *progressReader
 	if placement == placementHeader || placement == placementCookie {
 		body = nil
 	} else {
-		progress := &progressReader{reader: bytes.NewReader(payload)}
-		progress.lastProgress.Store(time.Now().UnixNano())
+		progress = &progressReader{reader: bytes.NewReader(payload)}
 		body = progress
-		go stallWatchdog(reqCtx, cancel, progress)
+		go stallWatchdog(reqCtx, func() { cancelCause(errPacketStall) }, progress)
 	}
 	request, err := c.buildRequestWithMeta(c.uplinkHTTPMethod(), c.sessionURL(sessionID, seq, true), body, false, c.headers, c.host, sessionID, formatSeq(seq), true)
 	if err != nil {
@@ -1352,49 +1445,127 @@ func (c *Client) postPacket(ctx context.Context, sessionID string, seq int64, pa
 	}
 	if placement == placementHeader || placement == placementCookie {
 		c.applyUplinkPayload(request, payload, placement)
+	} else {
+		// progressReader hides the payload size from http.NewRequest,
+		// which would otherwise send the POST with unknown length
+		// (chunked / no content-length). Restore the exact length the
+		// plain *bytes.Reader used to produce, plus GetBody so the
+		// transport can replay the body on a fresh stream if needed.
+		request.ContentLength = int64(len(payload))
+		request.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(payload)), nil
+		}
+		trace := &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { progress.markConnected() },
+		}
+		reqCtx = httptrace.WithClientTrace(reqCtx, trace)
 	}
 	request = request.WithContext(reqCtx)
-	// postPacket is a fire-and-forget upload: no long-lived stream is
-	// kept, so the entry it used needs no per-entry error binding.
-	resp, _, err := c.httpClient.DoWithHeaderTimeout(request, packetPostHeaderTimeout)
+	resp, entry, err := c.httpClient.DoWithHeaderTimeout(request, packetPostHeaderTimeout)
 	if err != nil {
+		// Our own watchdog/absolute cancel (not the caller's ctx):
+		// the entry is dead or saturated — retire it so the retry and
+		// later packets land on a sibling, and report the real cause
+		// instead of a bare context.Canceled.
+		if cause := context.Cause(reqCtx); ctx.Err() == nil &&
+			(errors.Is(cause, errPacketStall) || errors.Is(cause, errPacketAbsoluteTimeout)) {
+			c.httpClient.markBrokenEntry(entry)
+			entryID := -1
+			if entry != nil {
+				entryID = entry.id
+			}
+			log.DebugContext(ctx, "xhttp: packet post watchdog cancel, seq: ", seq, ", bytes: ", len(payload), ", entry: ", entryID, ", duration: ", time.Since(start), ", cause: ", cause)
+			return cause
+		}
 		return E.Cause(err, "xhttp upload packet")
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return E.New("xhttp: unexpected upload packet status: ", resp.Status)
+		log.DebugContext(ctx, "xhttp: packet post status, seq: ", seq, ", bytes: ", len(payload), ", entry: ", entry.id, ", duration: ", time.Since(start), ", status: ", resp.Status)
+		return &packetStatusError{status: resp.StatusCode, text: resp.Status}
 	}
+	log.DebugContext(ctx, "xhttp: packet post finish, seq: ", seq, ", bytes: ", len(payload), ", entry: ", entry.id, ", duration: ", time.Since(start))
 	return nil
 }
 
+// progressReader tracks transport consumption of a packet body for the
+// stall watchdog: when consumption started (GotConn or first Read),
+// the last byte movement, and body EOF. EOF is the phase change the
+// old watchdog missed: after EOF there is no more progress to measure,
+// and the wait for response headers is a different bound.
 type progressReader struct {
 	reader       io.Reader
 	lastProgress atomic.Int64
+	started      atomic.Bool
+	eof          atomic.Bool
+	eofAt        atomic.Int64
+}
+
+func (r *progressReader) markConnected() {
+	r.lastProgress.Store(time.Now().UnixNano())
+	r.started.Store(true)
 }
 
 func (r *progressReader) Read(p []byte) (int, error) {
 	n, err := r.reader.Read(p)
 	if n > 0 {
 		r.lastProgress.Store(time.Now().UnixNano())
+		r.started.Store(true)
+	}
+	if err == io.EOF {
+		r.eofAt.Store(time.Now().UnixNano())
+		r.eof.Store(true)
 	}
 	return n, err
 }
 
-// stallWatchdog cancels the request only when the transport stops
-// consuming upload bytes for 15 s (dead link), never merely because
-// the upload is slow.
-func stallWatchdog(ctx context.Context, cancel context.CancelFunc, progress *progressReader) {
-	ticker := time.NewTicker(time.Second)
+// stallWatchdog cancels the request when the upload truly stalls:
+// no connection/first-read within the connect grace, no body
+// consumption for the stall timeout once started, or no response
+// headers within the after-EOF grace. A slow but progressing upload
+// is never cancelled merely for being slow.
+func stallWatchdog(ctx context.Context, cancel func(), progress *progressReader) {
+	stallWatchdogWithTimeouts(ctx, cancel, progress, packetConnectGrace, packetStallTimeout, packetHeaderAfterEOFTimeout)
+}
+
+func stallWatchdogWithTimeouts(ctx context.Context, cancel func(), progress *progressReader, connectGrace, stallTimeout, headerGrace time.Duration) {
+	start := time.Now()
+	// Tick at most once a second in production (dozens of concurrent
+	// packet watchdogs must not become a wakeup source); scale down
+	// only when a caller passes sub-second bounds (tests).
+	interval := time.Second
+	for _, bound := range []time.Duration{connectGrace, stallTimeout, headerGrace} {
+		if bound/4 < interval {
+			interval = bound / 4
+		}
+	}
+	if interval < 5*time.Millisecond {
+		interval = 5 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if now.UnixNano()-progress.lastProgress.Load() > int64(15*time.Second) {
-				cancel()
-				return
+			switch {
+			case progress.eof.Load():
+				if now.UnixNano()-progress.eofAt.Load() > int64(headerGrace) {
+					cancel()
+					return
+				}
+			case !progress.started.Load():
+				if now.Sub(start) > connectGrace {
+					cancel()
+					return
+				}
+			default:
+				if now.UnixNano()-progress.lastProgress.Load() > int64(stallTimeout) {
+					cancel()
+					return
+				}
 			}
 		}
 	}

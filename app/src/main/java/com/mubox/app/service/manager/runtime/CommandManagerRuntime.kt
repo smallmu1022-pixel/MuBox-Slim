@@ -392,12 +392,16 @@ internal fun CommandManager.createClientHandler(
         channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         trafficStatusGate.runIfActive {
             try {
+                val nowMs = SystemClock.elapsedRealtime()
                 val snapshot = trafficMonitor.updateTotals(
                     uploadTotal = message.uplinkTotal,
                     downloadTotal = message.downlinkTotal,
-                    sampleTimeMs = SystemClock.elapsedRealtime()
+                    sampleTimeMs = nowMs
                 )
+                // 总量（含 direct）只给自动切换隔离；通知速率走代理聚合，
+                // 无连接事件时也按 STATUS 节拍差分衰减到 0。
                 callbacks?.onTrafficUpdate(snapshot)
+                callbacks?.onProxyTrafficUpdate(proxyTrafficSpeedTracker.snapshot(nowMs))
             } catch (e: Exception) {
                 Log.e(CommandManager.TAG, "writeStatus callback error", e)
             }
@@ -429,7 +433,10 @@ internal fun CommandManager.createClientHandler(
             if (!events.reset && eventData.isEmpty()) return
             val runtimeMappings = NodeProtectionStore.runtimeMappings()
             recordDirectIncidents(eventData)
-            if (events.reset) connectionTrafficAttributor.clear()
+            if (events.reset) {
+                connectionTrafficAttributor.clear()
+                proxyTrafficSpeedTracker.reset()
+            }
             recordApplicationRouteTrace(eventData, runtimeMappings)
             enforceConnectionStormGuard(
                 connectionStormGuard.observe(
@@ -645,11 +652,22 @@ internal fun CommandManager.recordAttributedTraffic(records: List<AttributedConn
         // 应用自己发起的探测流量（测速、出口 IP 查询）不计入总数和分应用；
         // 包名拿不到（未归属）的记录照常记。
         if (record.packageName == context.packageName) return@forEach
+        // 通知代理速率：只计 PROXY、只计一次（链式双 target 不重复），
+        // DIRECT/UNKNOWN 不计，与 addRouteTraffic 今日代理流量同口径。
+        if (record.route == AppTrafficRoute.PROXY) {
+            proxyTrafficSpeedTracker.addProxyDelta(record.uploadDelta, record.downloadDelta)
+        }
         val targets = record.targets.ifEmpty {
             setOf(
                 RuntimeNodeRef(
-                    nodeId = TrafficRepository.UNATTRIBUTED_NODE_ID,
-                    nodeName = context.getString(R.string.traffic_unattributed)
+                    nodeId = TrafficRepository.fallbackNodeId(record.route),
+                    nodeName = context.getString(
+                        if (record.route == AppTrafficRoute.DIRECT) {
+                            R.string.traffic_direct
+                        } else {
+                            R.string.traffic_unattributed
+                        }
+                    )
                 )
             )
         }

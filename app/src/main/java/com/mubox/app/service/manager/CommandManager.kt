@@ -10,6 +10,7 @@ import com.mubox.app.core.SelectorManager
 import com.mubox.app.ipc.SingBoxIpcHub
 import com.mubox.app.repository.LogRepository
 import com.mubox.app.service.notification.VpnNotificationManager
+import com.mubox.app.service.network.ProxyTrafficSpeedTracker
 import com.mubox.app.service.network.TrafficMonitor
 import io.nekohasekai.libbox.*
 import kotlinx.coroutines.*
@@ -76,7 +77,7 @@ class CommandManager(
         // 热替换失败不设放弃上限：退避封顶后持续重试，直到
         // applied == isPowerSavingMode 或会话结束。旧实现 3 次失败
         // 放弃且同标志早退，间隔永远停在错误档位。
-        internal const val POWER_SAVING_REBUILD_RETRY_MAX_DELAY_MS = 30_000L
+        internal const val POWER_SAVING_REBUILD_RETRY_MAX_DELAY_MS = 5 * 60_000L
 
         internal fun shouldSchedulePowerSavingRebuild(
             appliedMode: Boolean?,
@@ -87,8 +88,11 @@ class CommandManager(
         ): Boolean = sessionActive && !controlRecoveryStopped && !hasFdProvider &&
             appliedMode != targetMode
 
+        // 连续失败指数退避 500ms→…→封顶 5 分钟一试，不放弃（applied==最新
+        // 标志或会话结束才停）；成功/标志翻转时 attempt 清零恢复快重试，
+        // 退出省电不被长退避拖住。
         internal fun powerSavingRebuildRetryDelayMs(attempt: Int): Long {
-            val shift = (attempt - 1).coerceIn(0, 6)
+            val shift = (attempt - 1).coerceIn(0, 10)
             return minOf(500L * (1L shl shift), POWER_SAVING_REBUILD_RETRY_MAX_DELAY_MS)
         }
 
@@ -270,7 +274,8 @@ class CommandManager(
         }
         // commandFdProvider != null 是 Root 模式：其通道走 FD 并行建连未经
         // 验证，且 Root 侧目前不接省电回调；保持旧行为（下次重连生效），
-        // 不在这里冒险。VPN/Proxy 本地通道 commandFdProvider 恒为 null。
+        // 不在这里冒险。VPN 本地通道 commandFdProvider 恒为 null；
+        // ProxyOnly 不用 CommandManager，不在此路径内。
         if (!shouldSchedule) return
         serviceScope.launch(Dispatchers.IO) { rebuildBaseClientsForPowerSaving() }
     }
@@ -286,6 +291,7 @@ class CommandManager(
     internal suspend fun rebuildBaseClientsForPowerSaving() {
         baseClientRebuildMutex.withLock {
             var attempt = 0
+            var attemptTarget: Boolean? = null
             while (true) {
                 val plan = synchronized(runtimeAccess) {
                     val generation = activeCommandSessionGeneration
@@ -299,6 +305,11 @@ class CommandManager(
                     generation to target
                 } ?: return
                 val (generation, target) = plan
+                // 标志翻转（尤其退出省电）恢复快重试，不继承旧目标的长退避。
+                if (attemptTarget != target) {
+                    attempt = 0
+                    attemptTarget = target
+                }
                 attempt += 1
                 val createdClients = mutableListOf<CommandClient>()
                 try {
@@ -364,6 +375,7 @@ class CommandManager(
                         createdClients.forEach { client -> runCatching { client.disconnect() } }
                         Log.i(TAG, "Discarded stale base client rebuild generation=$generation")
                         attempt = 0
+                        attemptTarget = null
                         continue
                     }
                     SelectorManager.updateCommandClient(statusClient)
@@ -379,6 +391,7 @@ class CommandManager(
                             "connections=${connectionsIntervalNs(target) / 1_000_000L}ms)"
                     )
                     attempt = 0
+                    attemptTarget = null
                     // 循环复查：重建期间标志位又翻转时按最新目标再换一轮。
                 } catch (error: CancellationException) {
                     createdClients.forEach { client -> runCatching { client.disconnect() } }
@@ -392,8 +405,19 @@ class CommandManager(
                         error
                     )
                     // 不放弃：退避封顶持续重试，直到 applied == 目标
-                    // 或会话结束（plan 为 null 时循环自然退出）。
-                    delay(powerSavingRebuildRetryDelayMs(attempt))
+                    // 或会话结束（plan 为 null 时循环自然退出）。退避分片
+                    // 等待：标志翻转（尤其退出省电）1 秒内打断长退避，
+                    // 回循环头按新目标快重试，不被封顶 5 分钟拖住。
+                    var remainingMs = powerSavingRebuildRetryDelayMs(attempt)
+                    while (remainingMs > 0L) {
+                        val sliceMs = minOf(remainingMs, 1_000L)
+                        delay(sliceMs)
+                        remainingMs -= sliceMs
+                        val flipped = synchronized(runtimeAccess) {
+                            isPowerSavingMode != target
+                        }
+                        if (flipped) break
+                    }
                 }
             }
         }
@@ -491,6 +515,7 @@ class CommandManager(
         internal set
 
     internal val trafficMonitor = TrafficMonitor()
+    internal val proxyTrafficSpeedTracker = ProxyTrafficSpeedTracker()
     internal val connectionTrafficAttributor = ConnectionTrafficAttributor()
     internal val connectionStormGuard = ConnectionStormGuard()
     internal val connectionIncidentHistory = ConnectionIncidentHistory(context)
@@ -510,7 +535,10 @@ class CommandManager(
         fun onGroupSelectionChanged(groupTag: String, selectedTag: String) {}
         fun onRuntimeNodeChanged(nodeName: String) {}
         fun onChainLabelChanged(label: String) {}
+        /** CommandStatus 全连接总量（含 direct）：只给自动切换隔离用，不写通知速率。 */
         fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {}
+        /** route==PROXY delta 聚合的代理速率：通知 currentUpload/DownloadSpeed 只写这个。 */
+        fun onProxyTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {}
         fun onControlChannelHealth(ready: Boolean) {}
         fun onControlChannelRecoveryRequired(reason: String) {}
         fun onServiceStop(): Unit
@@ -702,6 +730,7 @@ class CommandManager(
     ): Result<Unit> = runCatching {
         check(isCommandSessionActive(generation)) { "Command runtime changed before client startup" }
         trafficMonitor.reset()
+        proxyTrafficSpeedTracker.reset()
         connectionStormGuard.clear()
         trafficStatusGate.start()
         val statusHandler = createClientHandler(generation, BaseCommandChannel.STATUS)
@@ -882,6 +911,7 @@ class CommandManager(
     fun stopTrafficUpdatesAndWait() {
         trafficStatusGate.stopAndWait()
         trafficMonitor.reset()
+        proxyTrafficSpeedTracker.reset()
     }
 
     internal suspend fun waitForPortRelease(port: Int, timeoutMs: Long): Boolean {

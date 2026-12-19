@@ -11,6 +11,7 @@ import com.mubox.app.model.AppSettings
 import com.mubox.app.model.CustomRule
 import com.mubox.app.model.DefaultRule
 import com.mubox.app.model.DnsStrategy
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.ExportData
@@ -306,6 +307,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setAppTheme(value) }
     }
 
+    fun setAppGradientTheme(value: AppGradientTheme) {
+        viewModelScope.launch { repository.setAppGradientTheme(value) }
+    }
 
     fun setAppLanguage(value: AppLanguage) {
         viewModelScope.launch { repository.setAppLanguage(value) }

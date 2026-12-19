@@ -182,6 +182,11 @@
         <receiver
             android:name=".lifecycle.AppLifecycleObserver$KillProcessReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".service.manager.PowerSavingAlarmReceiver"
+            android:exported="false"
+            android:process=":bg" />
     </application>
 
 </manifest>

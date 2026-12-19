@@ -2,7 +2,9 @@
 
 package com.mubox.app.service
 
+import android.app.AlarmManager
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -18,6 +20,7 @@ import com.mubox.app.model.Outbound
 import com.mubox.app.model.SingBoxConfig
 import com.mubox.app.repository.*
 import com.mubox.app.service.manager.BackgroundPowerManager
+import com.mubox.app.service.manager.PowerSavingAlarmReceiver
 import com.mubox.app.service.manager.CommandManager
 import com.mubox.app.service.manager.CoreManager
 import com.mubox.app.service.manager.ForeignVpnMonitor
@@ -117,7 +120,39 @@ class SingBoxService : VpnService() {
     }
 
     internal val backgroundPowerManager: BackgroundPowerManager by lazy {
-        BackgroundPowerManager(serviceScope)
+        BackgroundPowerManager(serviceScope) { triggerAtElapsedMs, generation ->
+            schedulePowerSavingAlarm(triggerAtElapsedMs, generation)
+        }
+    }
+
+    // 省电进入 alarm 兜底（:bg 进程 receiver，与主进程 kill alarm
+    // requestCode 19527 分离；setAndAllowWhileIdle 非精确唤醒补判）。
+    private fun schedulePowerSavingAlarm(triggerAtElapsedMs: Long?, generation: Long) {
+        runCatching {
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                ?: return
+            val intent = Intent(this, PowerSavingAlarmReceiver::class.java).apply {
+                action = BackgroundPowerManager.ACTION_POWER_SAVING_CHECK
+                putExtra(BackgroundPowerManager.EXTRA_ALARM_GENERATION, generation)
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                this,
+                POWER_SAVING_ALARM_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (triggerAtElapsedMs == null) {
+                alarmManager.cancel(pendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsedMs,
+                    pendingIntent
+                )
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "[PowerSaving] alarm schedule failed: ${e.message}")
+        }
     }
 
     @Volatile
@@ -368,7 +403,7 @@ class SingBoxService : VpnService() {
 
     internal val recentConnectionIds: List<String> get() = commandManager.recentConnectionIds
 
-    // 速度计算使用 sing-box CommandStatus 的真实代理流量
+    // 通知速率只算代理：route==PROXY 连接 delta 聚合差分（CommandStatus 总量含 direct，只供自动切换隔离）
     @Volatile internal var showNotificationSpeed: Boolean = true
 
     internal var currentUploadSpeed: Long = 0L
@@ -482,6 +517,7 @@ class SingBoxService : VpnService() {
         val ACTION_HOT_RELOAD = ServiceStateHolder.ACTION_HOT_RELOAD
 
         val ACTION_FULL_RESTART = ServiceStateHolder.ACTION_FULL_RESTART
+        const val POWER_SAVING_ALARM_REQUEST_CODE = 19528
 
         val EXTRA_CONFIG_PATH = ServiceStateHolder.EXTRA_CONFIG_PATH
 
@@ -665,6 +701,12 @@ class SingBoxService : VpnService() {
                 mainConcreteTags.any { mainTag ->
                     UrlTestTagMatcher.normalizeTag(tag) == UrlTestTagMatcher.normalizeTag(mainTag)
                 }
+            } == true || detourTag?.let { tag ->
+                // 主出口 detour 链（前置成员/组）失败是主路径失败，
+                // 不是单节点分流失败，不走单节点异常通知。
+                resolveMainPathTags(currentTag, config).any { mainTag ->
+                    UrlTestTagMatcher.normalizeTag(tag) == UrlTestTagMatcher.normalizeTag(mainTag)
+                }
             } == true
 
             return when {
@@ -696,7 +738,12 @@ class SingBoxService : VpnService() {
             val outbound = config.outbounds.orEmpty().firstOrNull { it.tag == detourTag } ?: return true
             val outboundType = outbound.type.trim().lowercase()
             if (outboundType == "selector" || outboundType == "urltest" || outboundType == "url-test") {
-                return false
+                // detour-auto 组本身在主出口 detour 链上时是主路径失败；
+                // 其它组（如路由组）仍不算主出口失败。
+                val current = currentProxyTag?.trim()?.takeIf { it.isNotBlank() } ?: return false
+                return resolveMainPathTags(current, config).any { tag ->
+                    UrlTestTagMatcher.normalizeTag(tag) == UrlTestTagMatcher.normalizeTag(detourTag)
+                }
             }
             val currentTag = currentProxyTag?.trim()?.takeIf { it.isNotBlank() } ?: return true
             val mainConcreteTags = resolveMainConcreteOutboundTags(currentTag, config)
@@ -714,9 +761,77 @@ class SingBoxService : VpnService() {
             val normalizedFailure = UrlTestTagMatcher.normalizeTag(failureTag.trim())
             if (normalizedFailure == "proxy") return true
             if (normalizedFailure.isBlank() || currentProxyTag.isNullOrBlank()) return true
-            return resolveMainConcreteOutboundTags(currentProxyTag, config).any { tag ->
+            // 主路径 = 出口 concrete + 其 detour 链（单选前置 / detour-auto
+            // 组及其成员，递归成员 detour）。旧实现只认出口，前置失败落到
+            // app_route_failure 被 storm guard 关连接 + 单节点通知循环。
+            return resolveMainPathTags(currentProxyTag, config).any { tag ->
                 UrlTestTagMatcher.normalizeTag(tag) == normalizedFailure
             }
+        }
+
+        internal data class DetourSwitchPlan(
+            val groupTag: String,
+            val memberTags: List<String>,
+            val failedTag: String
+        ) {
+            /** 下一个可尝试前置：第一个非失败成员；无则 null。 */
+            fun targetTag(): String? = memberTags.firstOrNull { member ->
+                UrlTestTagMatcher.normalizeTag(member) !=
+                    UrlTestTagMatcher.normalizeTag(failedTag)
+            }
+        }
+
+        /**
+         * 失败 tag 落在主出口 detour-auto 组成员（或组本身）上时给出切换
+         * 计划；单选前置无组可切返回 null（走主节点失败处置，不关连接）。
+         */
+        internal fun resolveDetourSwitchPlan(
+            failureTag: String,
+            currentProxyTag: String?,
+            config: SingBoxConfig
+        ): DetourSwitchPlan? {
+            val failed = failureTag.trim().takeIf { it.isNotBlank() } ?: return null
+            val current = currentProxyTag?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val byTag = config.outbounds.orEmpty().associateBy { it.tag }
+            val exitTag = resolveConcreteOutboundTag(current, config) ?: return null
+            val detourTag = byTag[exitTag]?.detour?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val group = byTag[detourTag] ?: return null
+            if (group.type.trim().lowercase() !in setOf("urltest", "url-test")) return null
+            val members = group.outbounds.orEmpty()
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (members.size < 2) return null
+            val normalizedFailed = UrlTestTagMatcher.normalizeTag(failed)
+            val failedMember = members.firstOrNull { member ->
+                UrlTestTagMatcher.normalizeTag(member) == normalizedFailed
+            }
+            return when {
+                failedMember != null -> DetourSwitchPlan(detourTag, members, failedMember)
+                UrlTestTagMatcher.normalizeTag(detourTag) == normalizedFailed ->
+                    DetourSwitchPlan(detourTag, members, failed)
+                else -> null
+            }
+        }
+
+        /** 主路径全部 tag：出口 concrete + detour 链递归（组展开成员）。 */
+        internal fun resolveMainPathTags(
+            currentProxyTag: String?,
+            config: SingBoxConfig
+        ): List<String> {
+            val byTag = config.outbounds.orEmpty().associateBy { it.tag }
+            val result = mutableListOf<String>()
+            val visited = mutableSetOf<String>()
+            fun add(tag: String?) {
+                val value = tag?.trim()?.takeIf { it.isNotBlank() } ?: return
+                if (!visited.add(UrlTestTagMatcher.normalizeTag(value))) return
+                result.add(value)
+                val outbound = byTag[value] ?: return
+                // 组：成员都在主路径上，成员 detour 继续递归。
+                outbound.outbounds.orEmpty().forEach(::add)
+                add(outbound.detour)
+            }
+            add(resolveConcreteOutboundTag(currentProxyTag, config))
+            add(resolveConcreteOutboundTag("PROXY", config))
+            return result
         }
 
         private fun resolveDnsSignalDetourTag(dnsServerTag: String?, config: SingBoxConfig): String? {

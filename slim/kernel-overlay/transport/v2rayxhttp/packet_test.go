@@ -1,6 +1,7 @@
 package v2rayxhttp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -506,13 +507,18 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 		wantMaxPost  int
 		wantInterval time.Duration
 		wantBuffered int
+		wantInFlight int
 		wantBudget   int
 	}{
-		{"defaults", 0, 0, 0, 1 << 20, 30 * time.Millisecond, 30, 30 << 20},
-		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 1 << 20},
-		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, maxPacketBufferedBytes},
-		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, maxPacketBufferedBytes},
-		{"extreme", 1 << 30, time.Hour, 1 << 30, maxPacketPostBytes, maxPacketInterval, maxBufferedPostsCap, maxPacketBufferedBytes},
+		// maxInFlight holds back a reorder reserve (~1/8, cap 4) for
+		// buffered >= 8; small configs keep every slot.
+		// Default maxPost is the Xray decimal 1 MB (1000000), not
+		// 1 MiB: a default-configured server 413s a 1048576 packet.
+		{"defaults", 0, 0, 0, 1000000, 30 * time.Millisecond, 30, 27, 30000000},
+		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 14, 1 << 20},
+		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, 7, maxPacketBufferedBytes},
+		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, 27, maxPacketBufferedBytes},
+		{"extreme", 1 << 30, time.Hour, 1 << 30, maxPacketPostBytes, maxPacketInterval, maxBufferedPostsCap, maxBufferedPostsCap - 4, maxPacketBufferedBytes},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -524,11 +530,11 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 			if w.interval != tc.wantInterval {
 				t.Fatalf("interval = %v, want %v", w.interval, tc.wantInterval)
 			}
-			if w.maxInFlight != tc.wantBuffered {
-				t.Fatalf("maxInFlight = %d, want %d", w.maxInFlight, tc.wantBuffered)
+			if w.maxInFlight != tc.wantInFlight {
+				t.Fatalf("maxInFlight = %d, want %d", w.maxInFlight, tc.wantInFlight)
 			}
-			if cap(w.slots) != tc.wantBuffered {
-				t.Fatalf("cap(slots) = %d, want %d", cap(w.slots), tc.wantBuffered)
+			if cap(w.slots) != tc.wantInFlight {
+				t.Fatalf("cap(slots) = %d, want %d", cap(w.slots), tc.wantInFlight)
 			}
 			if w.maxBuffered != tc.wantBudget {
 				t.Fatalf("maxBuffered = %d, want %d", w.maxBuffered, tc.wantBudget)
@@ -582,7 +588,7 @@ func TestPacketWriterOversizedWriteRespectsBudget(t *testing.T) {
 	// Let the writer fill the budget and block.
 	time.Sleep(150 * time.Millisecond)
 	w.mu.Lock()
-	held := len(w.buf) + w.inflightBytes
+	held := w.bufferedLenLocked() + w.inflightBytes
 	w.mu.Unlock()
 	if held > w.maxBuffered {
 		t.Fatalf("buffered+inflight = %d, exceeds budget %d", held, w.maxBuffered)
@@ -687,5 +693,218 @@ func TestPacketWriterNoRetryAfterCloseBegins(t *testing.T) {
 	defer mu.Unlock()
 	if attempts != 1 {
 		t.Fatalf("attempts = %d, want 1 (no retry after Close began)", attempts)
+	}
+}
+
+
+// A permanent 4xx packet status must not burn the retry budget; a
+// transient 503 must be retried and can then succeed.
+func TestPacketWriterStatusRetryClassification(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		return &packetStatusError{status: 400, text: "400 Bad Request"}
+	}
+	w := newPacketWriter(sender, context.Background(), 4, time.Millisecond, 16)
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w.Close(); err == nil {
+		t.Fatal("Close must surface the 400 status error")
+	}
+	mu.Lock()
+	if attempts != 1 {
+		t.Fatalf("400 attempts = %d, want 1 (non-retryable)", attempts)
+	}
+	mu.Unlock()
+
+	attempts = 0
+	retried := make(chan struct{})
+	sender503 := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts == 1 {
+			return &packetStatusError{status: 503, text: "503 Service Unavailable"}
+		}
+		close(retried)
+		return nil
+	}
+	w2 := newPacketWriter(sender503, context.Background(), 4, time.Millisecond, 16)
+	if _, err := w2.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	// Wait for the retry to succeed before Close: once Close has begun
+	// sendWithRetry deliberately starts no further attempt (covered by
+	// TestPacketWriterNoRetryAfterCloseBegins), so closing right after
+	// Write would race the 300 ms retry backoff and the retry would
+	// never happen.
+	select {
+	case <-retried:
+	case <-time.After(2 * time.Second):
+		t.Fatal("503 packet was not retried")
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatalf("Close after 503-then-success: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts != 2 {
+		t.Fatalf("503 attempts = %d, want 2 (one retry)", attempts)
+	}
+}
+
+// A 413 on the first full-size packet must not tear the connection
+// down: the probe gate holds later seqs, the writer halves the chunk
+// cap and re-splits the same stream bytes from the same seq, and the
+// learned cap is reported for later connections. The sender here
+// plays a server whose scMaxEachPostBytes is 20000 while the client
+// is configured for 65536.
+func TestPacketWriterTooLargeProbeRecovery(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []recordedPacket
+	var rejectedSizes []int
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(payload) > 20000 {
+			rejectedSizes = append(rejectedSizes, len(payload))
+			return &packetStatusError{status: 413, text: "413 Request Entity Too Large"}
+		}
+		accepted = append(accepted, recordedPacket{seq, string(payload)})
+		return nil
+	}
+	w := newPacketWriter(sender, context.Background(), 65536, time.Millisecond, 16)
+	var learned []int
+	w.setOnTooLarge(func(capBytes int) {
+		mu.Lock()
+		learned = append(learned, capBytes)
+		mu.Unlock()
+	})
+	payload := bytes.Repeat([]byte("abcdefgh"), 8750) // 70000 bytes
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close after 413 recovery: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 65536 and the halved 32768 are both over the 20000 limit; the
+	// quarter size 16384 lands and lifts the probe.
+	if len(rejectedSizes) != 2 || rejectedSizes[0] != 65536 || rejectedSizes[1] != 32768 {
+		t.Fatalf("rejected sizes = %v, want [65536 32768]", rejectedSizes)
+	}
+	if len(learned) != 2 || learned[0] != 32768 || learned[1] != 16384 {
+		t.Fatalf("learned caps = %v, want [32768 16384]", learned)
+	}
+	var joined []byte
+	for i, p := range accepted {
+		if p.seq != int64(i) {
+			t.Fatalf("accepted packet %d seq = %d, want contiguous from 0 (%v)", i, p.seq, accepted)
+		}
+		if len(p.payload) > 16384 {
+			t.Fatalf("accepted packet %d size = %d, want <= 16384", i, len(p.payload))
+		}
+		joined = append(joined, p.payload...)
+	}
+	if !bytes.Equal(joined, payload) {
+		t.Fatalf("joined payload = %d bytes, want the original %d in order", len(joined), len(payload))
+	}
+}
+
+// The learned 413 cap only shrinks and caps later connections below
+// the configured size; an unset configuration resolves to the Xray
+// decimal default.
+func TestClientLearnedPacketPostCap(t *testing.T) {
+	c := &Client{}
+	if got := c.effectivePacketPostBytes(0); got != 1000000 {
+		t.Fatalf("default cap = %d, want 1000000", got)
+	}
+	if got := c.effectivePacketPostBytes(65536); got != 65536 {
+		t.Fatalf("configured cap = %d, want 65536", got)
+	}
+	c.notePacketTooLarge(32768)
+	if got := c.effectivePacketPostBytes(65536); got != 32768 {
+		t.Fatalf("learned cap = %d, want 32768", got)
+	}
+	if got := c.effectivePacketPostBytes(0); got != 32768 {
+		t.Fatalf("learned cap over default = %d, want 32768", got)
+	}
+	// A larger later report must not raise the learned cap, and a
+	// smaller configured value still wins.
+	c.notePacketTooLarge(500000)
+	if got := c.effectivePacketPostBytes(65536); got != 32768 {
+		t.Fatalf("learned cap after larger report = %d, want 32768", got)
+	}
+	if got := c.effectivePacketPostBytes(16384); got != 16384 {
+		t.Fatalf("smaller configured cap = %d, want 16384", got)
+	}
+}
+
+// The stall watchdog must distinguish its three phases: connect grace
+// before first consumption, stall after consumption starts, and the
+// separate header grace after body EOF (a fully uploaded packet must
+// not be killed by the stall bound while awaiting response headers).
+func TestStallWatchdogPhases(t *testing.T) {
+	run := func(progress *progressReader, connect, stall, header time.Duration) chan struct{} {
+		cancelled := make(chan struct{})
+		var once sync.Once
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go stallWatchdogWithTimeouts(ctx, func() { once.Do(func() { close(cancelled) }) }, progress, connect, stall, header)
+		return cancelled
+	}
+
+	// Connect phase: no consumption yet — the short stall bound must
+	// not fire; the connect grace governs.
+	p1 := &progressReader{reader: bytes.NewReader([]byte("abcd"))}
+	c1 := run(p1, 120*time.Millisecond, 20*time.Millisecond, time.Second)
+	select {
+	case <-c1:
+		t.Fatal("watchdog fired during connect grace")
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case <-c1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire after connect grace")
+	}
+
+	// Stall phase: consumption started, then stops.
+	p2 := &progressReader{reader: bytes.NewReader([]byte("abcd"))}
+	if _, err := p2.Read(make([]byte, 2)); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	c2 := run(p2, time.Second, 40*time.Millisecond, time.Second)
+	select {
+	case <-c2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire on stalled consumption")
+	}
+
+	// After EOF: the stall bound must not fire; only the header
+	// grace governs.
+	p3 := &progressReader{reader: bytes.NewReader([]byte("ab"))}
+	buf := make([]byte, 8)
+	for {
+		_, err := p3.Read(buf)
+		if err != nil {
+			break
+		}
+	}
+	c3 := run(p3, time.Second, 20*time.Millisecond, 150*time.Millisecond)
+	select {
+	case <-c3:
+		t.Fatal("watchdog fired on stall bound after EOF")
+	case <-time.After(60 * time.Millisecond):
+	}
+	select {
+	case <-c3:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire after header grace")
 	}
 }

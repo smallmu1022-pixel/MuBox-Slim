@@ -299,8 +299,10 @@ internal class RuntimeOutboundDependencyResolver(
                     // 与 Part8 detour 组同一口径：带用户测速 URL，
                     // 否则改测速 URL 对测速/跨配置路径不生效（内核走默认）。
                     url = latencyTestUrl?.let { AppSettings.requireLatencyTestUrl(it) },
-                    interval = ROUTE_GROUP_AUTO_TEST_INTERVAL,
+                    interval = DETOUR_AUTO_TEST_INTERVAL,
                     tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
+                    // 存量连接不打断：切换只对新拨号生效，旧连接钉死旧前置
+                    // 直到自然关闭；改 true 会在每次 urltest 重选时全断。
                     interruptExistConnections = false
                 )
                 groupTag
@@ -417,6 +419,11 @@ internal fun ConfigRepository.Companion.buildOutboundServerAddressStrategyLog(
 }
 
 internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "30m"
+
+// detour-auto 前置组单独 5m：前置失败时内核 urltest 能在数分钟内自愈切换
+// （健康信号触发的主动切换是第一道，见 handleActiveOutboundFailure）；
+// 路由组仍 30m。Part8 与 Statics1 两条合成路径必须同用此常量。
+internal val DETOUR_AUTO_TEST_INTERVAL = "5m"
 
 internal val ROUTE_GROUP_AUTO_TEST_TOLERANCE = 50
 

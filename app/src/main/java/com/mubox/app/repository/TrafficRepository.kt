@@ -866,6 +866,15 @@ class TrafficRepository private constructor(context: Context) {
 
     companion object {
         const val UNATTRIBUTED_NODE_ID = "__unattributed__"
+        const val DIRECT_NODE_ID = "__direct__"
+
+        /**
+         * 无代理节点归属时的节点排行桶：真直连（最终出站 direct）单独记
+         * “直连流量”；无法判定（dns-out、block 等）仍记“未归属流量”，
+         * 不把无法判定的流量冒充直连。
+         */
+        internal fun fallbackNodeId(route: AppTrafficRoute): String =
+            if (route == AppTrafficRoute.DIRECT) DIRECT_NODE_ID else UNATTRIBUTED_NODE_ID
         const val UNATTRIBUTED_APP_ID = "__unattributed_app__"
         const val BACKGROUND_PROBE_NODE_ID = "__background_probe__"
         const val HEALTH_CHECK_NODE_ID = "__health_check__"

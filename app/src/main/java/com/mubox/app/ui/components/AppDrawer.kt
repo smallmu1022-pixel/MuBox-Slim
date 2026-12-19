@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,11 +61,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
-import com.mubox.app.model.AppLanguage
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeMode
+import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
 import com.mubox.app.ui.theme.liquidGlassSwitchColors
+import com.mubox.app.ui.theme.appBackgroundBrush
 import com.mubox.app.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 
@@ -104,13 +107,15 @@ fun AppDrawer(
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
 
+    // 应用主题入口保留：选的是渐变颜色。深/浅由下方“跟随系统”
+    // 开关决定：开随系统，关默认亮色；不提供手动暗色选项。
     if (showThemeDialog) {
         SingleSelectDialog(
             title = stringResource(R.string.settings_app_theme),
-            options = AppThemeMode.entries.map { stringResource(it.displayNameRes) },
-            selectedIndex = AppThemeMode.entries.indexOf(settings.appTheme),
+            options = AppGradientTheme.entries.map { stringResource(it.displayNameRes) },
+            selectedIndex = AppGradientTheme.entries.indexOf(settings.appGradientTheme),
             onSelect = { index ->
-                viewModel.setAppTheme(AppThemeMode.entries[index])
+                viewModel.setAppGradientTheme(AppGradientTheme.entries[index])
                 showThemeDialog = false
             },
             onDismiss = { showThemeDialog = false }
@@ -163,8 +168,24 @@ fun AppDrawer(
                 label = stringResource(R.string.settings_app_theme),
                 icon = Icons.Rounded.Brightness6,
                 topLevel = false,
-                value = stringResource(settings.appTheme.displayNameRes),
+                value = stringResource(settings.appGradientTheme.displayNameRes),
                 action = { showThemeDialog = true }
+            )
+        )
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.theme_system),
+                icon = Icons.Rounded.Brightness6,
+                topLevel = false,
+                // 跟随系统开关：开 = SYSTEM 深/浅随系统；
+                // 关 = LIGHT 默认亮色，系统变暗也不跟。
+                switchChecked = settings.appTheme == AppThemeMode.SYSTEM,
+                onSwitchChange = { follow ->
+                    viewModel.setAppTheme(
+                        if (follow) AppThemeMode.SYSTEM else AppThemeMode.LIGHT
+                    )
+                }
             )
         )
         add(
@@ -230,12 +251,13 @@ fun AppDrawer(
 
     ModalDrawerSheet(
         modifier = modifier.width(300.dp),
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
+        drawerContainerColor = androidx.compose.ui.graphics.Color.Transparent,
         drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .background(appBackgroundBrush())
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 16.dp)
         ) {
