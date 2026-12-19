@@ -67,8 +67,8 @@ private val LightColorScheme = lightColorScheme(
 fun appBackgroundBrush(): Brush {
     // Dual-mode gradient: pick the dark or light stop list from the active
     // color scheme itself (same luminance criterion as the liquid-glass
-    // panel brush), so SYSTEM/LIGHT/DARK all land on the matching palette
-    // even if the scheme background color changes later.
+    // panel brush), so following the system always lands on the matching
+    // palette even if the scheme background color changes later.
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return remember(isDark) {
         Brush.verticalGradient(colors = backgroundGradientColors(isDark))

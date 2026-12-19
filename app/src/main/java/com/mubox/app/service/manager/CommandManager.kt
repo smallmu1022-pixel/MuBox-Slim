@@ -274,7 +274,8 @@ class CommandManager(
         }
         // commandFdProvider != null 是 Root 模式：其通道走 FD 并行建连未经
         // 验证，且 Root 侧目前不接省电回调；保持旧行为（下次重连生效），
-        // 不在这里冒险。VPN/Proxy 本地通道 commandFdProvider 恒为 null。
+        // 不在这里冒险。VPN 本地通道 commandFdProvider 恒为 null；
+        // ProxyOnly 不用 CommandManager，不在此路径内。
         if (!shouldSchedule) return
         serviceScope.launch(Dispatchers.IO) { rebuildBaseClientsForPowerSaving() }
     }
@@ -404,8 +405,19 @@ class CommandManager(
                         error
                     )
                     // 不放弃：退避封顶持续重试，直到 applied == 目标
-                    // 或会话结束（plan 为 null 时循环自然退出）。
-                    delay(powerSavingRebuildRetryDelayMs(attempt))
+                    // 或会话结束（plan 为 null 时循环自然退出）。退避分片
+                    // 等待：标志翻转（尤其退出省电）1 秒内打断长退避，
+                    // 回循环头按新目标快重试，不被封顶 5 分钟拖住。
+                    var remainingMs = powerSavingRebuildRetryDelayMs(attempt)
+                    while (remainingMs > 0L) {
+                        val sliceMs = minOf(remainingMs, 1_000L)
+                        delay(sliceMs)
+                        remainingMs -= sliceMs
+                        val flipped = synchronized(runtimeAccess) {
+                            isPowerSavingMode != target
+                        }
+                        if (flipped) break
+                    }
                 }
             }
         }
