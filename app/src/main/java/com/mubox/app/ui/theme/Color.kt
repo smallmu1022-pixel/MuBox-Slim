@@ -87,8 +87,13 @@ fun backgroundGradientColors(isDark: Boolean): List<Color> =
 // Surface palette per gradient theme and mode. Cards, the drawer and
 // settings pages all read MaterialTheme.colorScheme, so tinting these
 // roles makes the whole UI follow the chosen gradient instead of
-// staying deep blue. Surfaces are slightly translucent so the
-// multi-colour background gradient shows through the cards.
+// staying deep blue. Surfaces and containers are strongly translucent
+// (dark surface 0.45, light surface 0.55) so the multi-colour
+// background gradient visibly shows through home cards, drawer rows
+// and settings cards in all eight themes and both system modes,
+// instead of sitting on top as a near-opaque mismatched slab. Text
+// stays readable because every dark gradient stop is dark (white
+// onSurface) and every light stop is pale (dark onSurface).
 data class GradientSurfacePalette(
     val background: Color,
     val surface: Color,
@@ -109,8 +114,9 @@ private fun darkSurfaces(
     secondary: Color, secondaryContainer: Color, onSecondaryContainer: Color,
     onSurfaceVariant: Color, outline: Color, outlineVariant: Color
 ) = GradientSurfacePalette(
-    background, surface.copy(alpha = 0.80f), surfaceVariant.copy(alpha = 0.85f),
-    primaryContainer, onPrimaryContainer, secondary, secondaryContainer,
+    background, surface.copy(alpha = 0.45f), surfaceVariant.copy(alpha = 0.55f),
+    primaryContainer.copy(alpha = 0.65f), onPrimaryContainer, secondary,
+    secondaryContainer.copy(alpha = 0.65f),
     onSecondaryContainer, onSurfaceVariant, outline, outlineVariant
 )
 
@@ -120,8 +126,9 @@ private fun lightSurfaces(
     secondary: Color, secondaryContainer: Color, onSecondaryContainer: Color,
     onSurfaceVariant: Color, outline: Color, outlineVariant: Color
 ) = GradientSurfacePalette(
-    background, surface.copy(alpha = 0.82f), surfaceVariant.copy(alpha = 0.88f),
-    primaryContainer, onPrimaryContainer, secondary, secondaryContainer,
+    background, surface.copy(alpha = 0.55f), surfaceVariant.copy(alpha = 0.65f),
+    primaryContainer.copy(alpha = 0.70f), onPrimaryContainer, secondary,
+    secondaryContainer.copy(alpha = 0.70f),
     onSecondaryContainer, onSurfaceVariant, outline, outlineVariant
 )
 

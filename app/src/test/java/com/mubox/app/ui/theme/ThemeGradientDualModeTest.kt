@@ -123,4 +123,33 @@ class ThemeGradientDualModeTest {
         assertEquals(AppGradientTheme.entries.size, darkSurfaces.size)
         assertEquals(AppGradientTheme.entries.size, lightSurfaces.size)
     }
+
+    @Test
+    fun surfacesAreTranslucentSoGradientShowsThrough() {
+        // Home cards, drawer rows and settings cards must let the
+        // multi-colour background gradient show through in every
+        // theme and both modes; near-opaque surfaces read as a
+        // mismatched slab on top of the gradient.
+        for (theme in AppGradientTheme.entries) {
+            for (isDark in listOf(true, false)) {
+                val palette = gradientSurfacePalette(theme, isDark)
+                assertTrue(
+                    "$theme dark=$isDark surface alpha ${palette.surface.alpha}",
+                    palette.surface.alpha <= 0.55f
+                )
+                assertTrue(
+                    "$theme dark=$isDark variant alpha ${palette.surfaceVariant.alpha}",
+                    palette.surfaceVariant.alpha <= 0.65f
+                )
+                assertTrue(
+                    "$theme dark=$isDark primaryContainer alpha",
+                    palette.primaryContainer.alpha <= 0.70f
+                )
+                assertTrue(
+                    "$theme dark=$isDark secondaryContainer alpha",
+                    palette.secondaryContainer.alpha <= 0.70f
+                )
+            }
+        }
+    }
 }
