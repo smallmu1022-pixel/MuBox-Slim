@@ -135,10 +135,11 @@ type V2RayXHTTPOptions struct {
 	Host badoption.Listable[string] `json:"host,omitempty"`
 	Path string                     `json:"path,omitempty"`
 	// Mode is one of "packet-up", "stream-up", "stream-one".
-	// Empty or "auto" is resolved by effectiveMode (mihomo EffectiveMode):
-	// an explicit mode always wins; otherwise REALITY with a
-	// download-settings block means stream-up, and anything else
-	// (including REALITY without one) means packet-up.
+	// Empty or "auto" is resolved by effectiveMode: an explicit mode
+	// always wins; auto always means packet-up, including REALITY
+	// with a download-settings block (a deliberate deviation from
+	// Xray / mihomo, where that combination means stream-up, so the
+	// packet-up upload fixes keep applying with a download split).
 	Mode string `json:"mode,omitempty"`
 	// Headers are forwarded verbatim to every outbound HTTP request.
 	Headers badoption.HTTPHeader `json:"headers,omitempty"`
@@ -165,9 +166,10 @@ type V2RayXHTTPOptions struct {
 	// config (Xray downloadSettings, a full StreamConfig there; here
 	// path + headers plus an optional separate server and its own TLS
 	// / Reality config, see V2RayXHTTPDownloadSettings).
-	// When present, stream-up opens its download stream through a separate
-	// client built from it, and auto + REALITY + download-settings resolves
-	// to stream-up. Absent, the download shares the main client as before.
+	// When present, the download stream opens through a separate
+	// client built from it (packet-up and stream-up alike); auto mode
+	// still resolves to packet-up. Absent, the download shares the
+	// main client as before.
 	DownloadSettings *V2RayXHTTPDownloadSettings `json:"download_settings,omitempty"`
 	// SCStreamUpServerSecs is the server-side stream-up keepalive padding
 	// interval range (Xray default "20-80"). It is a server-only setting:

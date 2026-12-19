@@ -52,11 +52,17 @@ func TestEffectiveMode(t *testing.T) {
 		{"explicit stream-one wins", "stream-one", false, false, "stream-one"},
 		{"explicit packet-up wins over reality", "packet-up", true, false, "packet-up"},
 		{"explicit stream-up wins", "stream-up", false, false, "stream-up"},
+		{"explicit stream-up wins with download", "stream-up", true, true, "stream-up"},
 		{"empty no reality", "", false, false, "packet-up"},
 		{"auto no reality", "auto", false, false, "packet-up"},
 		{"auto reality no download", "auto", true, false, "packet-up"},
 		{"empty reality no download", "", true, false, "packet-up"},
-		{"auto reality with download", "auto", true, true, "stream-up"},
+		// Auto must stay on packet-up even with REALITY + a download
+		// leg, so the packet-up upload fixes keep applying when the
+		// download split is configured (deviation from Xray / mihomo).
+		{"auto reality with download", "auto", true, true, "packet-up"},
+		{"empty reality with download", "", true, true, "packet-up"},
+		{"auto download no reality", "auto", false, true, "packet-up"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
