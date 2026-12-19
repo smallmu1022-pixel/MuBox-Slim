@@ -77,7 +77,7 @@ fun appBackgroundBrush(): Brush {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val gradientTheme = LocalAppGradientTheme.current
     return remember(isDark, gradientTheme) {
-        Brush.verticalGradient(colors = backgroundGradientColors(gradientTheme, isDark))
+        Brush.linearGradient(colors = backgroundGradientColors(gradientTheme, isDark))
     }
 }
 
@@ -94,9 +94,29 @@ fun SingBoxTheme(
     // a system mode switch swaps the whole palette automatically.
     val useDarkTheme = isSystemInDarkTheme()
     val baseScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
+    // Whole-UI gradient: every surface role follows the chosen
+    // gradient, so home cards, the drawer and settings pages change
+    // together with the background instead of staying deep blue.
+    val surfaces = gradientSurfacePalette(gradientTheme, useDarkTheme)
     val colorScheme = baseScheme.copy(
         primary = gradientAccentColor(gradientTheme, useDarkTheme),
-        tertiary = gradientAccentColor(gradientTheme, useDarkTheme)
+        tertiary = gradientAccentColor(gradientTheme, useDarkTheme),
+        background = surfaces.background,
+        surface = surfaces.surface,
+        surfaceVariant = surfaces.surfaceVariant,
+        surfaceContainerLowest = surfaces.surface,
+        surfaceContainerLow = surfaces.surface,
+        surfaceContainer = surfaces.surfaceVariant,
+        surfaceContainerHigh = surfaces.surfaceVariant,
+        surfaceContainerHighest = surfaces.surfaceVariant,
+        primaryContainer = surfaces.primaryContainer,
+        onPrimaryContainer = surfaces.onPrimaryContainer,
+        secondary = surfaces.secondary,
+        secondaryContainer = surfaces.secondaryContainer,
+        onSecondaryContainer = surfaces.onSecondaryContainer,
+        onSurfaceVariant = surfaces.onSurfaceVariant,
+        outline = surfaces.outline,
+        outlineVariant = surfaces.outlineVariant
     )
     val view = LocalView.current
     if (!view.isInEditMode) {

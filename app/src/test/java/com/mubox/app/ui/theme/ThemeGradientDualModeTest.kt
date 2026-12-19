@@ -15,7 +15,7 @@ class ThemeGradientDualModeTest {
     fun darkModeUsesDarkGradientStops() {
         val colors = backgroundGradientColors(isDark = true)
         assertEquals(DarkBackgroundGradientColors, colors)
-        assertEquals(3, colors.size)
+        assertEquals(4, colors.size)
         assertTrue(colors.all { it.luminance() < 0.5f })
     }
 
@@ -23,7 +23,7 @@ class ThemeGradientDualModeTest {
     fun lightModeUsesLightGradientStops() {
         val colors = backgroundGradientColors(isDark = false)
         assertEquals(LightBackgroundGradientColors, colors)
-        assertEquals(3, colors.size)
+        assertEquals(4, colors.size)
         assertTrue(colors.all { it.luminance() > 0.5f })
     }
 
@@ -49,8 +49,8 @@ class ThemeGradientDualModeTest {
         for (theme in AppGradientTheme.entries) {
             val dark = backgroundGradientColors(theme, isDark = true)
             val light = backgroundGradientColors(theme, isDark = false)
-            assertEquals(3, dark.size)
-            assertEquals(3, light.size)
+            assertEquals(4, dark.size)
+            assertEquals(4, light.size)
             assertTrue("$theme dark stops", dark.all { it.luminance() < 0.5f })
             assertTrue("$theme light stops", light.all { it.luminance() > 0.5f })
             assertTrue("$theme palettes overlap", dark.intersect(light.toSet()).isEmpty())
@@ -80,5 +80,45 @@ class ThemeGradientDualModeTest {
         val dark = backgroundGradientColors(isDark = true).toSet()
         val light = backgroundGradientColors(isDark = false).toSet()
         assertTrue(dark.intersect(light).isEmpty())
+    }
+
+    @Test
+    fun gradientStopsMixMultipleHues() {
+        // Real multi-colour gradient: stops must not be one hue
+        // lightened/darkened. Channel dominance must change across
+        // the stop list for every theme and mode.
+        for (theme in AppGradientTheme.entries) {
+            for (isDark in listOf(true, false)) {
+                val colors = backgroundGradientColors(theme, isDark)
+                assertEquals("$theme stops distinct", colors.size, colors.toSet().size)
+                val dominants = colors.map { c ->
+                    when (maxOf(c.red, c.green, c.blue)) {
+                        c.red -> "r"; c.green -> "g"; else -> "b"
+                    }
+                }.toSet()
+                assertTrue("$theme dark=$isDark single hue $dominants", dominants.size >= 2)
+            }
+        }
+    }
+
+    @Test
+    fun surfacePaletteFollowsGradientTheme() {
+        // Cards/drawer/settings read colorScheme surfaces: each
+        // gradient must give a different surface, dark surfaces stay
+        // dark and light surfaces stay light.
+        val darkSurfaces = mutableSetOf<androidx.compose.ui.graphics.Color>()
+        val lightSurfaces = mutableSetOf<androidx.compose.ui.graphics.Color>()
+        for (theme in AppGradientTheme.entries) {
+            val dark = gradientSurfacePalette(theme, isDark = true)
+            val light = gradientSurfacePalette(theme, isDark = false)
+            assertTrue("$theme dark surface", dark.surface.luminance() < 0.5f)
+            assertTrue("$theme light surface", light.surface.luminance() > 0.5f)
+            assertTrue("$theme dark variant", dark.surfaceVariant.luminance() < 0.5f)
+            assertTrue("$theme light variant", light.surfaceVariant.luminance() > 0.5f)
+            darkSurfaces.add(dark.surface)
+            lightSurfaces.add(light.surface)
+        }
+        assertEquals(AppGradientTheme.entries.size, darkSurfaces.size)
+        assertEquals(AppGradientTheme.entries.size, lightSurfaces.size)
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +66,7 @@ import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
 import com.mubox.app.ui.theme.liquidGlassSwitchColors
+import com.mubox.app.ui.theme.appBackgroundBrush
 import com.mubox.app.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 
@@ -232,12 +234,13 @@ fun AppDrawer(
 
     ModalDrawerSheet(
         modifier = modifier.width(300.dp),
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
+        drawerContainerColor = androidx.compose.ui.graphics.Color.Transparent,
         drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .background(appBackgroundBrush())
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 16.dp)
         ) {
