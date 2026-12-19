@@ -73,6 +73,8 @@ class ThemeGradientDualModeTest {
             )
         }
         assertEquals(AppGradientTheme.OCEAN, AppSettings().appGradientTheme)
+        assertEquals(8, AppGradientTheme.entries.size)
+        assertEquals(AppGradientTheme.OCEAN, AppGradientTheme.entries.first())
     }
 
     @Test

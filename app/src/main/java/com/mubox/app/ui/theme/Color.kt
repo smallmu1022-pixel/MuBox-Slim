@@ -61,6 +61,18 @@ private val GradientPalettes: Map<AppGradientTheme, Pair<List<Color>, List<Color
     AppGradientTheme.SUNSET to (
         listOf(Color(0xFF3D1503), Color(0xFF6B2408), Color(0xFF5E1040), Color(0xFF24104E)) to
             listOf(Color(0xFFFFE7CF), Color(0xFFFFDDE3), Color(0xFFE9DEFF), Color(0xFFDFF5EA))
+        ),
+    AppGradientTheme.FOREST to (
+        listOf(Color(0xFF06301B), Color(0xFF0A5C3A), Color(0xFF0B4A5E), Color(0xFF3D2A6B)) to
+            listOf(Color(0xFFDFF5E3), Color(0xFFD6F0E8), Color(0xFFE6E9FF), Color(0xFFFFF3D6))
+        ),
+    AppGradientTheme.INDIGO to (
+        listOf(Color(0xFF0A1440), Color(0xFF1E2A7A), Color(0xFF3D1470), Color(0xFF5E1040)) to
+            listOf(Color(0xFFE0E6FF), Color(0xFFE7DEFF), Color(0xFFFFE0F2), Color(0xFFD9F2FF))
+        ),
+    AppGradientTheme.AMBER to (
+        listOf(Color(0xFF3D2A03), Color(0xFF6B4A08), Color(0xFF5E2A10), Color(0xFF2A3D10)) to
+            listOf(Color(0xFFFFF0D0), Color(0xFFFFE3C2), Color(0xFFEAF5D6), Color(0xFFDFF2FF))
         )
 )
 
@@ -178,6 +190,45 @@ private val GradientSurfaces: Map<AppGradientTheme, Pair<GradientSurfacePalette,
             Color(0xFF945B7D), Color(0xFFFFDDEB), Color(0xFF5E2A47),
             Color(0xFF8C7460), Color(0xFFF0D4BC), Color(0xFFF5E3D2)
         )
+        ),
+    AppGradientTheme.FOREST to (
+        darkSurfaces(
+            Color(0xFF081F14), Color(0xFF123524), Color(0xFF173F2E),
+            Color(0xFF1B5238), Color(0xFFC9F2D9),
+            Color(0xFFA9D0B3), Color(0xFF143D3A), Color(0xFFD3F2EC),
+            Color(0xFFA9CBB3), Color(0xFF2D6B47), Color(0xFF24523A)
+        ) to lightSurfaces(
+            Color(0xFFEFF7EE), Color(0xFFF7FCF5), Color(0xFFEAF4E2),
+            Color(0xFFCDEED3), Color(0xFF14532B),
+            Color(0xFF5B7D4E), Color(0xFFE3F0D6), Color(0xFF2F4A23),
+            Color(0xFF5F7D63), Color(0xFFBCD8BE), Color(0xFFD8ECD8)
+        )
+        ),
+    AppGradientTheme.INDIGO to (
+        darkSurfaces(
+            Color(0xFF0A0F2E), Color(0xFF171F47), Color(0xFF1E2752),
+            Color(0xFF27306B), Color(0xFFD9DEFF),
+            Color(0xFFA9B3E0), Color(0xFF2C205E), Color(0xFFE0D9FF),
+            Color(0xFFB3BAD9), Color(0xFF3D4A7A), Color(0xFF303A5E)
+        ) to lightSurfaces(
+            Color(0xFFEEF0FF), Color(0xFFF7F8FF), Color(0xFFEDEAFF),
+            Color(0xFFD3DAFF), Color(0xFF27306B),
+            Color(0xFF6B5B94), Color(0xFFE7DEFF), Color(0xFF3D2A6B),
+            Color(0xFF6B7294), Color(0xFFC6CCEC), Color(0xFFDADEF2)
+        )
+        ),
+    AppGradientTheme.AMBER to (
+        darkSurfaces(
+            Color(0xFF241A03), Color(0xFF3D3010), Color(0xFF473A14),
+            Color(0xFF6B5210), Color(0xFFFFEFC9),
+            Color(0xFFD9C79F), Color(0xFF3D471C), Color(0xFFECF2D9),
+            Color(0xFFD9CCA9), Color(0xFF7A652D), Color(0xFF5E4F24)
+        ) to lightSurfaces(
+            Color(0xFFFFF8E6), Color(0xFFFFFCF2), Color(0xFFFBF3DC),
+            Color(0xFFFFEBB8), Color(0xFF6B4E08),
+            Color(0xFF7D8C4E), Color(0xFFEDF2D6), Color(0xFF455E23),
+            Color(0xFF8C7D60), Color(0xFFF0DFBC), Color(0xFFF5EAD2)
+        )
         )
 )
 
@@ -195,7 +246,10 @@ private val GradientAccents: Map<AppGradientTheme, Pair<Color, Color>> = mapOf(
     AppGradientTheme.VIOLET to (Color(0xFFB79CFF) to Color(0xFF7C4DDB)),
     AppGradientTheme.TEAL to (Color(0xFF5FD4BC) to Color(0xFF0E8C74)),
     AppGradientTheme.ROSE to (Color(0xFFFF9EC2) to Color(0xFFD64F83)),
-    AppGradientTheme.SUNSET to (Color(0xFFFFB26B) to Color(0xFFE07B24))
+    AppGradientTheme.SUNSET to (Color(0xFFFFB26B) to Color(0xFFE07B24)),
+    AppGradientTheme.FOREST to (Color(0xFF6FD68F) to Color(0xFF1E8C4A)),
+    AppGradientTheme.INDIGO to (Color(0xFF93A5FF) to Color(0xFF3D4EDB)),
+    AppGradientTheme.AMBER to (Color(0xFFFFCC66) to Color(0xFFD97706))
 )
 
 fun gradientAccentColor(theme: AppGradientTheme, isDark: Boolean): Color {

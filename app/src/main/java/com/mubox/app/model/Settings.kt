@@ -452,7 +452,10 @@ enum class AppGradientTheme(@StringRes val displayNameRes: Int) {
     @SerializedName("VIOLET") VIOLET(R.string.gradient_theme_violet),
     @SerializedName("TEAL") TEAL(R.string.gradient_theme_teal),
     @SerializedName("ROSE") ROSE(R.string.gradient_theme_rose),
-    @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset);
+    @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset),
+    @SerializedName("FOREST") FOREST(R.string.gradient_theme_forest),
+    @SerializedName("INDIGO") INDIGO(R.string.gradient_theme_indigo),
+    @SerializedName("AMBER") AMBER(R.string.gradient_theme_amber);
 
     companion object {
     }
