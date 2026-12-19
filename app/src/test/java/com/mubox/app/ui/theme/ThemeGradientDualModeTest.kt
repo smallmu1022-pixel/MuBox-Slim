@@ -28,14 +28,23 @@ class ThemeGradientDualModeTest {
     }
 
     @Test
-    fun legacyManualThemeNormalizesToFollowSystem() {
+    fun followSystemSwitchOffKeepsLightOnKeepsSystem() {
+        // 跟随系统开关：开 = SYSTEM（默认，升级不改变外观），
+        // 关 = LIGHT 默认亮色且必须穿过 normalized() 保留下来，
+        // 否则关掉开关重启又变回跟随。旧备份 DARK 无手动暗色，
+        // 归一化为 SYSTEM。
+        assertEquals(AppThemeMode.SYSTEM, AppSettings().appTheme)
         assertEquals(
             AppThemeMode.SYSTEM,
-            AppSettings(appTheme = AppThemeMode.DARK).normalized().appTheme
+            AppSettings(appTheme = AppThemeMode.SYSTEM).normalized().appTheme
+        )
+        assertEquals(
+            AppThemeMode.LIGHT,
+            AppSettings(appTheme = AppThemeMode.LIGHT).normalized().appTheme
         )
         assertEquals(
             AppThemeMode.SYSTEM,
-            AppSettings(appTheme = AppThemeMode.LIGHT).normalized().appTheme
+            AppSettings(appTheme = AppThemeMode.DARK).normalized().appTheme
         )
     }
 
@@ -64,8 +73,7 @@ class ThemeGradientDualModeTest {
     @Test
     fun gradientChoiceSurvivesNormalization() {
         // The drawer choice is a real persisted setting: normalized()
-        // (load/import path) must keep it, unlike the legacy manual
-        // light/dark mode which is forced back to SYSTEM.
+        // (load/import path) must keep it.
         for (theme in AppGradientTheme.entries) {
             assertEquals(
                 theme,
@@ -129,7 +137,10 @@ class ThemeGradientDualModeTest {
         // Home cards, drawer rows and settings cards must let the
         // multi-colour background gradient show through in every
         // theme and both modes; near-opaque surfaces read as a
-        // mismatched slab on top of the gradient.
+        // mismatched slab on top of the gradient. Thresholds carry
+        // +0.01 slack: Compose Color quantizes alpha to 8 bits, so
+        // 0.65f reads back as 166/255 = 0.65098 and 0.70f as
+        // 179/255 = 0.70196; exact thresholds fail on read-back.
         for (theme in AppGradientTheme.entries) {
             for (isDark in listOf(true, false)) {
                 val palette = gradientSurfacePalette(theme, isDark)
@@ -139,15 +150,15 @@ class ThemeGradientDualModeTest {
                 )
                 assertTrue(
                     "$theme dark=$isDark variant alpha ${palette.surfaceVariant.alpha}",
-                    palette.surfaceVariant.alpha <= 0.65f
+                    palette.surfaceVariant.alpha <= 0.66f
                 )
                 assertTrue(
                     "$theme dark=$isDark primaryContainer alpha",
-                    palette.primaryContainer.alpha <= 0.70f
+                    palette.primaryContainer.alpha <= 0.71f
                 )
                 assertTrue(
                     "$theme dark=$isDark secondaryContainer alpha",
-                    palette.secondaryContainer.alpha <= 0.70f
+                    palette.secondaryContainer.alpha <= 0.71f
                 )
             }
         }

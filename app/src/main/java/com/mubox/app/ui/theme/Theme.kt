@@ -23,7 +23,7 @@ import androidx.core.view.WindowCompat
 import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeStyle
 
-/** Gradient theme chosen in the drawer; light/dark follows the system. */
+/** Gradient theme chosen in the drawer; light/dark per follow-system switch. */
 val LocalAppGradientTheme = staticCompositionLocalOf { AppGradientTheme.OCEAN }
 
 private val DarkColorScheme = darkColorScheme(
@@ -86,13 +86,15 @@ fun appBackgroundBrush(): Brush {
 @Composable
 fun SingBoxTheme(
     gradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
+    // 主题“跟随系统”开关：开 = 深/浅随系统；关 = 默认亮色，
+    // 系统切暗色也不变。无手动暗色选项。
+    followSystemTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    // Light/dark follows the system only; there is no manual
-    // light/dark choice. The gradient theme only picks the colour
-    // palette, and each palette has a light and a dark variant, so
-    // a system mode switch swaps the whole palette automatically.
-    val useDarkTheme = isSystemInDarkTheme()
+    // The gradient theme only picks the colour palette, and each
+    // palette has a light and a dark variant, so a mode switch
+    // swaps the whole palette automatically.
+    val useDarkTheme = followSystemTheme && isSystemInDarkTheme()
     val baseScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
     // Whole-UI gradient: every surface role follows the chosen
     // gradient, so home cards, the drawer and settings pages change

@@ -18,6 +18,7 @@ import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.model.GhProxyMirror
 import com.mubox.app.model.IpVersionMode
 import com.mubox.app.model.AppGradientTheme
+import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.NodeSortType
@@ -138,6 +139,13 @@ class SettingsRepository(context: Context) {
 
     suspend fun setExcludeFromRecent(value: Boolean) {
         settingsStore.updateSettingsAndWait { it.copy(excludeFromRecent = value) }
+    }
+
+    suspend fun setAppTheme(value: AppThemeMode) {
+        // UI-only setting: no restart notification, the settings flow
+        // recomposes the theme live. SYSTEM = follow-system switch on,
+        // LIGHT = switch off (default light).
+        settingsStore.updateSettingsAndWait { it.copy(appTheme = value) }
     }
 
     suspend fun setAppGradientTheme(value: AppGradientTheme) {

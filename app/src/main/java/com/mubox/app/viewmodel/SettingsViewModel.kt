@@ -12,6 +12,7 @@ import com.mubox.app.model.CustomRule
 import com.mubox.app.model.DefaultRule
 import com.mubox.app.model.DnsStrategy
 import com.mubox.app.model.AppGradientTheme
+import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.ExportData
 import com.mubox.app.model.ExportDataSummary
@@ -300,6 +301,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setExcludeFromRecent(value: Boolean) {
         viewModelScope.launch { repository.setExcludeFromRecent(value) }
+    }
+
+    fun setAppTheme(value: AppThemeMode) {
+        viewModelScope.launch { repository.setAppTheme(value) }
     }
 
     fun setAppGradientTheme(value: AppGradientTheme) {

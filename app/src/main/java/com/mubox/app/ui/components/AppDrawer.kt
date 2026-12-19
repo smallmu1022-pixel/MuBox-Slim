@@ -62,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
 import com.mubox.app.model.AppGradientTheme
+import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
@@ -106,8 +107,8 @@ fun AppDrawer(
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
 
-    // 应用主题入口保留：选的是渐变颜色，深/浅仍跟随系统自动切换，
-    // 不提供手动亮色/暗色选项。
+    // 应用主题入口保留：选的是渐变颜色。深/浅由下方“跟随系统”
+    // 开关决定：开随系统，关默认亮色；不提供手动暗色选项。
     if (showThemeDialog) {
         SingleSelectDialog(
             title = stringResource(R.string.settings_app_theme),
@@ -169,6 +170,22 @@ fun AppDrawer(
                 topLevel = false,
                 value = stringResource(settings.appGradientTheme.displayNameRes),
                 action = { showThemeDialog = true }
+            )
+        )
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.theme_system),
+                icon = Icons.Rounded.Brightness6,
+                topLevel = false,
+                // 跟随系统开关：开 = SYSTEM 深/浅随系统；
+                // 关 = LIGHT 默认亮色，系统变暗也不跟。
+                switchChecked = settings.appTheme == AppThemeMode.SYSTEM,
+                onSwitchChange = { follow ->
+                    viewModel.setAppTheme(
+                        if (follow) AppThemeMode.SYSTEM else AppThemeMode.LIGHT
+                    )
+                }
             )
         )
         add(

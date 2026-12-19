@@ -12,12 +12,15 @@ data class AppSettings(
     @SerializedName("networkAutoSwitchEnabled") val networkAutoSwitchEnabled: Boolean = false,
     @SerializedName("trustedWifiSsids") val trustedWifiSsids: String = "",
     @SerializedName("excludeFromRecent") val excludeFromRecent: Boolean = false,
-    // Legacy backup compatibility; active UI always follows the system theme.
+    // 主题“跟随系统”开关：SYSTEM = 开（深/浅随系统），LIGHT = 关
+    // （默认亮色，不随系统变暗）。无手动暗色选项；旧备份的 DARK
+    // 在 normalized() 归一化为 SYSTEM。默认 SYSTEM（开关开），与
+    // 此前版本一直跟随系统的行为一致，升级不改变外观。
     @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
     // Gradient colour theme picked in the drawer 应用主题 entry. Light
-    // vs dark still follows the system only; each gradient carries a
+    // vs dark is decided by appTheme above; each gradient carries a
     // light and a dark palette and the system mode picks which one
     // renders. Missing in old records/backups: Gson reads it as null,
     // normalized() restores OCEAN.
@@ -150,6 +153,7 @@ data class AppSettings(
      * the cases where a missing Boolean must mean true.
      */
     fun normalized(): AppSettings {
+        val appThemeOrNull: AppThemeMode? = appTheme
         val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
         val appGradientThemeOrNull: AppGradientTheme? = appGradientTheme
         val appLanguageOrNull: AppLanguage? = appLanguage
@@ -185,9 +189,14 @@ data class AppSettings(
         val nodeFilterOrNull: NodeFilter? = nodeFilter
         val resolvedMode = resolvedTrafficCaptureMode()
         return copy(
-            // Theme follows the system only: any legacy manual choice is
-            // normalized back to SYSTEM on load/import.
-            appTheme = AppThemeMode.SYSTEM,
+            // 跟随系统开关：LIGHT（关，默认亮色）保留；SYSTEM（开）
+            // 保留；旧备份的 DARK 与缺失值（null）归一化为 SYSTEM，
+            // 不提供手动暗色。
+            appTheme = if (appThemeOrNull == AppThemeMode.LIGHT) {
+                AppThemeMode.LIGHT
+            } else {
+                AppThemeMode.SYSTEM
+            },
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
             appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.OCEAN,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
