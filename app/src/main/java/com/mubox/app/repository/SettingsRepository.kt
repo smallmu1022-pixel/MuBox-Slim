@@ -17,7 +17,6 @@ import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.model.GhProxyMirror
 import com.mubox.app.model.IpVersionMode
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.NodeSortType
@@ -139,11 +138,6 @@ class SettingsRepository(context: Context) {
     suspend fun setExcludeFromRecent(value: Boolean) {
         settingsStore.updateSettingsAndWait { it.copy(excludeFromRecent = value) }
     }
-
-    suspend fun setAppTheme(value: AppThemeMode) {
-        settingsStore.updateSettingsAndWait { it.copy(appTheme = value) }
-    }
-
 
     suspend fun setAppLanguage(value: AppLanguage) {
         if (settingsStore.updateSettingsAndWait { it.copy(appLanguage = value) }) {

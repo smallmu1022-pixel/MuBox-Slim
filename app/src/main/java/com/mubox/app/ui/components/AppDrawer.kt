@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.BatterySaver
-import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dashboard
@@ -61,7 +60,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
 import com.mubox.app.model.AppLanguage
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
 import com.mubox.app.ui.theme.liquidGlassSwitchColors
@@ -89,7 +87,6 @@ fun AppDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -103,19 +100,6 @@ fun AppDrawer(
     }
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
-
-    if (showThemeDialog) {
-        SingleSelectDialog(
-            title = stringResource(R.string.settings_app_theme),
-            options = AppThemeMode.entries.map { stringResource(it.displayNameRes) },
-            selectedIndex = AppThemeMode.entries.indexOf(settings.appTheme),
-            onSelect = { index ->
-                viewModel.setAppTheme(AppThemeMode.entries[index])
-                showThemeDialog = false
-            },
-            onDismiss = { showThemeDialog = false }
-        )
-    }
 
     if (showLanguageDialog) {
         SingleSelectDialog(
@@ -157,16 +141,6 @@ fun AppDrawer(
     )
 
     val settingsEntries = buildList {
-        add(
-            DrawerEntry(
-                route = "",
-                label = stringResource(R.string.settings_app_theme),
-                icon = Icons.Rounded.Brightness6,
-                topLevel = false,
-                value = stringResource(settings.appTheme.displayNameRes),
-                action = { showThemeDialog = true }
-            )
-        )
         add(
             DrawerEntry(
                 route = "",

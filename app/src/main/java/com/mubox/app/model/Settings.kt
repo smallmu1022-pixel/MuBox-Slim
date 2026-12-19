@@ -12,6 +12,7 @@ data class AppSettings(
     @SerializedName("networkAutoSwitchEnabled") val networkAutoSwitchEnabled: Boolean = false,
     @SerializedName("trustedWifiSsids") val trustedWifiSsids: String = "",
     @SerializedName("excludeFromRecent") val excludeFromRecent: Boolean = false,
+    // Legacy backup compatibility; active UI always follows the system theme.
     @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
@@ -143,7 +144,6 @@ data class AppSettings(
      * the cases where a missing Boolean must mean true.
      */
     fun normalized(): AppSettings {
-        val appThemeOrNull: AppThemeMode? = appTheme
         val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
         val appLanguageOrNull: AppLanguage? = appLanguage
         val ipVersionModeOrNull: IpVersionMode? = ipVersionMode
@@ -178,7 +178,9 @@ data class AppSettings(
         val nodeFilterOrNull: NodeFilter? = nodeFilter
         val resolvedMode = resolvedTrafficCaptureMode()
         return copy(
-            appTheme = appThemeOrNull ?: AppThemeMode.SYSTEM,
+            // Theme follows the system only: any legacy manual choice is
+            // normalized back to SYSTEM on load/import.
+            appTheme = AppThemeMode.SYSTEM,
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
             trafficCaptureMode = resolvedMode,

@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppThemeStyle
 
 private val DarkColorScheme = darkColorScheme(
@@ -80,15 +79,10 @@ fun appBackgroundBrush(): Brush {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SingBoxTheme(
-    appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
-    val isSystemDark = isSystemInDarkTheme()
-    val useDarkTheme = when (appTheme) {
-        AppThemeMode.SYSTEM -> isSystemDark
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-    }
+    // Theme follows the system only; there is no manual light/dark choice.
+    val useDarkTheme = isSystemInDarkTheme()
     val colorScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
     val view = LocalView.current
     if (!view.isInEditMode) {

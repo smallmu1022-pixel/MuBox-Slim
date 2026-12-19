@@ -1,6 +1,8 @@
 package com.mubox.app.ui.theme
 
 import androidx.compose.ui.graphics.luminance
+import com.mubox.app.model.AppSettings
+import com.mubox.app.model.AppThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +24,18 @@ class ThemeGradientDualModeTest {
         assertEquals(LightBackgroundGradientColors, colors)
         assertEquals(3, colors.size)
         assertTrue(colors.all { it.luminance() > 0.5f })
+    }
+
+    @Test
+    fun legacyManualThemeNormalizesToFollowSystem() {
+        assertEquals(
+            AppThemeMode.SYSTEM,
+            AppSettings(appTheme = AppThemeMode.DARK).normalized().appTheme
+        )
+        assertEquals(
+            AppThemeMode.SYSTEM,
+            AppSettings(appTheme = AppThemeMode.LIGHT).normalized().appTheme
+        )
     }
 
     @Test
