@@ -16,6 +16,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.mubox.app.model.AppThemeMode
@@ -65,25 +66,13 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun appBackgroundBrush(): Brush {
-    val isDark = MaterialTheme.colorScheme.background == AppBackground
+    // Dual-mode gradient: pick the dark or light stop list from the active
+    // color scheme itself (same luminance criterion as the liquid-glass
+    // panel brush), so SYSTEM/LIGHT/DARK all land on the matching palette
+    // even if the scheme background color changes later.
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return remember(isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF0C2037),
-                    Color(0xFF091827),
-                    Color(0xFF071522)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFFE8F4FF),
-                    Color(0xFFF8FBFF),
-                    Color(0xFFEEF6FF)
-                )
-            )
-        }
+        Brush.verticalGradient(colors = backgroundGradientColors(isDark))
     }
 }
 

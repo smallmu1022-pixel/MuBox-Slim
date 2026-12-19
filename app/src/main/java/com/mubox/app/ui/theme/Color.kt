@@ -29,3 +29,20 @@ val AppBackground = Neutral950
 val SurfaceCard = Neutral900
 val SurfaceCardAlt = Color(0xFF142A40)
 val Destructive = Red500
+
+// Background gradient stops, dual mode: dark and light palettes are kept
+// side by side so a theme switch always swaps the whole gradient, never
+// reuses the other mode's stops.
+val DarkBackgroundGradientColors = listOf(
+    Color(0xFF0C2037),
+    Color(0xFF091827),
+    Color(0xFF071522)
+)
+val LightBackgroundGradientColors = listOf(
+    Color(0xFFE8F4FF),
+    Color(0xFFF8FBFF),
+    Color(0xFFEEF6FF)
+)
+
+fun backgroundGradientColors(isDark: Boolean): List<Color> =
+    if (isDark) DarkBackgroundGradientColors else LightBackgroundGradientColors
