@@ -482,7 +482,7 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
 }
 
 internal fun SingBoxService.attemptDetourFrontSwitch(
-    plan: SingBoxService.DetourSwitchPlan,
+    plan: SingBoxService.Companion.DetourSwitchPlan,
     failureCount: Int
 ) {
     val currentFront = commandManager.getSelectedOutbound(plan.groupTag)
