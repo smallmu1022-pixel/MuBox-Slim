@@ -1177,3 +1177,58 @@ func TestPoolDoWithHeaderTimeoutAllowsSlowPacketPost(t *testing.T) {
 		t.Fatal("packet post timeout must exceed dial header timeout")
 	}
 }
+
+
+// pick() must avoid a warm entry already carrying many in-flight
+// requests (a slow entry accumulating stuck packet POSTs) instead of
+// feeding it a blind round-robin share.
+func TestPoolPickLeastInflight(t *testing.T) {
+	p := newTestPool(nil, stubRoundTripper{})
+	defer p.Close()
+	p.mu.Lock()
+	for _, e := range p.entries {
+		e.warm = true
+	}
+	p.entries[0].inflight = 9
+	p.entries[1].inflight = 0
+	p.entries[2].inflight = 3
+	p.next = 0
+	p.mu.Unlock()
+	e, _ := p.pickEntry()
+	if e == nil || e.id != 1 {
+		t.Fatalf("pick = entry %v, want least-loaded entry 1", e)
+	}
+}
+
+// REFUSED_STREAM declines one stream, not the connection: the entry
+// must stay usable. Other transport errors still retire it.
+func TestPoolRefusedStreamDoesNotRetireEntry(t *testing.T) {
+	p := newTestPool(nil, stubRoundTripper{err: errors.New("stream error: stream ID 7; REFUSED_STREAM; received from peer")})
+	defer p.Close()
+	req, err := http.NewRequest(http.MethodPost, "https://example.com/upload", strings.NewReader("x"))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	_, entry, err := p.Do(req)
+	if err == nil {
+		t.Fatal("Do must surface the REFUSED_STREAM error")
+	}
+	p.mu.Lock()
+	broken := entry.broken
+	inflight := entry.inflight
+	p.mu.Unlock()
+	if broken {
+		t.Fatal("REFUSED_STREAM retired the pool entry")
+	}
+	if inflight != 0 {
+		t.Fatalf("inflight = %d after failed Do, want 0", inflight)
+	}
+}
+
+// Long-lived streams get a header bound far above the 5 s dial bound,
+// so an established stream is not killed seconds after GotConn.
+func TestStreamHeaderTimeoutExceedsDialTimeout(t *testing.T) {
+	if streamHeaderTimeout <= poolHeaderTimeout {
+		t.Fatal("stream header timeout must exceed dial header timeout")
+	}
+}

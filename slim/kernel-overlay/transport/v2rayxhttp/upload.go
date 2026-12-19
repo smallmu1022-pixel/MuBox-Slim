@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/log"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -183,7 +184,7 @@ func (c *Client) openDownload(ctx context.Context, sessionID string) (io.ReadClo
 		return nil, nil, nil, E.New("xhttp: transport pool closed or exhausted")
 	}
 	go func() {
-		resp, err := pool.doOn(entry, request)
+		resp, err := pool.doOnStream(entry, request)
 		if err != nil {
 			rr.fail(E.Cause(err, "xhttp open download stream"))
 			return
@@ -380,7 +381,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 			return
 		}
 		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
-		resp, err := c.httpClient.doOn(entry, request)
+		resp, err := c.httpClient.doOnStream(entry, request)
 		if err != nil {
 			rr.fail(err)
 			uploadWriter.CloseWithError(err)
@@ -431,7 +432,7 @@ func (c *Client) dialStreamOne(ctx context.Context) (net.Conn, error) {
 // failure before establishment is returned as a dial error so the retry
 // runs on a fresh entry/session; a failure after establishment (including
 // a non-200 response whose headers arrive after GotConn) goes through
-// conn.fail. The wait is bounded by the pool header timeout inside doOn
+// conn.fail. The wait is bounded by the stream header timeout inside doOnStream
 // and by the dial context.
 //
 // The download side goes through openDownload, which uses the separate
@@ -507,7 +508,7 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string) (net.Conn, 
 			return
 		}
 		request = request.WithContext(httptrace.WithClientTrace(reqCtx, trace))
-		resp, err := c.httpClient.doOn(uploadEntry, request)
+		resp, err := c.httpClient.doOnStream(uploadEntry, request)
 		if err != nil {
 			failUpload(err)
 			return
@@ -572,6 +573,11 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (
 		return c.postPacket(pctx, sessionID, seq, payload)
 	}
 	writer := newPacketWriter(sender, c.ctx, maxPost, interval, buffered)
+	// Effective (post-default/post-clamp) packet parameters: a
+	// subscription that silently supplies a small scMaxEachPostBytes
+	// or a large scMinPostsIntervalMs caps upload at maxPost/interval,
+	// and that must be readable from the device log.
+	log.DebugContext(ctx, "xhttp: packet-up params, maxPost: ", writer.maxPost, ", interval: ", writer.interval, ", maxInFlight: ", writer.maxInFlight, ", byteBudget: ", writer.maxBuffered, ", placement: ", c.uplinkDataPlacement())
 	conn := newXHTTPConn(c.serverAddr, download, writer, func() {
 		// Graceful flush of any buffered remainder; the packet writer
 		// bounds each POST attempt, so this cannot hang indefinitely.

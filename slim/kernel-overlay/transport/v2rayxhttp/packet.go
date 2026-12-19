@@ -7,6 +7,8 @@ package v2rayxhttp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -49,16 +51,21 @@ type packetWriter struct {
 	maxPost     int
 	interval    time.Duration
 	maxBuffered int
-	// maxInFlight caps concurrent POSTs (packet count). It mirrors
-	// scMaxBufferedPosts — the server-side reorder-buffer depth — so the
-	// client never has more packets in flight than the server can
-	// reorder. No separate constant: the reorder buffer is the natural
-	// bound, and reusing it keeps one number for the whole upload path.
+	// maxInFlight caps concurrent POSTs (packet count). It is derived
+	// from scMaxBufferedPosts — the server-side reorder-buffer depth —
+	// minus a small reserve (see newPacketWriter), so retries and
+	// scheduling inversions cannot fill the server's whole reorder
+	// buffer with no room for the missing sequence number.
 	maxInFlight int
 
 	mu       sync.Mutex
 	cond     *sync.Cond
 	buf      []byte
+	// bufOff is the consumed prefix of buf. Taking a chunk advances the
+	// offset instead of shifting the whole remainder left on every
+	// packet (which copied up to ~29 MiB per 1 MiB packet when the
+	// buffer was full — exactly when the link was already slow).
+	bufOff int
 	seq      int64
 	closed   bool
 	writeErr error
@@ -108,6 +115,15 @@ const (
 	// when the grace expires — that is the explicit tradeoff, and it
 	// only bites when the server has stopped answering.
 	packetCloseGrace = 5 * time.Second
+	// packetMaxAttempts / retry backoff: a transient refusal (server
+	// reorder buffer full, one pool entry dying) must not exhaust its
+	// retries inside one chain RTT (~250 ms) and tear the whole conn
+	// down. Five attempts with 300 ms doubling backoff span ~4.5 s of
+	// backoff alone, enough for the reorder buffer to drain or a fresh
+	// pool entry to warm, while Close still stops new attempts.
+	packetMaxAttempts  = 5
+	packetRetryBase    = 300 * time.Millisecond
+	packetRetryMaxWait = 2400 * time.Millisecond
 )
 
 func newPacketWriter(
@@ -154,6 +170,21 @@ func newPacketWriter(
 	if maxBuffered > maxPacketBufferedBytes {
 		maxBuffered = maxPacketBufferedBytes
 	}
+	// Reserve reorder headroom: with maxInFlight == scMaxBufferedPosts
+	// one delayed seq plus a full flight of later packets (and any
+	// duplicate retry) exactly fills the server reorder buffer, so the
+	// next packet can be refused and the retry budget burns against a
+	// full buffer. Holding back ~1/8 (capped at 4) leaves room for the
+	// missing seq to land. Small configurations keep every slot: their
+	// buffer is too shallow for the reserve to matter.
+	maxInFlight := maxBufferedPosts
+	if maxBufferedPosts >= 8 {
+		reserve := maxBufferedPosts / 8
+		if reserve > 4 {
+			reserve = 4
+		}
+		maxInFlight -= reserve
+	}
 	childCtx, cancel := context.WithCancel(ctx)
 	w := &packetWriter{
 		sender:      sender,
@@ -164,7 +195,7 @@ func newPacketWriter(
 		maxPost:     maxPost,
 		interval:    interval,
 		maxBuffered: maxBuffered,
-		maxInFlight: maxBufferedPosts,
+		maxInFlight: maxInFlight,
 		done:        make(chan struct{}),
 	}
 	w.slots = make(chan struct{}, w.maxInFlight)
@@ -185,6 +216,32 @@ func newPacketWriter(
 		}
 	}()
 	return w
+}
+
+// bufferedLenLocked is the number of unsent bytes in buf (excluding the
+// consumed prefix). The caller must hold w.mu.
+func (w *packetWriter) bufferedLenLocked() int {
+	return len(w.buf) - w.bufOff
+}
+
+// appendBufLocked appends p to the unsent buffer. The caller must hold
+// w.mu. Growth allocates a fresh slice sized from the UNSENT length
+// (doubling it), never copying the consumed prefix; in-place append is
+// used while capacity remains. Together with the amortized compaction
+// in nextChunk this keeps total copying linear in bytes written.
+func (w *packetWriter) appendBufLocked(p []byte) {
+	if len(w.buf)+len(p) > cap(w.buf) {
+		unsent := w.bufferedLenLocked()
+		newCap := unsent * 2
+		if newCap < unsent+len(p) {
+			newCap = unsent + len(p)
+		}
+		grown := make([]byte, unsent, newCap)
+		copy(grown, w.buf[w.bufOff:])
+		w.buf = grown
+		w.bufOff = 0
+	}
+	w.buf = append(w.buf, p...)
 }
 
 // Write appends p to the upload buffer. When buffered + in-flight bytes
@@ -219,14 +276,14 @@ func (w *packetWriter) Write(p []byte) (int, error) {
 		if w.closed {
 			return written, io.ErrClosedPipe
 		}
-		room := w.maxBuffered - (len(w.buf) + w.inflightBytes)
+		room := w.maxBuffered - (w.bufferedLenLocked() + w.inflightBytes)
 		if room <= 0 {
 			// Make sure the flusher can drain what is buffered
 			// while this Write waits: wake it, and arm the flush
 			// timer if a partial buffer is sitting without one
 			// (e.g. maxBuffered < maxPost, so the buffer never
 			// reaches the full-chunk trigger on its own).
-			if len(w.buf) > 0 && !w.flushDue && w.timer == nil {
+			if w.bufferedLenLocked() > 0 && !w.flushDue && w.timer == nil {
 				w.startFlushTimerLocked()
 			}
 			w.cond.Broadcast()
@@ -237,10 +294,10 @@ func (w *packetWriter) Write(p []byte) (int, error) {
 		if n > room {
 			n = room
 		}
-		w.buf = append(w.buf, p[written:written+n]...)
+		w.appendBufLocked(p[written : written+n])
 		written += n
 		switch {
-		case len(w.buf) >= w.maxPost:
+		case w.bufferedLenLocked() >= w.maxPost:
 			w.cond.Broadcast()
 		case w.lastPost.IsZero() || time.Since(w.lastPost) >= w.interval:
 			// First packet ever, or first after an idle gap:
@@ -378,7 +435,19 @@ func (w *packetWriter) startFlushTimerLocked() {
 	if w.timer != nil {
 		return
 	}
-	w.timer = time.AfterFunc(w.interval, func() {
+	// Align the flush deadline with the dispatch pacing deadline
+	// (lastPost + interval) instead of always waiting a full interval
+	// from the first partial Write: run() enforces the same spacing
+	// again at dispatch, so an unaligned timer added up to a second
+	// interval of latency to every partial packet.
+	delay := w.interval
+	if !w.lastPost.IsZero() {
+		delay = time.Until(w.lastPost.Add(w.interval))
+		if delay < 0 {
+			delay = 0
+		}
+	}
+	w.timer = time.AfterFunc(delay, func() {
 		w.mu.Lock()
 		w.timer = nil
 		w.flushDue = true
@@ -399,14 +468,14 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 		if w.writeErr != nil {
 			return nil, 0, false
 		}
-		if len(w.buf) == 0 {
+		if w.bufferedLenLocked() == 0 {
 			if w.closed {
 				return nil, 0, false
 			}
 			w.cond.Wait()
 			continue
 		}
-		chunkSize := len(w.buf)
+		chunkSize := w.bufferedLenLocked()
 		if chunkSize > w.maxPost {
 			chunkSize = w.maxPost
 		}
@@ -416,8 +485,19 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 			continue
 		}
 		chunk := make([]byte, chunkSize)
-		copy(chunk, w.buf[:chunkSize])
-		w.buf = append(w.buf[:0], w.buf[chunkSize:]...)
+		copy(chunk, w.buf[w.bufOff:w.bufOff+chunkSize])
+		w.bufOff += chunkSize
+		if w.bufOff == len(w.buf) {
+			w.buf = w.buf[:0]
+			w.bufOff = 0
+		} else if w.bufOff >= w.bufferedLenLocked() {
+			// Amortized compaction: the consumed prefix is at least
+			// the unsent remainder, so copying the remainder costs
+			// no more than the bytes already consumed since the
+			// last compaction.
+			w.buf = append(w.buf[:0], w.buf[w.bufOff:]...)
+			w.bufOff = 0
+		}
 		w.inflightBytes += chunkSize
 		w.flushDue = false
 		// Re-arm the flush timer for a partial remainder (audit 13).
@@ -431,7 +511,7 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 		// writer flushes through the closed check above.
 		// startFlushTimerLocked is a no-op if a timer is still
 		// pending, so an already-armed deadline is kept.
-		if len(w.buf) > 0 && len(w.buf) < w.maxPost && !w.closed {
+		if w.bufferedLenLocked() > 0 && w.bufferedLenLocked() < w.maxPost && !w.closed {
 			w.startFlushTimerLocked()
 		}
 		seqNo := w.seq
@@ -440,13 +520,34 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 	}
 }
 
+// packetStatusError is a non-200 answer to a packet POST. It carries
+// the status code so sendWithRetry can tell a transient refusal
+// (408/429/5xx: reorder buffer full, server busy) from a permanent
+// rejection (other 4xx: wrong path/auth), which retrying cannot fix
+// and only delays the inevitable conn teardown.
+type packetStatusError struct {
+	status int
+	text   string
+}
+
+func (e *packetStatusError) Error() string {
+	return fmt.Sprintf("xhttp: unexpected upload packet status: %s", e.text)
+}
+
+func retryablePacketError(err error) bool {
+	var statusErr *packetStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.status == 408 || statusErr.status == 429 || statusErr.status >= 500
+	}
+	return true
+}
+
 // sendWithRetry transmits one packet, retrying transient failures instead of
-// dropping the sequence number. It gives up after three attempts or when the
-// context is cancelled.
+// dropping the sequence number. It gives up after packetMaxAttempts
+// attempts, on a non-retryable status, or when the context is cancelled.
 func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
-	const maxAttempts = 3
 	var err error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; attempt <= packetMaxAttempts; attempt++ {
 		err = w.sender(w.ctx, seqNo, payload)
 		if err == nil {
 			return nil
@@ -462,14 +563,26 @@ func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
 		w.mu.Lock()
 		closing := w.closed
 		w.mu.Unlock()
-		if closing {
+		if closing || !retryablePacketError(err) {
 			return err
 		}
-		if attempt < maxAttempts {
+		if attempt < packetMaxAttempts {
+			wait := packetRetryBase << (attempt - 1)
+			if wait > packetRetryMaxWait {
+				wait = packetRetryMaxWait
+			}
 			select {
-			case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
+			case <-time.After(wait):
 			case <-w.ctx.Done():
 				return w.ctx.Err()
+			}
+			// Close may have begun during the backoff: do not start
+			// another attempt into a tearing-down conn.
+			w.mu.Lock()
+			closing = w.closed
+			w.mu.Unlock()
+			if closing {
+				return err
 			}
 		}
 	}
@@ -477,7 +590,7 @@ func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
 }
 
 // sendPacket transmits one packet in its own goroutine, retrying transient
-// failures (sendWithRetry, 3 attempts — stricter than Xray, which drops
+// failures (sendWithRetry — stricter than Xray, which drops
 // the whole connection on a packet error). The start acknowledgement is
 // sent before the sender call so the flusher can launch the next packet
 // in seq order. On final failure it fails the writer (first error wins);

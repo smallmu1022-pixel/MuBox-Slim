@@ -1,6 +1,7 @@
 package v2rayxhttp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -506,13 +507,16 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 		wantMaxPost  int
 		wantInterval time.Duration
 		wantBuffered int
+		wantInFlight int
 		wantBudget   int
 	}{
-		{"defaults", 0, 0, 0, 1 << 20, 30 * time.Millisecond, 30, 30 << 20},
-		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 1 << 20},
-		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, maxPacketBufferedBytes},
-		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, maxPacketBufferedBytes},
-		{"extreme", 1 << 30, time.Hour, 1 << 30, maxPacketPostBytes, maxPacketInterval, maxBufferedPostsCap, maxPacketBufferedBytes},
+		// maxInFlight holds back a reorder reserve (~1/8, cap 4) for
+		// buffered >= 8; small configs keep every slot.
+		{"defaults", 0, 0, 0, 1 << 20, 30 * time.Millisecond, 30, 27, 30 << 20},
+		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 14, 1 << 20},
+		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, 7, maxPacketBufferedBytes},
+		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, 27, maxPacketBufferedBytes},
+		{"extreme", 1 << 30, time.Hour, 1 << 30, maxPacketPostBytes, maxPacketInterval, maxBufferedPostsCap, maxBufferedPostsCap - 4, maxPacketBufferedBytes},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -524,11 +528,11 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 			if w.interval != tc.wantInterval {
 				t.Fatalf("interval = %v, want %v", w.interval, tc.wantInterval)
 			}
-			if w.maxInFlight != tc.wantBuffered {
-				t.Fatalf("maxInFlight = %d, want %d", w.maxInFlight, tc.wantBuffered)
+			if w.maxInFlight != tc.wantInFlight {
+				t.Fatalf("maxInFlight = %d, want %d", w.maxInFlight, tc.wantInFlight)
 			}
-			if cap(w.slots) != tc.wantBuffered {
-				t.Fatalf("cap(slots) = %d, want %d", cap(w.slots), tc.wantBuffered)
+			if cap(w.slots) != tc.wantInFlight {
+				t.Fatalf("cap(slots) = %d, want %d", cap(w.slots), tc.wantInFlight)
 			}
 			if w.maxBuffered != tc.wantBudget {
 				t.Fatalf("maxBuffered = %d, want %d", w.maxBuffered, tc.wantBudget)
@@ -582,7 +586,7 @@ func TestPacketWriterOversizedWriteRespectsBudget(t *testing.T) {
 	// Let the writer fill the budget and block.
 	time.Sleep(150 * time.Millisecond)
 	w.mu.Lock()
-	held := len(w.buf) + w.inflightBytes
+	held := w.bufferedLenLocked() + w.inflightBytes
 	w.mu.Unlock()
 	if held > w.maxBuffered {
 		t.Fatalf("buffered+inflight = %d, exceeds budget %d", held, w.maxBuffered)
@@ -687,5 +691,118 @@ func TestPacketWriterNoRetryAfterCloseBegins(t *testing.T) {
 	defer mu.Unlock()
 	if attempts != 1 {
 		t.Fatalf("attempts = %d, want 1 (no retry after Close began)", attempts)
+	}
+}
+
+
+// A permanent 4xx packet status must not burn the retry budget; a
+// transient 503 must be retried and can then succeed.
+func TestPacketWriterStatusRetryClassification(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		return &packetStatusError{status: 400, text: "400 Bad Request"}
+	}
+	w := newPacketWriter(sender, context.Background(), 4, time.Millisecond, 16)
+	if _, err := w.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w.Close(); err == nil {
+		t.Fatal("Close must surface the 400 status error")
+	}
+	mu.Lock()
+	if attempts != 1 {
+		t.Fatalf("400 attempts = %d, want 1 (non-retryable)", attempts)
+	}
+	mu.Unlock()
+
+	attempts = 0
+	sender503 := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts == 1 {
+			return &packetStatusError{status: 503, text: "503 Service Unavailable"}
+		}
+		return nil
+	}
+	w2 := newPacketWriter(sender503, context.Background(), 4, time.Millisecond, 16)
+	if _, err := w2.Write([]byte("abcd")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatalf("Close after 503-then-success: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts != 2 {
+		t.Fatalf("503 attempts = %d, want 2 (one retry)", attempts)
+	}
+}
+
+// The stall watchdog must distinguish its three phases: connect grace
+// before first consumption, stall after consumption starts, and the
+// separate header grace after body EOF (a fully uploaded packet must
+// not be killed by the stall bound while awaiting response headers).
+func TestStallWatchdogPhases(t *testing.T) {
+	run := func(progress *progressReader, connect, stall, header time.Duration) chan struct{} {
+		cancelled := make(chan struct{})
+		var once sync.Once
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go stallWatchdogWithTimeouts(ctx, func() { once.Do(func() { close(cancelled) }) }, progress, connect, stall, header)
+		return cancelled
+	}
+
+	// Connect phase: no consumption yet — the short stall bound must
+	// not fire; the connect grace governs.
+	p1 := &progressReader{reader: bytes.NewReader([]byte("abcd"))}
+	c1 := run(p1, 120*time.Millisecond, 20*time.Millisecond, time.Second)
+	select {
+	case <-c1:
+		t.Fatal("watchdog fired during connect grace")
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case <-c1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire after connect grace")
+	}
+
+	// Stall phase: consumption started, then stops.
+	p2 := &progressReader{reader: bytes.NewReader([]byte("abcd"))}
+	if _, err := p2.Read(make([]byte, 2)); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	c2 := run(p2, time.Second, 40*time.Millisecond, time.Second)
+	select {
+	case <-c2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire on stalled consumption")
+	}
+
+	// After EOF: the stall bound must not fire; only the header
+	// grace governs.
+	p3 := &progressReader{reader: bytes.NewReader([]byte("ab"))}
+	buf := make([]byte, 8)
+	for {
+		_, err := p3.Read(buf)
+		if err != nil {
+			break
+		}
+	}
+	c3 := run(p3, time.Second, 20*time.Millisecond, 150*time.Millisecond)
+	select {
+	case <-c3:
+		t.Fatal("watchdog fired on stall bound after EOF")
+	case <-time.After(60 * time.Millisecond):
+	}
+	select {
+	case <-c3:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not fire after header grace")
 	}
 }
