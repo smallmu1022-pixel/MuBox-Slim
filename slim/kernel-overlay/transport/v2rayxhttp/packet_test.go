@@ -720,6 +720,7 @@ func TestPacketWriterStatusRetryClassification(t *testing.T) {
 	mu.Unlock()
 
 	attempts = 0
+	retried := make(chan struct{})
 	sender503 := func(ctx context.Context, seq int64, payload []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -727,11 +728,22 @@ func TestPacketWriterStatusRetryClassification(t *testing.T) {
 		if attempts == 1 {
 			return &packetStatusError{status: 503, text: "503 Service Unavailable"}
 		}
+		close(retried)
 		return nil
 	}
 	w2 := newPacketWriter(sender503, context.Background(), 4, time.Millisecond, 16)
 	if _, err := w2.Write([]byte("abcd")); err != nil {
 		t.Fatalf("Write: %v", err)
+	}
+	// Wait for the retry to succeed before Close: once Close has begun
+	// sendWithRetry deliberately starts no further attempt (covered by
+	// TestPacketWriterNoRetryAfterCloseBegins), so closing right after
+	// Write would race the 300 ms retry backoff and the retry would
+	// never happen.
+	select {
+	case <-retried:
+	case <-time.After(2 * time.Second):
+		t.Fatal("503 packet was not retried")
 	}
 	if err := w2.Close(); err != nil {
 		t.Fatalf("Close after 503-then-success: %v", err)
