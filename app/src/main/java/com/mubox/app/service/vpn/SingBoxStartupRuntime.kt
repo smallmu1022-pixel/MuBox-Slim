@@ -133,6 +133,8 @@ internal fun SingBoxService.startResourceGuard() {
 
         override fun connectionAttributionSnapshot() = commandManager.connectionAttributionSnapshot()
 
+        override fun isPowerSaving(): Boolean = backgroundPowerManager.isPowerSaving
+
         override fun restartCore(reason: String, attemptId: Long): Boolean {
             if (!BackgroundResourceGuard.isRecoveryAttemptActive(resourceGuardOwnerId, attemptId)) return false
             val configPath = SingBoxService.lastConfigPath
@@ -450,7 +452,19 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         )
         return
     }
+    // detour-auto 前置失败：先尝试切到另一前置成员，不关连接、不
+    // quarantine、不发单节点异常通知。selectOutbound 对 urltest 组未必
+    // 被内核接受，以 GROUP 选中变化 ack 为准（switchNode 内部确认）；
+    // 切换失败/超时才落主节点失败通知（去抖），内核 5m urltest 兜底。
+    val detourPlan = SingBoxService.resolveDetourSwitchPlan(
+        failureTag, currentProxyTag, runningConfig
+    )
+    if (detourPlan != null) {
+        attemptDetourFrontSwitch(detourPlan, signal.failureCount)
+        return
+    }
     if (SingBoxService.shouldRecoverMainOutboundFailure(failureTag, currentProxyTag, runningConfig)) {
+        // 出口本身或单选前置（无组可切）失败：主路径处置，不关连接。
         notifyMainNodeFailureIfNeeded(currentProxyTag ?: failureTag)
         return
     }
@@ -465,6 +479,63 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         "WARN recovery app_route_failure outbound=$failureTag selected=${currentProxyTag.orEmpty()} " +
             "guard=$guardTriggered scope=failed_outbound_only"
     )
+}
+
+internal fun SingBoxService.attemptDetourFrontSwitch(
+    plan: SingBoxService.DetourSwitchPlan,
+    failureCount: Int
+) {
+    val currentFront = commandManager.getSelectedOutbound(plan.groupTag)
+    if (!currentFront.isNullOrBlank() &&
+        UrlTestTagMatcher.normalizeTag(currentFront) !=
+        UrlTestTagMatcher.normalizeTag(plan.failedTag) &&
+        plan.memberTags.any { member ->
+            UrlTestTagMatcher.normalizeTag(member) ==
+                UrlTestTagMatcher.normalizeTag(currentFront)
+        }
+    ) {
+        // 内核 urltest 已切到另一前置：不重复处置，等 GROUP 标签同步。
+        LogRepository.getInstance().addAlwaysLog(
+            "INFO recovery detour_front_already_switched group=${plan.groupTag} " +
+                "failed=${plan.failedTag} current=$currentFront failures=$failureCount"
+        )
+        return
+    }
+    val target = plan.targetTag()
+    val cooldownKey = "detour-switch:${plan.groupTag}"
+    val now = SystemClock.elapsedRealtime()
+    if (target == null ||
+        !SingBoxService.shouldNotifySingleNodeRouteFailure(
+            cooldownKey,
+            singleNodeRouteFailureNotificationTimes[cooldownKey] ?: 0L,
+            now
+        )
+    ) {
+        LogRepository.getInstance().addAlwaysLog(
+            "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
+                "failed=${plan.failedTag} target=${target.orEmpty()} failures=$failureCount"
+        )
+        return
+    }
+    singleNodeRouteFailureNotificationTimes[cooldownKey] = now
+    serviceScope.launch {
+        val result = SelectorManager.switchNode(plan.groupTag, target, plan.memberTags)
+        when (result) {
+            is SelectorManager.SwitchResult.Success -> LogRepository.getInstance().addAlwaysLog(
+                "INFO recovery detour_front_switched group=${plan.groupTag} " +
+                    "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                    "note=existing_connections_keep_old_front"
+            )
+            is SelectorManager.SwitchResult.NeedRestart -> {
+                LogRepository.getInstance().addAlwaysLog(
+                    "WARN recovery detour_front_switch_failed group=${plan.groupTag} " +
+                        "failed=${plan.failedTag} target=$target reason=${result.reason} " +
+                        "fallback=kernel_urltest_5m"
+                )
+                notifyMainNodeFailureIfNeeded(plan.failedTag)
+            }
+        }
+    }
 }
 
 internal fun SingBoxService.handleResourceExhaustionSignal(reason: String) {

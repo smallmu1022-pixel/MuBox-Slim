@@ -126,9 +126,12 @@ internal fun SingBoxService.initCommandManager() {
             requestRemoteStateUpdate(force = false)
         }
         override fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
+            // 全连接总量（含 direct）只供自动切换隔离，不写通知速率。
+            handleTrafficUpdateForAutoFailover(snapshot)
+        }
+        override fun onProxyTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
             currentUploadSpeed = snapshot.uploadSpeed
             currentDownloadSpeed = snapshot.downloadSpeed
-            handleTrafficUpdateForAutoFailover(snapshot)
             if (showNotificationSpeed) {
                 requestNotificationUpdate(force = false)
             }

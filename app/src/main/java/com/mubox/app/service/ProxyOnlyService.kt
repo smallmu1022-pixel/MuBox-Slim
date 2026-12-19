@@ -35,6 +35,7 @@ import com.mubox.app.service.manager.RecoveryPolicy
 import com.mubox.app.service.manager.SameNodeRecoveryGate
 import com.mubox.app.service.manager.ServiceStateHolder
 import com.mubox.app.service.manager.VpnStopInitiator
+import com.mubox.app.service.network.ProxyTrafficSpeedTracker
 import com.mubox.app.service.network.TrafficMonitor
 import com.mubox.app.utils.LocaleHelper
 import com.mubox.app.utils.NetworkClient
@@ -161,6 +162,7 @@ class ProxyOnlyService : Service() {
     internal val groupSelectedOutbounds = ConcurrentHashMap<String, String>()
     internal val activeRuntimeConnectionIds = ConcurrentHashMap.newKeySet<String>()
     internal val trafficMonitor = TrafficMonitor()
+    internal val proxyTrafficSpeedTracker = ProxyTrafficSpeedTracker()
     internal val connectionTrafficAttributor = ConnectionTrafficAttributor()
     internal val connectionStormGuard = ConnectionStormGuard()
     internal val connectionIncidentHistory by lazy { ConnectionIncidentHistory(this) }
@@ -838,6 +840,7 @@ class ProxyOnlyService : Service() {
         groupSelectedOutbounds.clear()
         activeRuntimeConnectionIds.clear()
         trafficMonitor.reset()
+        proxyTrafficSpeedTracker.reset()
         connectionTrafficAttributor.clear()
         healthSignalAggregator.clearDnsFailures()
 

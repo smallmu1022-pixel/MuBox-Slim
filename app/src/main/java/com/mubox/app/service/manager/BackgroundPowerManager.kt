@@ -1,5 +1,8 @@
 package com.mubox.app.service.manager
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import com.mubox.app.repository.LogRepository
@@ -10,7 +13,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class BackgroundPowerManager(
-    private val serviceScope: CoroutineScope
+    private val serviceScope: CoroutineScope,
+    /**
+     * 一次性 alarm 兜底调度：(triggerAtElapsedMs, generation) 排闹钟，
+     * triggerAt=null 取消。协程 delay 在深睡会被推迟，alarm
+     * setAndAllowWhileIdle 唤醒 :bg 做电平补判（非精确，不宣称准时）。
+     */
+    private val alarmScheduler: ((triggerAtElapsedMs: Long?, generation: Long) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "BackgroundPowerManager"
@@ -20,6 +29,21 @@ class BackgroundPowerManager(
         const val MIN_THRESHOLD_MS = 5 * 60 * 1000L
 
         const val MAX_THRESHOLD_MS = 2 * 60 * 60 * 1000L
+
+        const val ACTION_POWER_SAVING_CHECK =
+            "com.mubox.app.ACTION_POWER_SAVING_CHECK"
+        const val EXTRA_ALARM_GENERATION = "power_saving_alarm_generation"
+
+        @Volatile
+        internal var activeInstance: BackgroundPowerManager? = null
+
+        /** 电平判定：away 已满阈值应立即进省电（alarm/唤醒补判共用）。 */
+        internal fun shouldEnterPowerSavingNow(
+            thresholdMs: Long,
+            userAwayAtMs: Long,
+            nowMs: Long
+        ): Boolean = thresholdMs != Long.MAX_VALUE && userAwayAtMs > 0L &&
+            remainingPowerSavingDelayMs(thresholdMs, userAwayAtMs, nowMs) == 0L
 
         internal fun remainingPowerSavingDelayMs(
             thresholdMs: Long,
@@ -44,6 +68,7 @@ class BackgroundPowerManager(
     }
 
     private var callbacks: Callbacks? = null
+    private var alarmGeneration: Long = 0L
     private var backgroundThresholdMs: Long = DEFAULT_BACKGROUND_THRESHOLD_MS
     private var powerSavingJob: Job? = null
     private val powerStateLock = Any()
@@ -78,6 +103,7 @@ class BackgroundPowerManager(
 
     fun init(callbacks: Callbacks, thresholdMs: Long = DEFAULT_BACKGROUND_THRESHOLD_MS) {
         this.callbacks = callbacks
+        activeInstance = this
         this.backgroundThresholdMs = if (thresholdMs == Long.MAX_VALUE) {
             Long.MAX_VALUE
         } else {
@@ -195,6 +221,7 @@ class BackgroundPowerManager(
         val awayDuration = synchronized(powerStateLock) {
             powerSavingJob?.cancel()
             powerSavingJob = null
+            cancelPowerSavingAlarmLocked()
             val duration = userAwayAtMs.takeIf { it > 0L }?.let {
                 SystemClock.elapsedRealtime() - it
             }
@@ -208,10 +235,22 @@ class BackgroundPowerManager(
     }
 
     private fun schedulePowerSaving() {
+        // 电平补判：away 已满阈值（深睡推迟 delay、阈值改短、alarm 唤醒）
+        // 直接进省电，不再排一个 delay(0) 等下一轮调度。
+        if (isUserAway && currentMode != PowerMode.POWER_SAVING &&
+            shouldEnterPowerSavingNow(
+                backgroundThresholdMs, userAwayAtMs, SystemClock.elapsedRealtime()
+            )
+        ) {
+            cancelPowerSavingAlarm()
+            enterPowerSavingMode()
+            return
+        }
         val scheduledJob = synchronized(powerStateLock) {
             powerSavingJob?.cancel()
             powerSavingJob = null
             if (!isUserAway || backgroundThresholdMs == Long.MAX_VALUE || currentMode == PowerMode.POWER_SAVING) {
+                cancelPowerSavingAlarmLocked()
                 return
             }
 
@@ -219,6 +258,13 @@ class BackgroundPowerManager(
                 thresholdMs = backgroundThresholdMs,
                 userAwayAtMs = userAwayAtMs,
                 nowMs = SystemClock.elapsedRealtime()
+            )
+            // delay 与 alarm 双触发：谁先到谁进，enterPowerSavingMode
+            // 守卫保证幂等；alarm 代次校验丢弃过期闹钟。
+            alarmGeneration += 1
+            alarmScheduler?.invoke(
+                SystemClock.elapsedRealtime() + remainingDelayMs,
+                alarmGeneration
             )
             serviceScope.launch(start = CoroutineStart.LAZY) {
                 delay(remainingDelayMs)
@@ -244,6 +290,7 @@ class BackgroundPowerManager(
             currentMode = PowerMode.POWER_SAVING
             callbacks
         }
+        cancelPowerSavingAlarm()
         activeCallbacks?.suspendNonEssentialProcesses()
         logState("Entered power saving mode")
     }
@@ -266,6 +313,26 @@ class BackgroundPowerManager(
         exitPowerSavingMode()
     }
 
+    /** alarm 唤醒补判：代次对不上（已重排/取消）直接丢弃。 */
+    fun onPowerSavingAlarm(generation: Long) {
+        synchronized(powerStateLock) {
+            if (generation != alarmGeneration) return
+        }
+        if (!isUserAway || currentMode == PowerMode.POWER_SAVING) return
+        logState("Power saving alarm fired, recalibrating by elapsed level")
+        // schedulePowerSaving 内含电平补判：满阈值立即进，未满按剩余重排。
+        schedulePowerSaving()
+    }
+
+    private fun cancelPowerSavingAlarm() {
+        synchronized(powerStateLock) { cancelPowerSavingAlarmLocked() }
+    }
+
+    private fun cancelPowerSavingAlarmLocked() {
+        alarmGeneration += 1
+        alarmScheduler?.invoke(null, alarmGeneration)
+    }
+
     fun cleanup() {
         // 先 resume 再清 callbacks：旧实现直接清模式不清回调，
         // 省电中 cleanup 后命令通道间隔永远停在降频档。
@@ -273,8 +340,10 @@ class BackgroundPowerManager(
         synchronized(powerStateLock) {
             powerSavingJob?.cancel()
             powerSavingJob = null
+            cancelPowerSavingAlarmLocked()
             currentMode = PowerMode.NORMAL
         }
+        if (activeInstance === this) activeInstance = null
         isAppInBackground = false
         isScreenOff = false
         userAwayAtMs = 0L
@@ -305,5 +374,19 @@ class BackgroundPowerManager(
                 0L
             }
         )
+    }
+}
+
+/**
+ * 省电 alarm 接收器，manifest 声明 android:process=":bg"，只唤醒 :bg
+ * 做电平补判，不拉起主进程（与主进程 kill alarm 分离）。
+ */
+class PowerSavingAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action != BackgroundPowerManager.ACTION_POWER_SAVING_CHECK) return
+        val generation = intent.getLongExtra(
+            BackgroundPowerManager.EXTRA_ALARM_GENERATION, -1L
+        )
+        BackgroundPowerManager.activeInstance?.onPowerSavingAlarm(generation)
     }
 }

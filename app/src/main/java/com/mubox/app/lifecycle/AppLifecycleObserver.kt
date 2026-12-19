@@ -52,7 +52,20 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
         backgroundTimeoutMs = timeoutMs
         val displayMin = if (timeoutMs == Long.MAX_VALUE) "NEVER" else "${timeoutMs / 1000 / 60}min"
         Log.i(TAG, "Background timeout set to $displayMin")
+        // 运行中改阈值且已在后台：kill alarm 按新阈值重排（NEVER 取消），
+        // 不能只同步 :bg 一半、主进程还按旧阈值杀/不杀。
+        if (!_isAppInForeground.value && backgroundAtMs > 0L) {
+            if (timeoutMs == Long.MAX_VALUE) {
+                cancelKillAlarm()
+            } else {
+                scheduleKillAlarm()
+            }
+        }
     }
+
+    /** kill alarm 触发时刻：后台起点 + 阈值（改阈值重排不重新计时）。 */
+    internal fun killAlarmTriggerAtMs(backgroundAtMs: Long, timeoutMs: Long): Long =
+        backgroundAtMs + timeoutMs
 
     override fun onStart(owner: LifecycleOwner) {
         Log.i(TAG, "App entered FOREGROUND")
@@ -122,7 +135,12 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
         )
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAtMillis = SystemClock.elapsedRealtime() + backgroundTimeoutMs
+        val triggerAtMillis = if (backgroundAtMs > 0L) {
+            killAlarmTriggerAtMs(backgroundAtMs, backgroundTimeoutMs)
+                .coerceAtLeast(SystemClock.elapsedRealtime())
+        } else {
+            SystemClock.elapsedRealtime() + backgroundTimeoutMs
+        }
 
         alarmManager.setAndAllowWhileIdle(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,

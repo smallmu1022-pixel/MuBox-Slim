@@ -190,7 +190,7 @@ class RootTransparentForegroundService : Service() {
                     SingBoxIpcHub.update(chainLabel = label)
                 }
 
-                override fun onTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
+                override fun onProxyTrafficUpdate(snapshot: TrafficMonitor.TrafficSnapshot) {
                     currentUploadSpeed = snapshot.uploadSpeed
                     currentDownloadSpeed = snapshot.downloadSpeed
                     if (showNotificationSpeed) {

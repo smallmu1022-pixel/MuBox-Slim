@@ -70,3 +70,33 @@ class TrafficMonitor {
         }
     }
 }
+
+/**
+ * 通知速率专用：只累计 route==PROXY 的连接事件 delta（与今日代理流量
+ * 同口径，调用方按 AttributedConnectionTraffic.route 过滤、排除自有包，
+ * 链式双 target 只加一次），再用 TrafficMonitor 对累计量差分。
+ * CommandStatus 总量含 direct，不能直接当代理速率。
+ * 无新事件时 snapshot 仍按实际 elapsed 差分，速率自然衰减到 0。
+ */
+class ProxyTrafficSpeedTracker {
+    private val monitor = TrafficMonitor()
+    private var uploadTotal = 0L
+    private var downloadTotal = 0L
+
+    @Synchronized
+    fun addProxyDelta(uploadDelta: Long, downloadDelta: Long) {
+        if (uploadDelta > 0L) uploadTotal += uploadDelta
+        if (downloadDelta > 0L) downloadTotal += downloadDelta
+    }
+
+    @Synchronized
+    fun snapshot(sampleTimeMs: Long): TrafficMonitor.TrafficSnapshot =
+        monitor.updateTotals(uploadTotal, downloadTotal, sampleTimeMs)
+
+    @Synchronized
+    fun reset() {
+        uploadTotal = 0L
+        downloadTotal = 0L
+        monitor.reset()
+    }
+}
