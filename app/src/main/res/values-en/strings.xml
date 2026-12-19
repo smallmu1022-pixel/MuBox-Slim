@@ -720,6 +720,11 @@
     <string name="theme_system">Follow System</string>
     <string name="theme_light">Light Mode</string>
     <string name="theme_dark">Dark Mode</string>
+    <string name="gradient_theme_ocean">Ocean Blue</string>
+    <string name="gradient_theme_violet">Dream Violet</string>
+    <string name="gradient_theme_teal">Mint Teal</string>
+    <string name="gradient_theme_rose">Sakura Rose</string>
+    <string name="gradient_theme_sunset">Sunset Orange</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">Follow System</string>
     <string name="language_chinese">简体中文</string>

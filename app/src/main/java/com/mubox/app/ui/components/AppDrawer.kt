@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dashboard
@@ -59,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
@@ -87,6 +89,7 @@ fun AppDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -100,6 +103,21 @@ fun AppDrawer(
     }
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
+
+    // 应用主题入口保留：选的是渐变颜色，深/浅仍跟随系统自动切换，
+    // 不提供手动亮色/暗色选项。
+    if (showThemeDialog) {
+        SingleSelectDialog(
+            title = stringResource(R.string.settings_app_theme),
+            options = AppGradientTheme.entries.map { stringResource(it.displayNameRes) },
+            selectedIndex = AppGradientTheme.entries.indexOf(settings.appGradientTheme),
+            onSelect = { index ->
+                viewModel.setAppGradientTheme(AppGradientTheme.entries[index])
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false }
+        )
+    }
 
     if (showLanguageDialog) {
         SingleSelectDialog(
@@ -141,6 +159,16 @@ fun AppDrawer(
     )
 
     val settingsEntries = buildList {
+        add(
+            DrawerEntry(
+                route = "",
+                label = stringResource(R.string.settings_app_theme),
+                icon = Icons.Rounded.Brightness6,
+                topLevel = false,
+                value = stringResource(settings.appGradientTheme.displayNameRes),
+                action = { showThemeDialog = true }
+            )
+        )
         add(
             DrawerEntry(
                 route = "",

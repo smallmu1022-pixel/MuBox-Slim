@@ -564,7 +564,7 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (
 		downloadPool = c.downloadPool
 	}
 	onTransportError := func() { downloadPool.markBrokenEntry(entry) }
-	maxPost := int(c.options.SCMaxEachPostBytes)
+	maxPost := c.effectivePacketPostBytes(int(c.options.SCMaxEachPostBytes))
 	interval := time.Duration(c.options.SCMinPostsIntervalMs) * time.Millisecond
 	buffered := int(c.options.SCMaxBufferedPosts)
 	// Bind this dial's session id into the sender; passing c.postPacket
@@ -573,6 +573,7 @@ func (c *Client) dialDownloadWithUpload(ctx context.Context, sessionID string) (
 		return c.postPacket(pctx, sessionID, seq, payload)
 	}
 	writer := newPacketWriter(sender, c.ctx, maxPost, interval, buffered)
+	writer.setOnTooLarge(c.notePacketTooLarge)
 	// Effective (post-default/post-clamp) packet parameters: a
 	// subscription that silently supplies a small scMaxEachPostBytes
 	// or a large scMinPostsIntervalMs caps upload at maxPost/interval,

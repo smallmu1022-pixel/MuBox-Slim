@@ -287,7 +287,7 @@ fun SingBoxApp() {
         }
     }
 
-    SingBoxTheme {
+    SingBoxTheme(gradientTheme = settings.appGradientTheme) {
         val navController = rememberNavController()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()

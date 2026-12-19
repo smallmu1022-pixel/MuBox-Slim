@@ -49,6 +49,28 @@ type packetWriter struct {
 	closeGrace time.Duration
 
 	maxPost     int
+	// effectiveMaxPost is the current chunk cap. It starts at maxPost
+	// and only shrinks: a 413 answer proves the server (or a middlebox)
+	// accepts less than the configured scMaxEachPostBytes, so the
+	// writer halves the cap and re-splits the rejected packet instead
+	// of tearing the connection down (see run's probe handling).
+	effectiveMaxPost int
+	// probeFull gates dispatch after the first full-size packet until
+	// it succeeds. While it is set, no later sequence number has been
+	// dispatched, so a 413 on that packet can still be recovered by
+	// re-splitting its payload into smaller packets reusing the same
+	// starting seq. Once a full-size packet lands, dispatch overlaps
+	// as before and a later 413 is unrecoverable on this connection
+	// (later seqs are already in the server reorder buffer); it then
+	// only teaches the Client a smaller cap for the next connection.
+	// Small configured sizes skip the probe: a server limit below
+	// them is not a realistic configuration, and serialising the
+	// first packet would cost more than it can save.
+	probeFull bool
+	// onTooLarge, when set (setOnTooLarge), is called with the new
+	// learned cap whenever a 413 shrinks effectiveMaxPost, so the
+	// Client can start later connections at the learned size.
+	onTooLarge  func(int)
 	interval    time.Duration
 	maxBuffered int
 	// maxInFlight caps concurrent POSTs (packet count). It is derived
@@ -124,6 +146,20 @@ const (
 	packetMaxAttempts  = 5
 	packetRetryBase    = 300 * time.Millisecond
 	packetRetryMaxWait = 2400 * time.Millisecond
+	// defaultPacketPostBytes is the Xray default scMaxEachPostBytes:
+	// 1 MB in decimal, 1000000 bytes — not 1 MiB. A server running
+	// the default rejects a 1048576-byte packet with 413, which is
+	// exactly what a full packet at the old 1 MiB default produced
+	// on device (2026-12-19 log: seq 1, 1048576 bytes, 413).
+	defaultPacketPostBytes = 1000000
+	// minAdaptivePacketPostBytes floors the 413 halving: below this
+	// the packet rate needed to sustain upload (one POST per
+	// interval) makes the connection useless anyway, so a 413 at
+	// this size fails the connection instead of shrinking further.
+	minAdaptivePacketPostBytes = 16384
+	// probePacketPostThreshold: only chunk caps above this get the
+	// first-full-packet probe gate (see probeFull).
+	probePacketPostThreshold = 32768
 )
 
 func newPacketWriter(
@@ -134,11 +170,11 @@ func newPacketWriter(
 	maxBufferedPosts int,
 ) *packetWriter {
 	if maxPost <= 0 {
-		// Xray default for scMaxEachPostBytes: 1 MiB (was 64 KiB here).
-		// Overlapping POSTs remove the old serial ceiling (one 1 MiB
-		// POST per 30 ms interval, ~34 MB/s); the 1 MiB size still
-		// caps per-request overhead and memory.
-		maxPost = 1 << 20
+		// Xray default for scMaxEachPostBytes: 1000000 bytes (see
+		// defaultPacketPostBytes). Overlapping POSTs remove the old
+		// serial ceiling (one POST per 30 ms interval); the size
+		// still caps per-request overhead and memory.
+		maxPost = defaultPacketPostBytes
 	}
 	if interval <= 0 {
 		// mihomo default for sc-min-posts-interval-ms.
@@ -187,16 +223,18 @@ func newPacketWriter(
 	}
 	childCtx, cancel := context.WithCancel(ctx)
 	w := &packetWriter{
-		sender:      sender,
-		ctx:         childCtx,
-		parentCtx:   ctx,
-		cancel:      cancel,
-		closeGrace:  packetCloseGrace,
-		maxPost:     maxPost,
-		interval:    interval,
-		maxBuffered: maxBuffered,
-		maxInFlight: maxInFlight,
-		done:        make(chan struct{}),
+		sender:           sender,
+		ctx:              childCtx,
+		parentCtx:        ctx,
+		cancel:           cancel,
+		closeGrace:       packetCloseGrace,
+		maxPost:          maxPost,
+		effectiveMaxPost: maxPost,
+		probeFull:        maxPost > probePacketPostThreshold,
+		interval:         interval,
+		maxBuffered:      maxBuffered,
+		maxInFlight:      maxInFlight,
+		done:             make(chan struct{}),
 	}
 	w.slots = make(chan struct{}, w.maxInFlight)
 	w.cond = sync.NewCond(&w.mu)
@@ -297,7 +335,7 @@ func (w *packetWriter) Write(p []byte) (int, error) {
 		w.appendBufLocked(p[written : written+n])
 		written += n
 		switch {
-		case w.bufferedLenLocked() >= w.maxPost:
+		case w.bufferedLenLocked() >= w.effectiveMaxPost:
 			w.cond.Broadcast()
 		case w.lastPost.IsZero() || time.Since(w.lastPost) >= w.interval:
 			// First packet ever, or first after an idle gap:
@@ -429,6 +467,47 @@ func (w *packetWriter) setOnFail(cb func(error)) {
 	}
 }
 
+// setOnTooLarge registers the learned-cap callback (see onTooLarge).
+// It is wired by the dialer before the conn is handed out, so no
+// packet can be dispatched before it is set.
+func (w *packetWriter) setOnTooLarge(cb func(int)) {
+	w.mu.Lock()
+	w.onTooLarge = cb
+	w.mu.Unlock()
+}
+
+// notifyTooLarge reports a newly learned packet-size cap. The
+// callback is an atomic store on the Client, but it is still invoked
+// without holding mu so it can never deadlock against writer state.
+func (w *packetWriter) notifyTooLarge(capBytes int) {
+	w.mu.Lock()
+	cb := w.onTooLarge
+	w.mu.Unlock()
+	if cb != nil && capBytes > 0 {
+		cb(capBytes)
+	}
+}
+
+// requeueFrontLocked puts a rejected packet's payload back at the
+// front of the unsent buffer and rewinds seq to seqNo, so the
+// flusher re-splits the same stream bytes into smaller packets
+// starting at the same sequence number. Only valid while no later
+// seq has been dispatched (the probe gate guarantees that) and the
+// server rejected the packet without consuming the seq (413 is
+// answered before the packet enters the reorder queue). The caller
+// must hold w.mu.
+func (w *packetWriter) requeueFrontLocked(seqNo int64, payload []byte) {
+	unsent := w.bufferedLenLocked()
+	buf := make([]byte, 0, len(payload)+unsent)
+	buf = append(buf, payload...)
+	buf = append(buf, w.buf[w.bufOff:]...)
+	w.buf = buf
+	w.bufOff = 0
+	w.seq = seqNo
+	w.flushDue = true
+	w.cond.Broadcast()
+}
+
 // startFlushTimerLocked arms a timer that marks the buffer due for flush.
 // The caller must hold w.mu.
 func (w *packetWriter) startFlushTimerLocked() {
@@ -476,10 +555,10 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 			continue
 		}
 		chunkSize := w.bufferedLenLocked()
-		if chunkSize > w.maxPost {
-			chunkSize = w.maxPost
+		if chunkSize > w.effectiveMaxPost {
+			chunkSize = w.effectiveMaxPost
 		}
-		if chunkSize < w.maxPost && !w.flushDue && !w.closed {
+		if chunkSize < w.effectiveMaxPost && !w.flushDue && !w.closed {
 			// Partial buffer: wait for more data or the flush timer.
 			w.cond.Wait()
 			continue
@@ -505,13 +584,13 @@ func (w *packetWriter) nextChunk() ([]byte, int64, bool) {
 		// now false and the timer that set it has already fired (or
 		// was never armed, when a single large Write filled several
 		// chunks at once). Without re-arming, a remainder smaller
-		// than maxPost would sit unsent until the next Write. A
-		// remainder of maxPost or more needs no timer — the flusher
+		// than effectiveMaxPost would sit unsent until the next Write. A
+		// remainder of effectiveMaxPost or more needs no timer — the flusher
 		// takes it immediately on its next pass — and a closed
 		// writer flushes through the closed check above.
 		// startFlushTimerLocked is a no-op if a timer is still
 		// pending, so an already-armed deadline is kept.
-		if w.bufferedLenLocked() > 0 && w.bufferedLenLocked() < w.maxPost && !w.closed {
+		if w.bufferedLenLocked() > 0 && w.bufferedLenLocked() < w.effectiveMaxPost && !w.closed {
 			w.startFlushTimerLocked()
 		}
 		seqNo := w.seq
@@ -540,6 +619,18 @@ func retryablePacketError(err error) bool {
 		return statusErr.status == 408 || statusErr.status == 429 || statusErr.status >= 500
 	}
 	return true
+}
+
+// isPacketTooLarge reports a 413 answer: the packet exceeded the
+// server-side scMaxEachPostBytes (or a middlebox body limit). The
+// server answers 413 before the packet enters its reorder queue, so
+// the sequence number is not consumed and the same stream bytes can
+// be re-sent in smaller packets — provided no later seq has been
+// dispatched yet (the probe gate) or on a fresh connection at the
+// learned smaller cap.
+func isPacketTooLarge(err error) bool {
+	var statusErr *packetStatusError
+	return errors.As(err, &statusErr) && statusErr.status == 413
 }
 
 // sendWithRetry transmits one packet, retrying transient failures instead of
@@ -598,7 +689,7 @@ func (w *packetWriter) sendWithRetry(seqNo int64, payload []byte) error {
 // ignored once the writer has failed. The deferred cleanup releases the
 // in-flight slot and byte charge and wakes Write waiters blocked on
 // backpressure.
-func (w *packetWriter) sendPacket(seqNo int64, payload []byte, started chan struct{}) {
+func (w *packetWriter) sendPacket(seqNo int64, payload []byte, started chan struct{}, done chan<- error, recoverTooLarge bool) {
 	close(started)
 	defer func() {
 		w.mu.Lock()
@@ -608,8 +699,23 @@ func (w *packetWriter) sendPacket(seqNo int64, payload []byte, started chan stru
 		<-w.slots
 		w.wg.Done()
 	}()
-	if err := w.sendWithRetry(seqNo, payload); err != nil {
+	err := w.sendWithRetry(seqNo, payload)
+	if err != nil && isPacketTooLarge(err) && !recoverTooLarge {
+		// Unrecoverable on this connection (later seqs are already
+		// dispatched, or the size is already at the adaptive
+		// floor): still teach the Client the smaller cap so the
+		// next connection starts below the server limit instead
+		// of repeating the same 413.
+		w.notifyTooLarge(len(payload) / 2)
+	}
+	if err != nil && !(recoverTooLarge && isPacketTooLarge(err)) {
+		// A recoverable probe 413 is handed back to run(), which
+		// re-splits the payload; failing the writer here would
+		// tear down a connection that can still be saved.
 		w.fail(err)
+	}
+	if done != nil {
+		done <- err
 	}
 }
 
@@ -679,6 +785,10 @@ func (w *packetWriter) run() {
 		// further packets" rule the serial flusher had).
 		w.mu.Lock()
 		failed := w.writeErr != nil
+		// Probe gate: the first full-size packet is dispatched
+		// alone (no later seq) until it lands, so a 413 on it can
+		// be recovered by re-splitting (see probeFull).
+		probe := !failed && w.probeFull && len(chunk) == w.effectiveMaxPost
 		if !failed {
 			w.lastPost = time.Now()
 		} else {
@@ -691,8 +801,12 @@ func (w *packetWriter) run() {
 			return
 		}
 		started := make(chan struct{})
+		var done chan error
+		if probe {
+			done = make(chan error, 1)
+		}
 		w.wg.Add(1)
-		go w.sendPacket(seqNo, chunk, started)
+		go w.sendPacket(seqNo, chunk, started, done, probe)
 		select {
 		case <-started:
 		case <-w.ctx.Done():
@@ -701,5 +815,41 @@ func (w *packetWriter) run() {
 			// it will still acknowledge (close needs no receiver)
 			// and its sender will fail fast on the cancelled ctx.
 		}
+		if !probe {
+			continue
+		}
+		// Wait for the probe packet before dispatching any later
+		// seq. The sender honours ctx, so Close's grace
+		// cancellation still unwinds this wait through done.
+		err := <-done
+		if err == nil {
+			w.mu.Lock()
+			w.probeFull = false
+			w.mu.Unlock()
+			continue
+		}
+		if !isPacketTooLarge(err) {
+			// sendPacket already failed the writer.
+			return
+		}
+		w.mu.Lock()
+		newCap := len(chunk) / 2
+		if newCap < minAdaptivePacketPostBytes {
+			newCap = minAdaptivePacketPostBytes
+		}
+		if newCap >= len(chunk) || w.effectiveMaxPost <= minAdaptivePacketPostBytes {
+			w.mu.Unlock()
+			w.notifyTooLarge(len(chunk) / 2)
+			w.fail(err)
+			return
+		}
+		w.effectiveMaxPost = newCap
+		w.requeueFrontLocked(seqNo, chunk)
+		w.mu.Unlock()
+		w.notifyTooLarge(newCap)
+		// Loop: nextChunk re-splits the requeued bytes at the
+		// smaller cap, reusing seqNo. probeFull stays set until
+		// a full packet at the new cap lands, so a still-too-big
+		// cap halves again the same way.
 	}
 }

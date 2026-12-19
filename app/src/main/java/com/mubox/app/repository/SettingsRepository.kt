@@ -17,6 +17,7 @@ import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.model.GhProxyMirror
 import com.mubox.app.model.IpVersionMode
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.NodeSortType
@@ -137,6 +138,12 @@ class SettingsRepository(context: Context) {
 
     suspend fun setExcludeFromRecent(value: Boolean) {
         settingsStore.updateSettingsAndWait { it.copy(excludeFromRecent = value) }
+    }
+
+    suspend fun setAppGradientTheme(value: AppGradientTheme) {
+        // UI-only setting: no restart notification, the settings flow
+        // recomposes the theme (background gradient + accent) live.
+        settingsStore.updateSettingsAndWait { it.copy(appGradientTheme = value) }
     }
 
     suspend fun setAppLanguage(value: AppLanguage) {

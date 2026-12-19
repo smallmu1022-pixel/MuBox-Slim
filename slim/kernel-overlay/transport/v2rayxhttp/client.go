@@ -225,6 +225,43 @@ type Client struct {
 	browserOnce sync.Once
 	browserUA   string
 	browserUACH string
+	// learnedMaxPost is the packet-size cap learned from a 413
+	// answer on this Client (0 = nothing learned). It only ever
+	// shrinks, and later packet-up connections start at
+	// min(configured, learned) so a server whose
+	// scMaxEachPostBytes is below the configured value is not
+	// re-probed at the failing size on every connection.
+	learnedMaxPost atomic.Int64
+}
+
+// notePacketTooLarge records a packet-size cap learned from a 413.
+func (c *Client) notePacketTooLarge(capBytes int) {
+	if capBytes <= 0 {
+		return
+	}
+	for {
+		current := c.learnedMaxPost.Load()
+		if current != 0 && current <= int64(capBytes) {
+			return
+		}
+		if c.learnedMaxPost.CompareAndSwap(current, int64(capBytes)) {
+			return
+		}
+	}
+}
+
+// effectivePacketPostBytes resolves the chunk cap for a new
+// packet-up connection: the configured scMaxEachPostBytes (or the
+// Xray default when unset), lowered to the learned cap when a
+// previous connection proved the server accepts less.
+func (c *Client) effectivePacketPostBytes(configured int) int {
+	if configured <= 0 {
+		configured = defaultPacketPostBytes
+	}
+	if learned := c.learnedMaxPost.Load(); learned > 0 && learned < int64(configured) {
+		return int(learned)
+	}
+	return configured
 }
 
 // isRealityConfig reports whether the TLS config is a REALITY client

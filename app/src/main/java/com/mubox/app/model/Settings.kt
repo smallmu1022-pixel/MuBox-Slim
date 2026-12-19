@@ -16,6 +16,12 @@ data class AppSettings(
     @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    // Gradient colour theme picked in the drawer 应用主题 entry. Light
+    // vs dark still follows the system only; each gradient carries a
+    // light and a dark palette and the system mode picks which one
+    // renders. Missing in old records/backups: Gson reads it as null,
+    // normalized() restores OCEAN.
+    @SerializedName("appGradientTheme") val appGradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
     @SerializedName("appLanguage") val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     @SerializedName("showNotificationSpeed") val showNotificationSpeed: Boolean = true,
     // 主界面出口 IP 眼睛开关：true = 隐藏（遮后两段），持久化，随设置保存。
@@ -145,6 +151,7 @@ data class AppSettings(
      */
     fun normalized(): AppSettings {
         val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
+        val appGradientThemeOrNull: AppGradientTheme? = appGradientTheme
         val appLanguageOrNull: AppLanguage? = appLanguage
         val ipVersionModeOrNull: IpVersionMode? = ipVersionMode
         val vpnRouteModeOrNull: VpnRouteMode? = vpnRouteMode
@@ -182,6 +189,7 @@ data class AppSettings(
             // normalized back to SYSTEM on load/import.
             appTheme = AppThemeMode.SYSTEM,
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
+            appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.OCEAN,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
             trafficCaptureMode = resolvedMode,
             tunEnabled = resolvedMode == TrafficCaptureMode.VPN,
@@ -434,6 +442,17 @@ enum class AppThemeMode(@StringRes val displayNameRes: Int) {
     @SerializedName("SYSTEM") SYSTEM(R.string.theme_system),
     @SerializedName("LIGHT") LIGHT(R.string.theme_light),
     @SerializedName("DARK") DARK(R.string.theme_dark);
+
+    companion object {
+    }
+}
+
+enum class AppGradientTheme(@StringRes val displayNameRes: Int) {
+    @SerializedName("OCEAN") OCEAN(R.string.gradient_theme_ocean),
+    @SerializedName("VIOLET") VIOLET(R.string.gradient_theme_violet),
+    @SerializedName("TEAL") TEAL(R.string.gradient_theme_teal),
+    @SerializedName("ROSE") ROSE(R.string.gradient_theme_rose),
+    @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset);
 
     companion object {
     }

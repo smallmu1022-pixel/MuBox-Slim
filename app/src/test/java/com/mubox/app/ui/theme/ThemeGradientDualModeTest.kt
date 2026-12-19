@@ -1,6 +1,7 @@
 package com.mubox.app.ui.theme
 
 import androidx.compose.ui.graphics.luminance
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.AppThemeMode
 import org.junit.Assert.assertEquals
@@ -36,6 +37,42 @@ class ThemeGradientDualModeTest {
             AppThemeMode.SYSTEM,
             AppSettings(appTheme = AppThemeMode.LIGHT).normalized().appTheme
         )
+    }
+
+    @Test
+    fun everyGradientThemeHasDualModePalettes() {
+        // Each selectable gradient must render in both system modes:
+        // dark stops stay dark, light stops stay light, and no theme
+        // falls back to another theme's palette.
+        val darkPalettes = mutableSetOf<List<androidx.compose.ui.graphics.Color>>()
+        val lightPalettes = mutableSetOf<List<androidx.compose.ui.graphics.Color>>()
+        for (theme in AppGradientTheme.entries) {
+            val dark = backgroundGradientColors(theme, isDark = true)
+            val light = backgroundGradientColors(theme, isDark = false)
+            assertEquals(3, dark.size)
+            assertEquals(3, light.size)
+            assertTrue("$theme dark stops", dark.all { it.luminance() < 0.5f })
+            assertTrue("$theme light stops", light.all { it.luminance() > 0.5f })
+            assertTrue("$theme palettes overlap", dark.intersect(light.toSet()).isEmpty())
+            darkPalettes.add(dark)
+            lightPalettes.add(light)
+        }
+        assertEquals(AppGradientTheme.entries.size, darkPalettes.size)
+        assertEquals(AppGradientTheme.entries.size, lightPalettes.size)
+    }
+
+    @Test
+    fun gradientChoiceSurvivesNormalization() {
+        // The drawer choice is a real persisted setting: normalized()
+        // (load/import path) must keep it, unlike the legacy manual
+        // light/dark mode which is forced back to SYSTEM.
+        for (theme in AppGradientTheme.entries) {
+            assertEquals(
+                theme,
+                AppSettings(appGradientTheme = theme).normalized().appGradientTheme
+            )
+        }
+        assertEquals(AppGradientTheme.OCEAN, AppSettings().appGradientTheme)
     }
 
     @Test

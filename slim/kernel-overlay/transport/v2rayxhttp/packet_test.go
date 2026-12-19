@@ -512,7 +512,9 @@ func TestPacketWriterConfigClamps(t *testing.T) {
 	}{
 		// maxInFlight holds back a reorder reserve (~1/8, cap 4) for
 		// buffered >= 8; small configs keep every slot.
-		{"defaults", 0, 0, 0, 1 << 20, 30 * time.Millisecond, 30, 27, 30 << 20},
+		// Default maxPost is the Xray decimal 1 MB (1000000), not
+		// 1 MiB: a default-configured server 413s a 1048576 packet.
+		{"defaults", 0, 0, 0, 1000000, 30 * time.Millisecond, 30, 27, 30000000},
 		{"normal", 65536, 30 * time.Millisecond, 16, 65536, 30 * time.Millisecond, 16, 14, 1 << 20},
 		{"at caps", maxPacketPostBytes, maxPacketInterval, 8, maxPacketPostBytes, maxPacketInterval, 8, 7, maxPacketBufferedBytes},
 		{"product clamp only", 4 << 20, 30 * time.Millisecond, 30, 4 << 20, 30 * time.Millisecond, 30, 27, maxPacketBufferedBytes},
@@ -752,6 +754,94 @@ func TestPacketWriterStatusRetryClassification(t *testing.T) {
 	defer mu.Unlock()
 	if attempts != 2 {
 		t.Fatalf("503 attempts = %d, want 2 (one retry)", attempts)
+	}
+}
+
+// A 413 on the first full-size packet must not tear the connection
+// down: the probe gate holds later seqs, the writer halves the chunk
+// cap and re-splits the same stream bytes from the same seq, and the
+// learned cap is reported for later connections. The sender here
+// plays a server whose scMaxEachPostBytes is 20000 while the client
+// is configured for 65536.
+func TestPacketWriterTooLargeProbeRecovery(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []recordedPacket
+	var rejectedSizes []int
+	sender := func(ctx context.Context, seq int64, payload []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(payload) > 20000 {
+			rejectedSizes = append(rejectedSizes, len(payload))
+			return &packetStatusError{status: 413, text: "413 Request Entity Too Large"}
+		}
+		accepted = append(accepted, recordedPacket{seq, string(payload)})
+		return nil
+	}
+	w := newPacketWriter(sender, context.Background(), 65536, time.Millisecond, 16)
+	var learned []int
+	w.setOnTooLarge(func(capBytes int) {
+		mu.Lock()
+		learned = append(learned, capBytes)
+		mu.Unlock()
+	})
+	payload := bytes.Repeat([]byte("abcdefgh"), 8750) // 70000 bytes
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close after 413 recovery: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 65536 and the halved 32768 are both over the 20000 limit; the
+	// quarter size 16384 lands and lifts the probe.
+	if len(rejectedSizes) != 2 || rejectedSizes[0] != 65536 || rejectedSizes[1] != 32768 {
+		t.Fatalf("rejected sizes = %v, want [65536 32768]", rejectedSizes)
+	}
+	if len(learned) != 2 || learned[0] != 32768 || learned[1] != 16384 {
+		t.Fatalf("learned caps = %v, want [32768 16384]", learned)
+	}
+	var joined []byte
+	for i, p := range accepted {
+		if p.seq != int64(i) {
+			t.Fatalf("accepted packet %d seq = %d, want contiguous from 0 (%v)", i, p.seq, accepted)
+		}
+		if len(p.payload) > 16384 {
+			t.Fatalf("accepted packet %d size = %d, want <= 16384", i, len(p.payload))
+		}
+		joined = append(joined, p.payload...)
+	}
+	if !bytes.Equal(joined, payload) {
+		t.Fatalf("joined payload = %d bytes, want the original %d in order", len(joined), len(payload))
+	}
+}
+
+// The learned 413 cap only shrinks and caps later connections below
+// the configured size; an unset configuration resolves to the Xray
+// decimal default.
+func TestClientLearnedPacketPostCap(t *testing.T) {
+	c := &Client{}
+	if got := c.effectivePacketPostBytes(0); got != 1000000 {
+		t.Fatalf("default cap = %d, want 1000000", got)
+	}
+	if got := c.effectivePacketPostBytes(65536); got != 65536 {
+		t.Fatalf("configured cap = %d, want 65536", got)
+	}
+	c.notePacketTooLarge(32768)
+	if got := c.effectivePacketPostBytes(65536); got != 32768 {
+		t.Fatalf("learned cap = %d, want 32768", got)
+	}
+	if got := c.effectivePacketPostBytes(0); got != 32768 {
+		t.Fatalf("learned cap over default = %d, want 32768", got)
+	}
+	// A larger later report must not raise the learned cap, and a
+	// smaller configured value still wins.
+	c.notePacketTooLarge(500000)
+	if got := c.effectivePacketPostBytes(65536); got != 32768 {
+		t.Fatalf("learned cap after larger report = %d, want 32768", got)
+	}
+	if got := c.effectivePacketPostBytes(16384); got != 16384 {
+		t.Fatalf("smaller configured cap = %d, want 16384", got)
 	}
 }
 

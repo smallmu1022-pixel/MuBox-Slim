@@ -14,12 +14,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeStyle
+
+/** Gradient theme chosen in the drawer; light/dark follows the system. */
+val LocalAppGradientTheme = staticCompositionLocalOf { AppGradientTheme.OCEAN }
 
 private val DarkColorScheme = darkColorScheme(
     primary = BrandBlueLight,
@@ -70,8 +75,9 @@ fun appBackgroundBrush(): Brush {
     // panel brush), so following the system always lands on the matching
     // palette even if the scheme background color changes later.
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return remember(isDark) {
-        Brush.verticalGradient(colors = backgroundGradientColors(isDark))
+    val gradientTheme = LocalAppGradientTheme.current
+    return remember(isDark, gradientTheme) {
+        Brush.verticalGradient(colors = backgroundGradientColors(gradientTheme, isDark))
     }
 }
 
@@ -79,11 +85,19 @@ fun appBackgroundBrush(): Brush {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SingBoxTheme(
+    gradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
     content: @Composable () -> Unit
 ) {
-    // Theme follows the system only; there is no manual light/dark choice.
+    // Light/dark follows the system only; there is no manual
+    // light/dark choice. The gradient theme only picks the colour
+    // palette, and each palette has a light and a dark variant, so
+    // a system mode switch swaps the whole palette automatically.
     val useDarkTheme = isSystemInDarkTheme()
-    val colorScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
+    val baseScheme = if (useDarkTheme) DarkColorScheme else LightColorScheme
+    val colorScheme = baseScheme.copy(
+        primary = gradientAccentColor(gradientTheme, useDarkTheme),
+        tertiary = gradientAccentColor(gradientTheme, useDarkTheme)
+    )
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -100,6 +114,7 @@ fun SingBoxTheme(
         }
     }
     CompositionLocalProvider(
+        LocalAppGradientTheme provides gradientTheme,
         LocalAppThemeStyle provides AppThemeStyle.DEFAULT,
         LocalRippleConfiguration provides RippleConfiguration()
     ) {
