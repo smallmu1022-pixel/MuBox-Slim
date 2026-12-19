@@ -660,8 +660,14 @@ internal fun CommandManager.recordAttributedTraffic(records: List<AttributedConn
         val targets = record.targets.ifEmpty {
             setOf(
                 RuntimeNodeRef(
-                    nodeId = TrafficRepository.UNATTRIBUTED_NODE_ID,
-                    nodeName = context.getString(R.string.traffic_unattributed)
+                    nodeId = TrafficRepository.fallbackNodeId(record.route),
+                    nodeName = context.getString(
+                        if (record.route == AppTrafficRoute.DIRECT) {
+                            R.string.traffic_direct
+                        } else {
+                            R.string.traffic_unattributed
+                        }
+                    )
                 )
             )
         }

@@ -483,6 +483,7 @@
     <string name="node_detail_metered_protection">High-cost metered node protection</string>
     <string name="node_detail_metered_protection_subtitle">Only enters the runtime config after explicit manual selection; blocks routing, DNS, detours, and background probes</string>
     <string name="traffic_unattributed">Unattributed traffic</string>
+    <string name="traffic_direct">Direct traffic</string>
     <string name="traffic_background_probe">Background probe traffic</string>
     <string name="traffic_health_check">Health-check traffic</string>
     <string name="node_detail_tcp_fast_open">TCP Fast Open</string>

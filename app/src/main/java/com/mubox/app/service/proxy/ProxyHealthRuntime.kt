@@ -666,8 +666,14 @@ internal fun ProxyOnlyService.recordAttributedTraffic(records: List<AttributedCo
         val targets = record.targets.ifEmpty {
             setOf(
                 RuntimeNodeRef(
-                    nodeId = TrafficRepository.UNATTRIBUTED_NODE_ID,
-                    nodeName = getString(R.string.traffic_unattributed)
+                    nodeId = TrafficRepository.fallbackNodeId(record.route),
+                    nodeName = getString(
+                        if (record.route == AppTrafficRoute.DIRECT) {
+                            R.string.traffic_direct
+                        } else {
+                            R.string.traffic_unattributed
+                        }
+                    )
                 )
             )
         }
