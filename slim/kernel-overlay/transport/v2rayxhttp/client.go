@@ -17,13 +17,15 @@
 // compatibility against a real Xray / Mihomo XHTTP server still has to be
 // verified on a CI-built AAR and a live server; see XHTTP_PREVIEW_STATUS.md.
 //
-// Reality detection: EffectiveMode needs to know whether the outbound TLS is
-// REALITY. That is read from the tls.Config passed to NewClient by a type
-// assertion to *tls.RealityClientConfig (exported in sing-box common/tls,
-// built with the with_utls tag that CI always enables). No extra option field
-// is needed for it. A kTLS-wrapped Reality config is not unwrapped here,
-// so kernel_tx / kernel_rx must not be combined with REALITY + XHTTP:
-// the App strips them for that combination in OutboundFixer.fix.
+// Reality detection: isRealityConfig reads whether the outbound TLS is
+// REALITY from the tls.Config passed to NewClient by a type assertion to
+// *tls.RealityClientConfig (exported in sing-box common/tls, built with
+// the with_utls tag that CI always enables). Auto mode resolution no
+// longer depends on it (auto always resolves to packet-up, see
+// effectiveMode); the detection is retained at the call site. A
+// kTLS-wrapped Reality config is not unwrapped here, so kernel_tx /
+// kernel_rx must not be combined with REALITY + XHTTP: the App strips
+// them for that combination in OutboundFixer.fix.
 package v2rayxhttp
 
 import (
@@ -269,22 +271,28 @@ func (c *Client) effectivePacketPostBytes(configured int) int {
 // reality_no_utls.go (builds without uTLS) so this package compiles under
 // either tag set.
 
-// effectiveMode resolves the wire mode following mihomo's EffectiveMode:
-// an explicit mode (anything but "" / "auto") wins; otherwise REALITY with
-// a download-settings block means stream-up, and anything else means
-// packet-up. REALITY without download-settings used to mean stream-one,
-// but device evidence (2026-12-09, home WiFi, LazyCat XHTTP) showed
-// packet-up downloads at ~5 MB/s vs stream-one at 1-2 MB/s, so auto now
-// resolves REALITY to packet-up too. DownloadSettings is a real option
-// field, so auto + REALITY + download-settings can reach stream-up
-// without an explicit mode.
-func effectiveMode(mode string, hasReality, hasDownloadConfig bool) string {
+// effectiveMode resolves the wire mode: an explicit mode (anything but
+// "" / "auto") always wins, so stream-up / stream-one remain reachable
+// when a node or link asks for them by name. Auto always resolves to
+// packet-up, including REALITY with a download-settings block. This
+// deliberately deviates from Xray / mihomo, where auto + REALITY +
+// downloadSettings means stream-up: MuBox's upload self-healing (the
+// three-stage watchdog, bad-entry retirement, the 1000000-byte packet
+// cap and 413 auto-halving) lives on the packet-up path, so auto
+// flipping to stream-up when a download leg is configured would bypass
+// those fixes. Device evidence supports packet-up here: REALITY
+// without download-settings already resolved to packet-up since
+// 2026-12-09 (packet-up downloads ~5 MB/s vs stream-one 1-2 MB/s on
+// home WiFi), and on 2026-12-20 the dual-port download split
+// (upload 9583 / download 9584) ran packet-up end to end, including a
+// 400 MB download, with the download leg on its own pool. The two
+// bool inputs (hasReality / hasDownloadConfig at the call site) are
+// retained so the call site keeps showing what auto used to depend
+// on; they no longer change the result.
+func effectiveMode(mode string, _, _ bool) string {
 	mode = strings.TrimSpace(mode)
 	if mode != "" && mode != "auto" {
 		return mode
-	}
-	if hasReality && hasDownloadConfig {
-		return ModeStreamUp
 	}
 	return ModePacketUp
 }
@@ -335,15 +343,21 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	}()
 	mode := effectiveMode(options.Mode, isRealityConfig(tlsConfig), options.DownloadSettings != nil)
 	// Debug marker so the actual wire mode can be confirmed from the
-	// device log: auto + Reality resolves to packet-up since 2026-12-09
-	// (device evidence: packet-up ~5 MB/s vs stream-one 1-2 MB/s on home
-	// WiFi). A stream-one result here for auto + Reality would mean the
-	// default changed back or the mode was set explicitly.
+	// device log: auto always resolves to packet-up, including
+	// auto + Reality + downloadSettings (since 2026-12-20; see
+	// effectiveMode). A stream-up / stream-one result here means the
+	// mode was set explicitly, not by auto.
 	log.DebugContext(ctx, "xhttp: effective mode: ", mode, " (configured: ", options.Mode, ")")
 	switch mode {
 	case ModePacketUp, ModeStreamUp, ModeStreamOne:
 	default:
 		return nil, E.New("xhttp: unsupported mode: " + mode)
+	}
+	// Xray parity: stream-one is a single bidirectional stream, so a
+	// downloadSettings block cannot take effect there. Reject it
+	// instead of silently ignoring the configured download leg.
+	if mode == ModeStreamOne && options.DownloadSettings != nil {
+		return nil, E.New("xhttp: download_settings requires packet-up or stream-up mode, not stream-one")
 	}
 
 	// Reject an ALPN list with no TCP protocol this transport speaks
@@ -567,7 +581,13 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			if err != nil {
 				return nil, E.Cause(err, "parse download_settings server")
 			}
-			if ds.TLS == nil && tlsConfig != nil {
+			// Same host, different port (the common split setup: a
+			// second port on the same server forwarding into the same
+			// XHTTP inbound) keeps the main leg's TLS identity: the
+			// SNI / Reality keys belong to that host, only the port
+			// differs, so no separate tls block is needed.
+			sameDownloadHost := strings.EqualFold(downloadAddr.AddrString(), serverAddr.AddrString())
+			if ds.TLS == nil && tlsConfig != nil && !sameDownloadHost {
 				// The download leg targets another server but carries
 				// no tls block: inheriting the main leg's TLS identity
 				// (SNI / Reality keys belong to the main host) would
@@ -583,6 +603,11 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			}
 			downloadURL.Host = downloadAddr.String()
 			downloadHost = downloadAddr.String()
+			if sameDownloadHost && ds.TLS == nil {
+				// Inheriting the main TLS identity also means the
+				// main Host header, not "host:download-port".
+				downloadHost = host
+			}
 			if ds.TLS != nil {
 				if !ds.TLS.Enabled {
 					downloadTLSConfig = nil
@@ -650,6 +675,12 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		warm = nil
 	}
 	client.httpClient = newTransportPool(ctx, newRoundTripper, warm)
+	if options.DownloadSettings != nil && strings.TrimSpace(options.DownloadSettings.Server) != "" {
+		// Discriminating evidence for split up/down: the upload leg
+		// address vs the download leg address actually configured.
+		// A correct exit IP alone does not prove the split engaged.
+		log.DebugContext(ctx, "xhttp: download split, mode: ", mode, ", upload: ", serverAddr.String(), ", download: ", downloadURL.Host, ", download host: ", downloadHost)
+	}
 	if options.DownloadSettings != nil {
 		dlWarm := client.warmDownloadStandby
 		if dialer == nil {

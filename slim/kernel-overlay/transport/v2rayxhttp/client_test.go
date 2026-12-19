@@ -52,11 +52,17 @@ func TestEffectiveMode(t *testing.T) {
 		{"explicit stream-one wins", "stream-one", false, false, "stream-one"},
 		{"explicit packet-up wins over reality", "packet-up", true, false, "packet-up"},
 		{"explicit stream-up wins", "stream-up", false, false, "stream-up"},
+		{"explicit stream-up wins with download", "stream-up", true, true, "stream-up"},
 		{"empty no reality", "", false, false, "packet-up"},
 		{"auto no reality", "auto", false, false, "packet-up"},
 		{"auto reality no download", "auto", true, false, "packet-up"},
 		{"empty reality no download", "", true, false, "packet-up"},
-		{"auto reality with download", "auto", true, true, "stream-up"},
+		// Auto must stay on packet-up even with REALITY + a download
+		// leg, so the packet-up upload fixes keep applying when the
+		// download split is configured (deviation from Xray / mihomo).
+		{"auto reality with download", "auto", true, true, "packet-up"},
+		{"empty reality with download", "", true, true, "packet-up"},
+		{"auto download no reality", "auto", false, true, "packet-up"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -699,4 +705,49 @@ func TestNewClientRejectsH3OnlyALPN(t *testing.T) {
 		t.Fatalf("NewClient with h3+h2 ALPN must be accepted: %v", err)
 	}
 	_ = c.(*Client).Close()
+}
+
+// Split up/down (downloadSettings): stream-one cannot honour a
+// download leg and must reject it instead of silently ignoring it;
+// a same-host download server on another port inherits the main TLS
+// identity without a separate tls block; a different host without a
+// tls block is still rejected.
+func TestDownloadSplitValidation(t *testing.T) {
+	addr := M.ParseSocksaddr("203.0.113.7:9583")
+	ctx := context.Background()
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{
+		Mode:             "stream-one",
+		DownloadSettings: &option.V2RayXHTTPDownloadSettings{Server: "203.0.113.7", ServerPort: 9584},
+	}, nil); err == nil {
+		t.Fatal("stream-one with download_settings must be rejected")
+	}
+	mainTLS, err := tls.NewClient(ctx, logger.NOP(), "example.com", option.OutboundTLSOptions{
+		Enabled:    true,
+		ServerName: "example.com",
+		ALPN:       badoption.Listable[string]{"h2"},
+	})
+	if err != nil {
+		t.Fatalf("build main tls config: %v", err)
+	}
+	c, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{
+		Mode:             "packet-up",
+		DownloadSettings: &option.V2RayXHTTPDownloadSettings{Server: "203.0.113.7", ServerPort: 9584},
+	}, mainTLS)
+	if err != nil {
+		t.Fatalf("same-host download split must inherit main TLS: %v", err)
+	}
+	client := c.(*Client)
+	if client.downloadURL.Host != "203.0.113.7:9584" {
+		t.Fatalf("download host = %q, want 203.0.113.7:9584", client.downloadURL.Host)
+	}
+	if client.downloadPool == nil {
+		t.Fatal("downloadPool must exist for split download")
+	}
+	_ = client.Close()
+	if _, err := NewClient(ctx, nil, addr, option.V2RayXHTTPOptions{
+		Mode:             "packet-up",
+		DownloadSettings: &option.V2RayXHTTPDownloadSettings{Server: "198.51.100.9", ServerPort: 9584},
+	}, mainTLS); err == nil {
+		t.Fatal("different-host download without tls block must be rejected")
+	}
 }
