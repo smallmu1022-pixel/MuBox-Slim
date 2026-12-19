@@ -345,6 +345,12 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	default:
 		return nil, E.New("xhttp: unsupported mode: " + mode)
 	}
+	// Xray parity: stream-one is a single bidirectional stream, so a
+	// downloadSettings block cannot take effect there. Reject it
+	// instead of silently ignoring the configured download leg.
+	if mode == ModeStreamOne && options.DownloadSettings != nil {
+		return nil, E.New("xhttp: download_settings requires packet-up or stream-up mode, not stream-one")
+	}
 
 	// Reject an ALPN list with no TCP protocol this transport speaks
 	// (h3-only) up front instead of silently downgrading to the
@@ -567,7 +573,13 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			if err != nil {
 				return nil, E.Cause(err, "parse download_settings server")
 			}
-			if ds.TLS == nil && tlsConfig != nil {
+			// Same host, different port (the common split setup: a
+			// second port on the same server forwarding into the same
+			// XHTTP inbound) keeps the main leg's TLS identity: the
+			// SNI / Reality keys belong to that host, only the port
+			// differs, so no separate tls block is needed.
+			sameDownloadHost := strings.EqualFold(downloadAddr.AddrString(), serverAddr.AddrString())
+			if ds.TLS == nil && tlsConfig != nil && !sameDownloadHost {
 				// The download leg targets another server but carries
 				// no tls block: inheriting the main leg's TLS identity
 				// (SNI / Reality keys belong to the main host) would
@@ -583,6 +595,11 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			}
 			downloadURL.Host = downloadAddr.String()
 			downloadHost = downloadAddr.String()
+			if sameDownloadHost && ds.TLS == nil {
+				// Inheriting the main TLS identity also means the
+				// main Host header, not "host:download-port".
+				downloadHost = host
+			}
 			if ds.TLS != nil {
 				if !ds.TLS.Enabled {
 					downloadTLSConfig = nil
@@ -650,6 +667,12 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		warm = nil
 	}
 	client.httpClient = newTransportPool(ctx, newRoundTripper, warm)
+	if options.DownloadSettings != nil && strings.TrimSpace(options.DownloadSettings.Server) != "" {
+		// Discriminating evidence for split up/down: the upload leg
+		// address vs the download leg address actually configured.
+		// A correct exit IP alone does not prove the split engaged.
+		log.DebugContext(ctx, "xhttp: download split, mode: ", mode, ", upload: ", serverAddr.String(), ", download: ", downloadURL.Host, ", download host: ", downloadHost)
+	}
 	if options.DownloadSettings != nil {
 		dlWarm := client.warmDownloadStandby
 		if dialer == nil {
