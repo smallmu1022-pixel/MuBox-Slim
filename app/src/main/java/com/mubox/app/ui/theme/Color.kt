@@ -435,7 +435,7 @@ private val GradientSurfaces: Map<AppGradientTheme, Pair<GradientSurfacePalette,
             Color(0xFF8FAFA7), Color(0xFF054635), Color(0xFFDAE4E2),
             Color(0xFFC6B7DD), Color(0xFFAE6985), Color(0xFF9E4B6C)
         ) to lightSurfaces(
-            Color(0xFFF0EDFF), Color(0xFFFEF4FA), Color(0xFFDEFAED),
+            Color(0xFFF0EDFF), Color(0xFFFDF0FB), Color(0xFFDEFAED),
             Color(0xFFFCE0F0), Color(0xFFA0005C),
             Color(0xFFE0409B), Color(0xFFCFF8E5), Color(0xFF8B004F),
             Color(0xFF8A7280), Color(0xFFCEAABE), Color(0xFF9AE0BF)
