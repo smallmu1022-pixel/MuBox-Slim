@@ -4,6 +4,7 @@ import android.graphics.BlurMaskFilter
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -361,18 +362,32 @@ fun Modifier.liquidGlassDialogPanel(
             scaleY = scale.value
             this.alpha = alpha.value
         }.liquidGlassPanel(shape = shape, dialog = true, shadowElevation = shadowElevation)
+            .border(1.dp, popupSurfaceBorderColor(), shape)
     } else {
         this.liquidGlassPanel(shape = shape, dialog = true, shadowElevation = shadowElevation)
+            .border(1.dp, popupSurfaceBorderColor(), shape)
     }
+}
+
+// Unified popup surface for every menu, dialog and sheet: one
+// frosted tint of the current theme surface at a fixed opacity
+// (light 92%, dark 94%) so dropdowns and dialogs match instead of
+// menus sitting near-solid while dialogs let the page text show
+// through. Change popup opacity here only.
+@Composable
+fun popupSurfaceColor(): Color {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.94f else 0.92f)
+}
+
+@Composable
+fun popupSurfaceBorderColor(): Color {
+    return MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
 }
 
 @Composable
 fun liquidGlassDialogContainerColor(): Color {
-    return if (isLiquidGlassTheme()) {
-        Color.Transparent
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    return popupSurfaceColor()
 }
 
 @Composable

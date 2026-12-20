@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.mubox.app.ui.theme.liquidGlassDialogPanel
+import com.mubox.app.ui.theme.popupSurfaceColor
 import com.mubox.app.utils.AppUpdater
 import com.mubox.app.utils.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
@@ -80,6 +82,9 @@ fun AppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.liquidGlassDialogPanel(),
+        containerColor = popupSurfaceColor(),
+        tonalElevation = androidx.compose.ui.unit.Dp(0f),
         title = { Text("发现新版本") },
         text = {
             when (val p = phase) {

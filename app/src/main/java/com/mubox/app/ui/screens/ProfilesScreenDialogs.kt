@@ -57,6 +57,7 @@ import com.mubox.app.ui.theme.isLiquidGlassTheme
 import com.mubox.app.ui.theme.liquidGlassCheckboxColors
 import com.mubox.app.ui.theme.liquidGlassPanel
 import com.mubox.app.ui.theme.liquidGlassDialogPanel
+import com.mubox.app.ui.theme.popupSurfaceColor
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
 import com.mubox.app.ui.theme.liquidGlassOutlinedTextFieldColors
 import com.mubox.app.ui.theme.liquidGlassTextFieldBorderColor
@@ -65,11 +66,8 @@ import com.mubox.app.ui.theme.liquidGlassTextFieldPanel
 
 @Composable
 internal fun Modifier.profileDialogPanel(shape: RoundedCornerShape): Modifier {
-    return if (isLiquidGlassTheme()) {
-        liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
-    } else {
-        background(MaterialTheme.colorScheme.surface, shape)
-    }
+    return background(popupSurfaceColor(), shape)
+        .liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
 }
 
 @Composable

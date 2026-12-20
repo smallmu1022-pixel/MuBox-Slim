@@ -54,6 +54,7 @@ import com.mubox.app.ui.theme.liquidGlassButtonPanel
 import com.mubox.app.ui.theme.liquidGlassDialogPanel
 import com.mubox.app.ui.theme.liquidGlassOutlinedTextFieldColors
 import com.mubox.app.ui.theme.liquidGlassPanel
+import com.mubox.app.ui.theme.popupSurfaceColor
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
 import com.mubox.app.ui.theme.liquidGlassTextButtonColors
 import com.mubox.app.ui.theme.liquidGlassTextButtonContentColor
@@ -64,11 +65,8 @@ import com.mubox.app.ui.theme.liquidGlassTextFieldPanel
 
 @Composable
 private fun Modifier.nodeSelectionDialogPanel(shape: RoundedCornerShape = RoundedCornerShape(28.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
-    } else {
-        background(MaterialTheme.colorScheme.surface, shape)
-    }
+    return background(popupSurfaceColor(), shape)
+        .liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
 }
 
 @Composable
