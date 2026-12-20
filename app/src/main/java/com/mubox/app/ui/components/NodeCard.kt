@@ -42,18 +42,9 @@ private val NodeDetourPulsePurple = Color(0xFF8B5CF6)
 
 @Composable
 private fun Modifier.nodeOverflowMenuPanel(): Modifier {
-    val shape = RoundedCornerShape(12.dp)
-    return if (isLiquidGlassTheme()) {
-        width(100.dp) // 交给 LiquidGlassDropdownMenu 去绘制玻璃面板，这里只控制宽度
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = shape
-            )
-            .width(100.dp)
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; here only the width is set.
+    return width(100.dp)
 }
 
 /** 节点卡片流量格式化（1 位小数，B/KB/MB/GB/TB），列表与网格卡片共用。 */

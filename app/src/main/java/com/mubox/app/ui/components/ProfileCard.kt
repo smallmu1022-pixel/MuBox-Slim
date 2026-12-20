@@ -68,18 +68,9 @@ private const val PROFILE_CARD_SHADOW_ALPHA_LIGHT = 0.03f
 
 @Composable
 private fun Modifier.profileOverflowMenuPanel(): Modifier {
-    val shape = RoundedCornerShape(12.dp)
-    return if (isLiquidGlassTheme()) {
-        width(100.dp)
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = shape
-            )
-            .width(100.dp)
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; here only the width is set.
+    return width(100.dp)
 }
 
 @Composable

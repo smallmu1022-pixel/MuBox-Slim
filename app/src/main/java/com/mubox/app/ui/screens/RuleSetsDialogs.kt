@@ -51,11 +51,9 @@ import com.mubox.app.ui.theme.liquidGlassPressFeedback
 
 @Composable
 private fun Modifier.ruleSetMenuPanel(shape: RoundedCornerShape = RoundedCornerShape(12.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        this
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; no second background layer here.
+    return this
 }
 
 @Composable

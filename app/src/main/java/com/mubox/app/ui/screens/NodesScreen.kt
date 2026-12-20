@@ -128,16 +128,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun Modifier.nodesMenuPanel(shape: RoundedCornerShape = RoundedCornerShape(12.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        this // 交给 LiquidGlassDropdownMenu 去绘制玻璃面板
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = shape
-            )
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; no second background layer here.
+    return this
 }
 
 @Composable
