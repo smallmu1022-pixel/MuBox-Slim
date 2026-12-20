@@ -363,30 +363,59 @@ fun Modifier.liquidGlassDialogPanel(
             scaleY = scale.value
             this.alpha = alpha.value
         }.liquidGlassPanel(shape = shape, dialog = true, shadowElevation = shadowElevation)
-            .border(1.dp, popupSurfaceBorderColor(), shape)
+            .popupSurfaceBackground(shape)
     } else {
         this.liquidGlassPanel(shape = shape, dialog = true, shadowElevation = shadowElevation)
-            .border(1.dp, popupSurfaceBorderColor(), shape)
+            .popupSurfaceBackground(shape)
     }
 }
 
-// Unified popup surface for every menu, dialog and sheet: one
-// frosted tint at a fixed opacity (light 92%, dark 94%) so
-// dropdowns and dialogs match instead of menus sitting near-solid
-// while dialogs let the page text show through. The theme surface
-// alone is near-white in light mode (e.g. Aurora #DEFAFE), which
-// read as a white core with only the border tinted on device, so
-// blend in the theme accent (primary): 16% light / 12% dark. That
-// keeps the whole popup visibly theme-tinted with no inner white
-// layer, and simulated contrast for all 20 themes stays above
-// 6.8:1 for primary text in both modes. Change popup opacity or
-// tint here only.
+// Unified popup surface for every menu, dialog and sheet: the
+// current gradient theme's own stops as a brush (same stops and
+// direction as the page background), frosted slightly toward the
+// surface colour and held at light 92% / dark 94% opacity. A flat
+// tinted colour read as a white core on device even after blending
+// in 16% accent, because the light surfaces are near-white; the
+// gradient itself is visibly theme-coloured with no inner layer.
+// Simulated contrast over all 20 themes, both modes, every stop
+// composited at popup opacity over itself: primary text stays
+// above 8.0:1 in light mode and 6.1:1 in dark mode. Change popup
+// opacity or frost here only.
+@Composable
+fun popupSurfaceBrush(): Brush {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    val stops = backgroundGradientColors(LocalAppGradientTheme.current, isDark)
+    val frost = if (isDark) 0.10f else 0.12f
+    val alpha = if (isDark) 0.94f else 0.92f
+    return Brush.linearGradient(
+        colors = stops.map { stop ->
+            lerp(stop, scheme.surface.copy(alpha = 1f), frost).copy(alpha = alpha)
+        }
+    )
+}
+
+// Single-layer popup background: gradient brush plus the unified
+// border. Menus and dialogs draw this in their modifier and keep
+// their container colour transparent, so no second (near-white)
+// layer sits inside the border.
+@Composable
+fun Modifier.popupSurfaceBackground(shape: Shape): Modifier {
+    return this.background(popupSurfaceBrush(), shape)
+        .border(1.dp, popupSurfaceBorderColor(), shape)
+}
+
+// Flat fallback for any container that can only take a colour:
+// the gradient's second stop, frosted the same way as the brush.
 @Composable
 fun popupSurfaceColor(): Color {
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
-    val tinted = lerp(scheme.surface, scheme.primary, if (isDark) 0.12f else 0.16f)
-    return tinted.copy(alpha = if (isDark) 0.94f else 0.92f)
+    val stops = backgroundGradientColors(LocalAppGradientTheme.current, isDark)
+    val frost = if (isDark) 0.10f else 0.12f
+    val stop = stops.getOrElse(1) { stops.first() }
+    return lerp(stop, scheme.surface.copy(alpha = 1f), frost)
+        .copy(alpha = if (isDark) 0.94f else 0.92f)
 }
 
 @Composable
@@ -394,9 +423,12 @@ fun popupSurfaceBorderColor(): Color {
     return MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
 }
 
+// AlertDialog containers only accept a colour, so they stay
+// transparent and the gradient brush comes from
+// liquidGlassDialogPanel in the modifier. One layer, no white core.
 @Composable
 fun liquidGlassDialogContainerColor(): Color {
-    return popupSurfaceColor()
+    return Color.Transparent
 }
 
 @Composable

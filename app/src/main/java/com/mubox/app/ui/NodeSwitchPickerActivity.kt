@@ -50,7 +50,6 @@ import com.mubox.app.repository.setActiveNodeWithResult
 import com.mubox.app.ui.theme.LiquidGlassDialogEffect
 import com.mubox.app.ui.theme.SingBoxTheme
 import com.mubox.app.ui.theme.liquidGlassDialogPanel
-import com.mubox.app.ui.theme.popupSurfaceColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -95,8 +94,7 @@ class NodeSwitchPickerActivity : ComponentActivity() {
 
 @Composable
 private fun Modifier.nodeSwitchPickerPanel(shape: RoundedCornerShape = RoundedCornerShape(28.dp)): Modifier {
-    return background(popupSurfaceColor(), shape)
-        .liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
+    return liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
 }
 
 @Composable

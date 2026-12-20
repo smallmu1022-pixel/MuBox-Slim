@@ -69,7 +69,6 @@ import com.mubox.app.ui.theme.liquidGlassButtonPanel
 import com.mubox.app.ui.theme.liquidGlassMutedContentColor
 import com.mubox.app.ui.theme.liquidGlassOutlinedTextFieldColors
 import com.mubox.app.ui.theme.liquidGlassDialogPanel
-import com.mubox.app.ui.theme.popupSurfaceColor
 import com.mubox.app.ui.theme.liquidGlassPanel
 import com.mubox.app.ui.theme.LiquidGlassDialogEffect
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
@@ -84,8 +83,7 @@ import androidx.compose.animation.core.tween
 
 @Composable
 private fun Modifier.dialogPanel(shape: RoundedCornerShape = RoundedCornerShape(28.dp)): Modifier {
-    return this.background(popupSurfaceColor(), shape)
-        .liquidGlassDialogPanel(shape = shape, shadowElevation = 22.dp)
+    return this.liquidGlassDialogPanel(shape = shape, shadowElevation = 22.dp)
 }
 
 @Composable

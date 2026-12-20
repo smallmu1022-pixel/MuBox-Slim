@@ -5,7 +5,6 @@ import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -34,12 +33,15 @@ fun LiquidGlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = Modifier
-                // 为偏移模糊阴影预留完整空间，避免弹窗边界把底部阴影裁成横线。
-                .padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 20.dp)
                 .liquidGlassPanel(shape = menuShape, shadowElevation = 12.dp)
-                .border(1.dp, popupSurfaceBorderColor(), menuShape)
+                .popupSurfaceBackground(menuShape)
+                // 为偏移模糊阴影预留完整空间，避免弹窗边界把底部阴影裁成横线。
+                // Padding sits inside the brush background; putting it
+                // first left the border inset as a visible inner
+                // rectangle (the reported white core frame).
+                .padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 20.dp)
                 .then(modifier), // 这里的 modifier 控制具体大小（如 width(100.dp)）
-            containerColor = popupSurfaceColor(),
+            containerColor = Color.Transparent,
             shape = menuShape,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp, // 取消原生阴影，使用液态玻璃自带的阴影
@@ -55,8 +57,8 @@ fun LiquidGlassDropdownMenu(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
-            modifier = modifier.border(1.dp, popupSurfaceBorderColor(), menuShape),
-            containerColor = popupSurfaceColor(),
+            modifier = Modifier.popupSurfaceBackground(menuShape).then(modifier),
+            containerColor = Color.Transparent,
             shape = menuShape,
             tonalElevation = 0.dp,
             shadowElevation = 8.dp,
