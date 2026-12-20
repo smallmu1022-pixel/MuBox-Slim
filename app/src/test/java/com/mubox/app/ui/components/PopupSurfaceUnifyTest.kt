@@ -13,8 +13,8 @@ class PopupSurfaceUnifyTest {
         assertTrue(theme.contains("fun popupSurfaceBrush()"))
         assertTrue(theme.contains("backgroundGradientColors(theme, isDark)"))
         assertTrue(theme.contains("richPopupStop(stop, isDark, accent)"))
-        assertTrue(theme.contains("saturation * 2.2f"))
-        assertTrue(theme.contains("rich.copy(alpha = 0.96f)"))
+        assertTrue(theme.contains("saturation * 1.6f"))
+        assertTrue(theme.contains("rich.copy(alpha = if (isDark) 0.96f else 0.95f)"))
         // AlertDialog containers stay transparent; the brush comes
         // from liquidGlassDialogPanel so there is no second layer.
         assertTrue(

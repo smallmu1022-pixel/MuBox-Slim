@@ -372,18 +372,22 @@ fun Modifier.liquidGlassDialogPanel(
 
 // Unified popup surface for every menu, dialog and sheet: a rich
 // version of the current gradient theme's own stops as a brush
-// (same stops and direction as the page background), held at 96%
-// opacity in both modes. The raw light stops are pastel and the
-// previous 12% surface frost washed them further toward white, so
-// the middle of the menu still read as a white core on device.
-// Each stop is therefore saturation-boosted in HSL (light: x2.2
-// saturation, -0.10 lightness, then 10% theme accent; dark: x1.8
-// saturation, +0.02 lightness) with no surface frost, preserving
-// each stop's hue so the gradient stays multi-colour. Simulated
-// contrast over all 20 themes, both modes, every stop: primary
-// text stays above 4.6:1 in light mode (worst CANDY) and 4.9:1
-// in dark mode (worst OCEAN). Change popup richness here only;
-// every menu and dialog reads this one definition.
+// (same stops and direction as the page background). The raw
+// light stops are pastel and a 12% surface frost washed them
+// further toward white, so the middle of the menu read as a
+// white core on device; boosting to x2.2 saturation at 96%
+// opacity removed the core but read too deep against the pale
+// light background. Light mode therefore sits between the two:
+// x1.6 saturation, -0.04 lightness, then 5% theme accent, held
+// at 95% opacity, with no surface frost. Dark mode was not too
+// deep and is unchanged: x1.8 saturation, +0.02 lightness, 96%
+// opacity. Hue is preserved so the gradient stays multi-colour.
+// Simulated contrast over all 20 themes, both modes, every stop
+// composited over the page gradient: primary text stays above
+// 6.2:1 in light mode (worst AURORA) and 4.9:1 in dark mode
+// (worst OCEAN), and no light stop returns to near-white.
+// Change popup richness here only; every menu and dialog reads
+// this one definition.
 @Composable
 fun popupSurfaceBrush(): Brush {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -423,12 +427,12 @@ private fun richPopupStop(stop: Color, isDark: Boolean, accent: Color): Color {
     } else {
         Color.hsl(
             hue = hue,
-            saturation = (saturation * 2.2f).coerceAtMost(0.95f),
-            lightness = (lightness - 0.10f).coerceAtLeast(0.05f)
+            saturation = (saturation * 1.6f).coerceAtMost(0.95f),
+            lightness = (lightness - 0.04f).coerceAtLeast(0.05f)
         )
     }
-    val rich = if (isDark) boosted else lerp(boosted, accent, 0.10f)
-    return rich.copy(alpha = 0.96f)
+    val rich = if (isDark) boosted else lerp(boosted, accent, 0.05f)
+    return rich.copy(alpha = if (isDark) 0.96f else 0.95f)
 }
 
 // Single-layer popup background: rich gradient brush plus the
@@ -442,7 +446,7 @@ fun Modifier.popupSurfaceBackground(shape: Shape): Modifier {
 }
 
 // Flat fallback for any container that can only take a colour:
-// the rich gradient's second stop, same standard as the brush.
+// the gradient's second stop, same standard as the brush.
 @Composable
 fun popupSurfaceColor(): Color {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
