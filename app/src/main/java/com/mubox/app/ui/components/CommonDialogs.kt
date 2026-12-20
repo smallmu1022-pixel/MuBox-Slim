@@ -3,6 +3,17 @@ package com.mubox.app.ui.components
 import androidx.compose.ui.res.stringResource
 import com.mubox.app.R
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import com.mubox.app.model.AppGradientTheme
+import com.mubox.app.ui.theme.backgroundGradientColors
+import com.mubox.app.ui.theme.popupSurfaceBorderColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -536,6 +547,130 @@ fun SingleSelectDialog(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .liquidGlassTextButtonPanel(shape = RoundedCornerShape(25.dp)),
+                colors = liquidGlassTextButtonColors(
+                    contentColor = liquidGlassTextButtonContentColor(
+                        defaultColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        liquidColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            ) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        }
+    }
+}
+
+/**
+ * 应用主题双排选择：两列网格，渐变色块+名称+选中态。
+ * 语义与 SingleSelectDialog 一致：点选只暂存，确定才生效，取消放弃。
+ * 弹窗表面走统一磨砂半透 dialogPanel。
+ */
+@Composable
+fun GradientThemeSelectDialog(
+    title: String,
+    selectedTheme: AppGradientTheme,
+    onSelect: (AppGradientTheme) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var tempSelected by remember(selectedTheme) { mutableStateOf(selectedTheme) }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Dialog(onDismissRequest = onDismiss) {
+        LiquidGlassDialogEffect()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .dialogPanel()
+                .padding(24.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                itemsIndexed(AppGradientTheme.entries) { _, theme ->
+                    val isSelected = theme == tempSelected
+                    val shape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(
+                                Brush.linearGradient(backgroundGradientColors(theme, isDark)),
+                                shape
+                            )
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    popupSurfaceBorderColor()
+                                },
+                                shape = shape
+                            )
+                            .clickable { tempSelected = theme }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Spacer(modifier = Modifier.aspectRatio(2.4f))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (isSelected) {
+                                    Icons.Rounded.RadioButtonChecked
+                                } else {
+                                    Icons.Rounded.RadioButtonUnchecked
+                                },
+                                contentDescription = null,
+                                tint = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(theme.displayNameRes),
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = { onSelect(tempSelected) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .liquidGlassButtonPanel(shape = RoundedCornerShape(25.dp)),
+                colors = liquidGlassButtonColors(
+                    defaultContainerColor = MaterialTheme.colorScheme.primary,
+                    defaultContentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                shape = RoundedCornerShape(25.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.common_ok),
+                    fontWeight = FontWeight.Bold,
+                    color = liquidGlassButtonContentColor(MaterialTheme.colorScheme.onPrimary)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier

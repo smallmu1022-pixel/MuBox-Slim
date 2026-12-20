@@ -729,6 +729,18 @@
     <string name="gradient_theme_forest">Emerald Forest</string>
     <string name="gradient_theme_indigo">Starry Indigo</string>
     <string name="gradient_theme_amber">Amber Gold</string>
+    <string name="gradient_theme_aurora">Aurora</string>
+    <string name="gradient_theme_sunset_glow">Sunset Glow</string>
+    <string name="gradient_theme_island">Island</string>
+    <string name="gradient_theme_candy">Candy</string>
+    <string name="gradient_theme_neon_night">Neon Night</string>
+    <string name="gradient_theme_mist_forest">Mist Forest</string>
+    <string name="gradient_theme_sunrise">Sunrise</string>
+    <string name="gradient_theme_glacier">Glacier</string>
+    <string name="gradient_theme_peach_soda">Peach Soda</string>
+    <string name="gradient_theme_lime_mint">Lime Mint</string>
+    <string name="gradient_theme_desert_gold">Desert Gold</string>
+    <string name="gradient_theme_rainbow_candy">Rainbow Candy</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">Follow System</string>
     <string name="language_chinese">简体中文</string>

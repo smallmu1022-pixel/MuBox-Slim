@@ -81,7 +81,10 @@ class ThemeGradientDualModeTest {
             )
         }
         assertEquals(AppGradientTheme.OCEAN, AppSettings().appGradientTheme)
-        assertEquals(8, AppGradientTheme.entries.size)
+        assertEquals(20, AppGradientTheme.entries.size)
+        // 旧存量选择不丢不错位：原 8 种顺序不变，新预设只追加。
+        assertEquals(AppGradientTheme.INDIGO, AppGradientTheme.entries[6])
+        assertEquals(AppGradientTheme.AMBER, AppGradientTheme.entries[7])
         assertEquals(AppGradientTheme.OCEAN, AppGradientTheme.entries.first())
     }
 
