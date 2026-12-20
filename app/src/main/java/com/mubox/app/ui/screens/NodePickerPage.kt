@@ -274,7 +274,7 @@ internal fun NodePickerPage(
                                 imageVector = Icons.Rounded.FilterAlt,
                                 contentDescription = null,
                                 tint = if (nodeFilter.filterMode == FilterMode.NONE) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    MaterialTheme.colorScheme.onSurface
                                 } else {
                                     MaterialTheme.colorScheme.primary
                                 }

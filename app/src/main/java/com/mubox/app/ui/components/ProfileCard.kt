@@ -416,7 +416,7 @@ fun ProfileCard(
                     DropdownMenuItem(
                         text = {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.common_update), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.common_update), color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         onClick = {
@@ -428,7 +428,7 @@ fun ProfileCard(
                     DropdownMenuItem(
                         text = {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(if (isEnabled) stringResource(R.string.common_disable) else stringResource(R.string.common_enable), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(if (isEnabled) stringResource(R.string.common_disable) else stringResource(R.string.common_enable), color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         onClick = {
@@ -440,7 +440,7 @@ fun ProfileCard(
                     DropdownMenuItem(
                         text = {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.common_edit), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.common_edit), color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         onClick = {
@@ -452,7 +452,7 @@ fun ProfileCard(
                     DropdownMenuItem(
                         text = {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         onClick = {

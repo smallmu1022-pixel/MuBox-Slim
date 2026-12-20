@@ -11,8 +11,10 @@ class PopupSurfaceUnifyTest {
     fun popupSurfaceUsesOneOpacityStandard() {
         val theme = source("ui/theme/LiquidGlassTheme.kt")
         assertTrue(theme.contains("fun popupSurfaceBrush()"))
-        assertTrue(theme.contains("backgroundGradientColors(LocalAppGradientTheme.current, isDark)"))
-        assertTrue(theme.contains("val alpha = if (isDark) 0.94f else 0.92f"))
+        assertTrue(theme.contains("backgroundGradientColors(theme, isDark)"))
+        assertTrue(theme.contains("richPopupStop(stop, isDark, accent)"))
+        assertTrue(theme.contains("saturation * 2.2f"))
+        assertTrue(theme.contains("rich.copy(alpha = 0.96f)"))
         // AlertDialog containers stay transparent; the brush comes
         // from liquidGlassDialogPanel so there is no second layer.
         assertTrue(

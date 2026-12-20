@@ -264,7 +264,7 @@ fun NodeCard(
                                     ) {
                                         Text(
                                             stringResource(R.string.common_edit),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 },
@@ -282,7 +282,7 @@ fun NodeCard(
                                     ) {
                                         Text(
                                             stringResource(R.string.common_export),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 },
@@ -300,7 +300,7 @@ fun NodeCard(
                                     ) {
                                         Text(
                                             stringResource(R.string.common_latency),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 },
@@ -318,7 +318,7 @@ fun NodeCard(
                                     ) {
                                         Text(
                                             stringResource(R.string.common_delete),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 },
@@ -621,7 +621,7 @@ fun NodeGridCard(
                             ) {
                                 Text(
                                     stringResource(R.string.common_edit),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         },
@@ -639,7 +639,7 @@ fun NodeGridCard(
                             ) {
                                 Text(
                                     stringResource(R.string.common_export),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         },
@@ -657,7 +657,7 @@ fun NodeGridCard(
                             ) {
                                 Text(
                                     stringResource(R.string.common_latency),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         },
@@ -675,7 +675,7 @@ fun NodeGridCard(
                             ) {
                                 Text(
                                     stringResource(R.string.common_delete),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         },

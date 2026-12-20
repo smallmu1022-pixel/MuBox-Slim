@@ -410,7 +410,7 @@ private fun RuleSetMenuItem(textRes: Int, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(stringResource(textRes), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(textRes), color = MaterialTheme.colorScheme.onSurface)
             }
         },
         onClick = onClick,

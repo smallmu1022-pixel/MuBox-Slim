@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 
@@ -92,22 +91,17 @@ private fun findPopupWindow(view: View): View? {
 
 @Composable
 fun liquidGlassDropdownMenuItemColors(): MenuItemColors {
-    return if (isLiquidGlassTheme()) {
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        MenuDefaults.itemColors(
-            textColor = liquidGlassMenuColor(isDark, darkAlpha = 0.9f, lightAlpha = 0.85f),
-            leadingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.8f, lightAlpha = 0.7f),
-            trailingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.8f, lightAlpha = 0.7f),
-            disabledTextColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f),
-            disabledLeadingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f),
-            disabledTrailingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f)
-        )
-    } else {
-        MenuDefaults.itemColors()
-    }
-}
-
-private fun liquidGlassMenuColor(isDark: Boolean, darkAlpha: Float, lightAlpha: Float): Color {
-    val baseColor = if (isDark) Color.White else Color.Black
-    return baseColor.copy(alpha = if (isDark) darkAlpha else lightAlpha)
+    // Menu text sits on the rich gradient popup surface, so it
+    // always uses the primary onSurface colour at full strength
+    // instead of the grey onSurfaceVariant / alpha-dimmed shades
+    // that read washed out on the gradient.
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return MenuDefaults.itemColors(
+        textColor = onSurface,
+        leadingIconColor = onSurface,
+        trailingIconColor = onSurface,
+        disabledTextColor = onSurface.copy(alpha = 0.38f),
+        disabledLeadingIconColor = onSurface.copy(alpha = 0.38f),
+        disabledTrailingIconColor = onSurface.copy(alpha = 0.38f)
+    )
 }
