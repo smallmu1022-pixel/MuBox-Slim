@@ -99,24 +99,24 @@ private val GradientPalettes: Map<AppGradientTheme, Pair<List<Color>, List<Color
             listOf(Color(0xFFBBF7D0), Color(0xFFCCFBF1), Color(0xFFFEF3C7), Color(0xFFE0F5CB))
         ),
     AppGradientTheme.SUNRISE to (
-        listOf(Color(0xFF7F1D1D), Color(0xFF9A3412), Color(0xFF713F12), Color(0xFF773017)) to
-            listOf(Color(0xFFFECACA), Color(0xFFFED7AA), Color(0xFFFEF9C3), Color(0xFFFEE4C6))
+        listOf(Color(0xFF7F1D1D), Color(0xFF9A3412), Color(0xFF713F12), Color(0xFF134E4A)) to
+            listOf(Color(0xFFFECACA), Color(0xFFFED7AA), Color(0xFFFEF9C3), Color(0xFFCCFBF1))
         ),
     AppGradientTheme.GLACIER to (
-        listOf(Color(0xFF164E63), Color(0xFF1E3A8A), Color(0xFF4C1D95), Color(0xFF34337E)) to
-            listOf(Color(0xFFA5F3FC), Color(0xFFBFDBFE), Color(0xFFDDD6FE), Color(0xFFC4E3FD))
+        listOf(Color(0xFF164E63), Color(0xFF1E3A8A), Color(0xFF4C1D95), Color(0xFF064E3B)) to
+            listOf(Color(0xFFA5F3FC), Color(0xFFBFDBFE), Color(0xFFDDD6FE), Color(0xFFA7F3D0))
         ),
     AppGradientTheme.PEACH_SODA to (
-        listOf(Color(0xFF78350F), Color(0xFF9F1239), Color(0xFF831843), Color(0xFF7E252C)) to
-            listOf(Color(0xFFFDE68A), Color(0xFFFDB9B9), Color(0xFFFAB2D9), Color(0xFFFBCAB6))
+        listOf(Color(0xFF78350F), Color(0xFF9F1239), Color(0xFF831843), Color(0xFF4C1D95)) to
+            listOf(Color(0xFFFDE68A), Color(0xFFFDB9B9), Color(0xFFFAB2D9), Color(0xFFDDD6FE))
         ),
     AppGradientTheme.LIME_MINT to (
         listOf(Color(0xFF365314), Color(0xFF065F46), Color(0xFF155E75), Color(0xFF245949)) to
             listOf(Color(0xFFD9F99D), Color(0xFFA7F3D0), Color(0xFFA5F3FC), Color(0xFFBCF6D1))
         ),
     AppGradientTheme.DESERT_GOLD to (
-        listOf(Color(0xFF292524), Color(0xFF713F12), Color(0xFF1C1917), Color(0xFF221E1D)) to
-            listOf(Color(0xFFE7E5E4), Color(0xFFFDE68A), Color(0xFFD6D3D1), Color(0xFFDEDBDA))
+        listOf(Color(0xFF292524), Color(0xFF713F12), Color(0xFF1C1917), Color(0xFF365314)) to
+            listOf(Color(0xFFE7E5E4), Color(0xFFFDE68A), Color(0xFFD6D3D1), Color(0xFFD9F99D))
         ),
     AppGradientTheme.RAINBOW_CANDY to (
         listOf(Color(0xFF4C1D95), Color(0xFF831843), Color(0xFF064E3B), Color(0xFF263864)) to
