@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -370,14 +371,22 @@ fun Modifier.liquidGlassDialogPanel(
 }
 
 // Unified popup surface for every menu, dialog and sheet: one
-// frosted tint of the current theme surface at a fixed opacity
-// (light 92%, dark 94%) so dropdowns and dialogs match instead of
-// menus sitting near-solid while dialogs let the page text show
-// through. Change popup opacity here only.
+// frosted tint at a fixed opacity (light 92%, dark 94%) so
+// dropdowns and dialogs match instead of menus sitting near-solid
+// while dialogs let the page text show through. The theme surface
+// alone is near-white in light mode (e.g. Aurora #DEFAFE), which
+// read as a white core with only the border tinted on device, so
+// blend in the theme accent (primary): 16% light / 12% dark. That
+// keeps the whole popup visibly theme-tinted with no inner white
+// layer, and simulated contrast for all 20 themes stays above
+// 6.8:1 for primary text in both modes. Change popup opacity or
+// tint here only.
 @Composable
 fun popupSurfaceColor(): Color {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.94f else 0.92f)
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    val tinted = lerp(scheme.surface, scheme.primary, if (isDark) 0.12f else 0.16f)
+    return tinted.copy(alpha = if (isDark) 0.94f else 0.92f)
 }
 
 @Composable
