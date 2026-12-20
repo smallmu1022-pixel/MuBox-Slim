@@ -30,6 +30,7 @@ import com.mubox.app.ui.theme.liquidGlassButtonPanel
 import com.mubox.app.ui.theme.liquidGlassDividerColor
 import com.mubox.app.ui.theme.liquidGlassPanel
 import com.mubox.app.ui.theme.liquidGlassDialogPanel
+import androidx.compose.foundation.background
 import com.mubox.app.ui.theme.liquidGlassProgressColor
 import com.mubox.app.ui.theme.liquidGlassProgressTrackColor
 import com.mubox.app.ui.theme.liquidGlassTextButtonContentColor
@@ -69,17 +70,29 @@ private fun ExportImportCard(
             )
         }
         Column(
-            modifier = panelModifier,
+            modifier = if (dialog) {
+                panelModifier
+            } else {
+                panelModifier
+            },
             content = content
         )
         return
     }
 
     Card(
-        modifier = modifier,
+        modifier = if (dialog) {
+            modifier.liquidGlassDialogPanel(shape = shape, shadowElevation = 20.dp)
+        } else {
+            modifier
+        },
         shape = shape,
         colors = CardDefaults.cardColors(
-            containerColor = exportImportCardContainerColor(useLiquidGlass, containerColor)
+            containerColor = if (dialog) {
+                Color.Transparent
+            } else {
+                exportImportCardContainerColor(useLiquidGlass, containerColor)
+            }
         ),
         content = content
     )

@@ -88,6 +88,7 @@ fun SelectProfileDialog(
     AlertDialog(
         modifier = Modifier.liquidGlassDialogPanel(),
         containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
         onDismissRequest = onDismiss,
         title = {
             Text(

@@ -64,11 +64,7 @@ import com.mubox.app.ui.theme.liquidGlassTextFieldPanel
 
 @Composable
 private fun Modifier.nodeSelectionDialogPanel(shape: RoundedCornerShape = RoundedCornerShape(28.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
-    } else {
-        background(MaterialTheme.colorScheme.surface, shape)
-    }
+    return liquidGlassDialogPanel(shape = shape, shadowElevation = 24.dp)
 }
 
 @Composable

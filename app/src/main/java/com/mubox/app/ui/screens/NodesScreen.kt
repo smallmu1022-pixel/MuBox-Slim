@@ -128,16 +128,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun Modifier.nodesMenuPanel(shape: RoundedCornerShape = RoundedCornerShape(12.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        this // 交给 LiquidGlassDropdownMenu 去绘制玻璃面板
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = shape
-            )
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; no second background layer here.
+    return this
 }
 
 @Composable
@@ -564,7 +557,7 @@ fun NodesScreen(
                                             tint = if (activeIndex >= 0) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                                             }
                                         )
                                     },
@@ -572,9 +565,9 @@ fun NodesScreen(
                                         Text(
                                             text = "定位当前节点",
                                             color = if (activeIndex >= 0) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                MaterialTheme.colorScheme.onSurface
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                                             }
                                         )
                                     },
@@ -599,14 +592,14 @@ fun NodesScreen(
                                             tint = if (hasFilter) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                MaterialTheme.colorScheme.onSurface
                                             }
                                         )
                                     },
                                     text = {
                                         Text(
                                             text = stringResource(R.string.nodes_filter),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     },
                                     onClick = {
@@ -621,13 +614,13 @@ fun NodesScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.Sort,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = MaterialTheme.colorScheme.onSurface
                                         )
                                     },
                                     text = {
                                         Text(
                                             text = stringResource(R.string.nodes_sort),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     },
                                     onClick = {

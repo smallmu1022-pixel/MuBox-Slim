@@ -51,11 +51,9 @@ import com.mubox.app.ui.theme.liquidGlassPressFeedback
 
 @Composable
 private fun Modifier.ruleSetMenuPanel(shape: RoundedCornerShape = RoundedCornerShape(12.dp)): Modifier {
-    return if (isLiquidGlassTheme()) {
-        this
-    } else {
-        background(MaterialTheme.colorScheme.surfaceVariant, shape)
-    }
+    // Surface and border come from the unified popup surface in
+    // LiquidGlassDropdownMenu; no second background layer here.
+    return this
 }
 
 @Composable
@@ -183,6 +181,9 @@ private fun RuleSetOutboundNameDialogIfVisible(
     if (show && !displayName.isNullOrBlank()) {
         AlertDialog(
             onDismissRequest = onDismiss,
+            modifier = Modifier.liquidGlassDialogPanel(),
+            containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
             title = { Text(stringResource(R.string.common_outbound)) },
             text = { Text(displayName) },
             confirmButton = {
@@ -409,7 +410,7 @@ private fun RuleSetMenuItem(textRes: Int, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(stringResource(textRes), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(textRes), color = MaterialTheme.colorScheme.onSurface)
             }
         },
         onClick = onClick,
@@ -490,6 +491,7 @@ fun RuleSetEditorDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
         title = {
             Text(
                 text = if (initialRuleSet == null) stringResource(R.string.rulesets_add) else stringResource(R.string.rulesets_edit),
@@ -616,6 +618,7 @@ fun DefaultRuleSetProgressDialog(
         modifier = Modifier.liquidGlassDialogPanel(),
         onDismissRequest = {},
         containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
         title = {
             Text(
                 text = stringResource(R.string.rulesets_add_default),

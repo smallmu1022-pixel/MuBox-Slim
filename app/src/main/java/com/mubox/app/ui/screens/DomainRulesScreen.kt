@@ -458,6 +458,7 @@ fun DomainRuleEditorDialog(
         modifier = Modifier.liquidGlassDialogPanel(),
         onDismissRequest = onDismiss,
         containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
         title = {
             Text(
                 text = if (initialRule == null) stringResource(R.string.domain_rules_add) else stringResource(R.string.domain_rules_edit),

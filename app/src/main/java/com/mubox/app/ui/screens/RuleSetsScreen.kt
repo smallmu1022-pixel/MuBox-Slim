@@ -371,6 +371,7 @@ fun RuleSetsScreen(
                 outboundEditingRuleSet = null
             },
             containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
             shape = RoundedCornerShape(24.dp),
             title = { Text(stringResource(R.string.rulesets_select_inbound), color = MaterialTheme.colorScheme.onSurface) },
             text = {

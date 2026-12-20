@@ -361,6 +361,7 @@ fun CustomRuleEditorDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
         title = {
             Text(
                 text = if (initialRule == null) stringResource(R.string.custom_rules_add) else stringResource(R.string.custom_rules_edit),

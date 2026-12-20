@@ -283,6 +283,7 @@ fun ConnectionInfoScreen(
         AlertDialog(
             modifier = Modifier.liquidGlassDialogPanel(),
             containerColor = liquidGlassDialogContainerColor(),
+            tonalElevation = androidx.compose.ui.unit.Dp(0f),
             onDismissRequest = { showConfirmDeleteAll = false },
             title = { Text(stringResource(R.string.connection_info_close_all)) },
             text = {

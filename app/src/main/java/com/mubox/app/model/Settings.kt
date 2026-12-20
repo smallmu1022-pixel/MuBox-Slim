@@ -464,7 +464,19 @@ enum class AppGradientTheme(@StringRes val displayNameRes: Int) {
     @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset),
     @SerializedName("FOREST") FOREST(R.string.gradient_theme_forest),
     @SerializedName("INDIGO") INDIGO(R.string.gradient_theme_indigo),
-    @SerializedName("AMBER") AMBER(R.string.gradient_theme_amber);
+    @SerializedName("AMBER") AMBER(R.string.gradient_theme_amber),
+    @SerializedName("AURORA") AURORA(R.string.gradient_theme_aurora),
+    @SerializedName("SUNSET_GLOW") SUNSET_GLOW(R.string.gradient_theme_sunset_glow),
+    @SerializedName("ISLAND") ISLAND(R.string.gradient_theme_island),
+    @SerializedName("CANDY") CANDY(R.string.gradient_theme_candy),
+    @SerializedName("NEON_NIGHT") NEON_NIGHT(R.string.gradient_theme_neon_night),
+    @SerializedName("MIST_FOREST") MIST_FOREST(R.string.gradient_theme_mist_forest),
+    @SerializedName("SUNRISE") SUNRISE(R.string.gradient_theme_sunrise),
+    @SerializedName("GLACIER") GLACIER(R.string.gradient_theme_glacier),
+    @SerializedName("PEACH_SODA") PEACH_SODA(R.string.gradient_theme_peach_soda),
+    @SerializedName("LIME_MINT") LIME_MINT(R.string.gradient_theme_lime_mint),
+    @SerializedName("DESERT_GOLD") DESERT_GOLD(R.string.gradient_theme_desert_gold),
+    @SerializedName("RAINBOW_CANDY") RAINBOW_CANDY(R.string.gradient_theme_rainbow_candy);
 
     companion object {
     }

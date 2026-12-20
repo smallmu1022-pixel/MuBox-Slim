@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 
@@ -33,9 +32,13 @@ fun LiquidGlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = Modifier
-                // 为偏移模糊阴影预留完整空间，避免弹窗边界把底部阴影裁成横线。
-                .padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 20.dp)
                 .liquidGlassPanel(shape = menuShape, shadowElevation = 12.dp)
+                .popupSurfaceBackground(menuShape)
+                // 为偏移模糊阴影预留完整空间，避免弹窗边界把底部阴影裁成横线。
+                // Padding sits inside the brush background; putting it
+                // first left the border inset as a visible inner
+                // rectangle (the reported white core frame).
+                .padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 20.dp)
                 .then(modifier), // 这里的 modifier 控制具体大小（如 width(100.dp)）
             containerColor = Color.Transparent,
             shape = menuShape,
@@ -49,10 +52,15 @@ fun LiquidGlassDropdownMenu(
             content()
         }
     } else {
+        val menuShape = RoundedCornerShape(16.dp)
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
-            modifier = modifier,
+            modifier = Modifier.popupSurfaceBackground(menuShape).then(modifier),
+            containerColor = Color.Transparent,
+            shape = menuShape,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
             content = content
         )
     }
@@ -83,22 +91,17 @@ private fun findPopupWindow(view: View): View? {
 
 @Composable
 fun liquidGlassDropdownMenuItemColors(): MenuItemColors {
-    return if (isLiquidGlassTheme()) {
-        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        MenuDefaults.itemColors(
-            textColor = liquidGlassMenuColor(isDark, darkAlpha = 0.9f, lightAlpha = 0.85f),
-            leadingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.8f, lightAlpha = 0.7f),
-            trailingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.8f, lightAlpha = 0.7f),
-            disabledTextColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f),
-            disabledLeadingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f),
-            disabledTrailingIconColor = liquidGlassMenuColor(isDark, darkAlpha = 0.38f, lightAlpha = 0.38f)
-        )
-    } else {
-        MenuDefaults.itemColors()
-    }
-}
-
-private fun liquidGlassMenuColor(isDark: Boolean, darkAlpha: Float, lightAlpha: Float): Color {
-    val baseColor = if (isDark) Color.White else Color.Black
-    return baseColor.copy(alpha = if (isDark) darkAlpha else lightAlpha)
+    // Menu text sits on the rich gradient popup surface, so it
+    // always uses the primary onSurface colour at full strength
+    // instead of the grey onSurfaceVariant / alpha-dimmed shades
+    // that read washed out on the gradient.
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return MenuDefaults.itemColors(
+        textColor = onSurface,
+        leadingIconColor = onSurface,
+        trailingIconColor = onSurface,
+        disabledTextColor = onSurface.copy(alpha = 0.38f),
+        disabledLeadingIconColor = onSurface.copy(alpha = 0.38f),
+        disabledTrailingIconColor = onSurface.copy(alpha = 0.38f)
+    )
 }
