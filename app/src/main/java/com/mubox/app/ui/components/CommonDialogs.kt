@@ -606,13 +606,9 @@ fun GradientThemeSelectDialog(
                 itemsIndexed(AppGradientTheme.entries) { _, theme ->
                     val isSelected = theme == tempSelected
                     val shape = RoundedCornerShape(14.dp)
-                    Column(
+                    Row(
                         modifier = Modifier
                             .clip(shape)
-                            .background(
-                                Brush.linearGradient(backgroundGradientColors(theme, isDark)),
-                                shape
-                            )
                             .border(
                                 width = if (isSelected) 2.dp else 1.dp,
                                 color = if (isSelected) {
@@ -623,68 +619,76 @@ fun GradientThemeSelectDialog(
                                 shape = shape
                             )
                             .clickable { tempSelected = theme }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Spacer(modifier = Modifier.aspectRatio(2.4f))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (isSelected) {
-                                    Icons.Rounded.RadioButtonChecked
-                                } else {
-                                    Icons.Rounded.RadioButtonUnchecked
-                                },
-                                contentDescription = null,
-                                tint = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(theme.displayNameRes),
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        backgroundGradientColors(theme, isDark)
+                                    ),
+                                    RoundedCornerShape(10.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Text(
+                                    text = "✓",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(theme.displayNameRes),
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
             Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = { onSelect(tempSelected) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .liquidGlassButtonPanel(shape = RoundedCornerShape(25.dp)),
-                colors = liquidGlassButtonColors(
-                    defaultContainerColor = MaterialTheme.colorScheme.primary,
-                    defaultContentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                shape = RoundedCornerShape(25.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.common_ok),
-                    fontWeight = FontWeight.Bold,
-                    color = liquidGlassButtonContentColor(MaterialTheme.colorScheme.onPrimary)
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .liquidGlassTextButtonPanel(shape = RoundedCornerShape(25.dp)),
-                colors = liquidGlassTextButtonColors(
-                    contentColor = liquidGlassTextButtonContentColor(
-                        defaultColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        liquidColor = MaterialTheme.colorScheme.onSurfaceVariant
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .liquidGlassTextButtonPanel(shape = RoundedCornerShape(25.dp)),
+                    colors = liquidGlassTextButtonColors(
+                        contentColor = liquidGlassTextButtonContentColor(
+                            defaultColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            liquidColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
-                )
-            ) {
-                Text(stringResource(R.string.common_cancel))
+                ) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+                Button(
+                    onClick = { onSelect(tempSelected) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .liquidGlassButtonPanel(shape = RoundedCornerShape(25.dp)),
+                    colors = liquidGlassButtonColors(
+                        defaultContainerColor = MaterialTheme.colorScheme.primary,
+                        defaultContentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = RoundedCornerShape(25.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_ok),
+                        fontWeight = FontWeight.Bold,
+                        color = liquidGlassButtonContentColor(MaterialTheme.colorScheme.onPrimary)
+                    )
+                }
             }
         }
     }
