@@ -1,4 +1,4 @@
-﻿package com.mubox.app.model
+package com.mubox.app.model
 
 import androidx.annotation.Keep
 import com.google.gson.annotations.SerializedName
@@ -8,7 +8,7 @@ data class ExportData(
     @SerializedName("version") val version: Int = 1,
     @SerializedName("exportTime") val exportTime: Long,
     @SerializedName("appVersion") val appVersion: String,
-    @SerializedName("settings") val settings: AppSettings, // AppSettings 导出数据
+    @SerializedName("settings") val settings: AppSettings? = null, // 旧备份兼容；新备份只含机场订阅，不导出设置
     @SerializedName("profiles") val profiles: List<ProfileExportData> = emptyList(),
     @SerializedName("activeProfileId") val activeProfileId: String?,
     @SerializedName("activeNodeId") val activeNodeId: String?,
