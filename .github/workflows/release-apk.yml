@@ -49,7 +49,7 @@ jobs:
         id: setup-ndk
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r28c
+          ndk-version: r28
           add-to-path: true
 
       - name: Set up Gradle
@@ -92,33 +92,19 @@ jobs:
           go vet ./transport/v2rayxhttp/ ./option/
           go test ./transport/v2rayxhttp/ ./option/
 
-      - name: Install gomobile
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: |
-          set -euo pipefail
-          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
-          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
-          gomobile init
-
-      - name: Build kernel AAR
+      # sing-ffi build below; gomobile is not used.
+      - name: Build kernel AAR (sing-ffi)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           CGO_ENABLED: "1"
         working-directory: sing-box
         run: |
           set -euo pipefail
-          gomobile bind \
-            -o libbox.aar \
-            -target android/arm64 \
-            -androidapi 24 \
-            -javapkg=io.nekohasekai \
-            -libname=box \
-            -trimpath \
-            -buildvcs=false \
-            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.15.0-beta.4 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
-            -tags "with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0" \
-            ./experimental/libbox
+          # sing-ffi (upstream Makefile: go tool sing-ffi build experimental/libbox/ffi.json)
+          # Keep MuBox slim tags instead of upstream ffi.json full feature tags.
+          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
+          mv /tmp/ffi.json experimental/libbox/ffi.json
+          make lib_android TARGET=android/arm64 OUT=.
           mkdir -p ../app/libs
           cp libbox.aar ../app/libs/libbox.aar
           stat -c 'AAR input size: %s bytes' ../app/libs/libbox.aar
