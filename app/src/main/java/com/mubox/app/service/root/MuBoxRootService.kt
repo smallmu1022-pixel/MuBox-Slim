@@ -19,6 +19,8 @@ import com.mubox.app.repository.config.InboundBuilder
 import com.topjohnwu.superuser.ipc.RootService
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.newCommandServer
+import io.nekohasekai.libbox.version
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch

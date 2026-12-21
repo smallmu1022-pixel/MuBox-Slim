@@ -1186,7 +1186,7 @@ class CommandManager(
     ): String? {
         val token = commandLogClientTokenSequence.incrementAndGet()
         val signals = CommandLogAttemptSignals()
-        val options = CommandClientOptions().apply { CommandClientOptions(commands = listOf(CommandLog), statusInterval = 1500L * 1000L * 1000L) }
+        val options = CommandClientOptions(commands = listOf(CommandLog), statusInterval = 1500L * 1000L * 1000L)
         val client = requireNotNull(
             newCommandClient(
                 createLogClientHandler(delegate, generation, token, signals),

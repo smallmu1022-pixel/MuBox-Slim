@@ -27,6 +27,7 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.newCommandServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext

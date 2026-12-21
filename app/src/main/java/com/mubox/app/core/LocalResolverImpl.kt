@@ -95,7 +95,6 @@ object LocalResolverImpl : LocalDNSTransport {
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
             return resolveLookupWithDnsResolver(defaultNetwork, network, domain, key, null)
         }
@@ -187,7 +186,6 @@ object LocalResolverImpl : LocalDNSTransport {
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
             return resolveLookupWithNetworkGetAllByName(defaultNetwork, domain, key, null)
         }
@@ -226,7 +224,7 @@ object LocalResolverImpl : LocalDNSTransport {
                     return exchangeOk(served)
                 }
                 dnsCache.negativeRcode(key)?.let { rcode ->
-                    return lookupErr(rcode)
+                    return exchangeErr(rcode)
                 }
                 val ticket = dnsCache.tryBecomeLeader(key)
                 if (ticket == null) {
@@ -240,7 +238,6 @@ object LocalResolverImpl : LocalDNSTransport {
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
             return resolveExchangeWithDnsResolver(defaultNetwork, message, key, null)
         }

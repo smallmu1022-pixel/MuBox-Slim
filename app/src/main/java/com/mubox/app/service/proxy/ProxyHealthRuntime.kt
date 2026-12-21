@@ -125,6 +125,16 @@ internal fun ProxyOnlyService.startRuntimeCommandClient() {
         override fun writeConnectionEvents(events: ConnectionEvents?) = handleRuntimeConnectionEvents(events)
         override fun writeGroups(groups: List<OutboundGroup>) = handleRuntimeGroups(groups)
         override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
+        // beta.4 新增回调：connected 无额外状态（健康由 writeStatus 驱动）；
+        // clearLogs 真实清 UI 日志仓（保留恢复诊断）；
+        // setDefaultLogLevel 不覆盖用户日志级别设置。
+        override fun connected() = Unit
+        override fun clearLogs() {
+            runCatching {
+                LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
+            }
+        }
+        override fun setDefaultLogLevel(level: Int) = Unit
     }, options)) { "Runtime command client creation failed" }
     runtimeCommandClient = client
     SelectorManager.updateCommandClient(client)
@@ -451,7 +461,7 @@ internal suspend fun ProxyOnlyService.reloadCurrentConfigForSameNodeRecovery(): 
         initializeRuntimeSelector(configContent)
         server.startOrReloadService(
             configContent,
-            OverrideOptions().apply { autoRedirect = false }
+            OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
         )
         BoxWrapperManager.init(server)
         true
@@ -582,7 +592,7 @@ internal fun ProxyOnlyService.handleRuntimeConnectionEvents(events: ConnectionEv
                 proxyConnectionDiffer.clear()
             }
             events.use { store.applyEvents(it) }
-            val items = store.query(ConnectionStateAll, ConnectionSortByDate, "", 0).items
+            val items = store.query(ConnectionStateAll.toInt(), ConnectionSortByDate.toInt(), "", 0).items
             proxyConnectionDiffer.diff(items)
         }
         val eventData = diff.events

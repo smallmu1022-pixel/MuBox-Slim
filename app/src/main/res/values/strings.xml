@@ -202,6 +202,22 @@
 
     <!-- TUN Settings -->
     <string name="tun_settings_split_rules">分流规则</string>
+    <string name="app_merged_search_hint">搜索全部已安装应用</string>
+    <string name="app_merged_filter_all">全部</string>
+    <string name="app_merged_filter_direct">直连 %1$d</string>
+    <string name="app_merged_filter_direct_plain">直连</string>
+    <string name="app_merged_filter_proxy">代理</string>
+    <string name="app_merged_filter_rule">规则 %1$d</string>
+    <string name="app_merged_new_app_hint">新安装应用：跟随规则（当前接管模式决定直连/代理）</string>
+    <string name="app_merged_state_direct">直连（不进 VPN）</string>
+    <string name="app_merged_state_proxy">代理（跟随当前节点）</string>
+    <string name="app_merged_specify_entry">指定出口 ›</string>
+    <string name="app_merged_specify_hint">只影响这个应用，主界面选中节点不变；指定节点失效时会报错，不会静默直连。</string>
+    <string name="app_merged_follow_current">跟随当前节点</string>
+    <string name="app_merged_direct_no_vpn">直连（不进 VPN）</string>
+    <string name="app_merged_specify_node">指定节点</string>
+    <string name="app_merged_groups_header">应用分组规则</string>
+    <string name="app_merged_entry_value">已合并排除列表 · %1$d 直连 · %2$d 条规则</string>
     <string name="tun_settings_title">分应用代理</string>
     <string name="tun_settings_capture_mode">流量接管模式</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>

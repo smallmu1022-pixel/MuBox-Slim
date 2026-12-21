@@ -416,6 +416,20 @@ internal fun CommandManager.createClientHandler(
 
     override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
 
+    // beta.4 新增回调：connected 仅为连接建立通知，健康状态已由
+    // writeStatus/writeGroups/writeConnectionEvents 的 markBaseCommandHealth
+    // 驱动，此处无额外状态要置；clearLogs 是内核要求清 UI 日志仓，
+    // 真实执行（保留恢复诊断，与日志客户端首批回放一致）；
+    // setDefaultLogLevel 是内核下发的默认级别，App 日志级别由用户设置
+    // 独立控制，不被内核覆盖，故不改本地级别。
+    override fun connected() = Unit
+    override fun clearLogs() {
+        runCatching {
+            LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
+        }
+    }
+    override fun setDefaultLogLevel(level: Int) = Unit
+
     override fun initializeClashMode(modeList: List<String>, currentMode: String) {}
     override fun updateClashMode(newMode: String) {}
 
@@ -435,8 +449,8 @@ internal fun CommandManager.createClientHandler(
                 }
                 events.use { store.applyEvents(it) }
                 val snapshotItems = store.query(
-                    ConnectionStateAll,
-                    ConnectionSortByDate,
+                    ConnectionStateAll.toInt(),
+                    ConnectionSortByDate.toInt(),
                     "",
                     0
                 ).items

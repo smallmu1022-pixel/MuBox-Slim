@@ -107,6 +107,10 @@ fun AppRoutingContent(
 
     var editingGroup by remember { mutableStateOf<AppGroup?>(null) }
     var showDeleteGroupConfirm by remember { mutableStateOf<AppGroup?>(null) }
+    // 合并名单（排除列表 + 应用分流）：搜索/筛选/指定出口对话框状态。
+    var mergedQuery by remember { mutableStateOf("") }
+    var mergedFilter by remember { mutableStateOf("all") }
+    var specifyingApp by remember { mutableStateOf<InstalledAppUi?>(null) }
 
     val allNodes by nodesViewModel.allNodes.collectAsStateWithLifecycle()
     val nodesForSelection by nodesViewModel.filteredAllNodes.collectAsStateWithLifecycle()
@@ -259,6 +263,179 @@ fun AppRoutingContent(
         )
     }
 
+    // ---- 合并名单数据与动作 ----
+    // 直连 = 原排除语义：BLOCKLIST 模式进 vpnBlocklist（Builder exclusion，
+    // 不进 VPN）；ALLOWLIST 模式移出 allowlist；ALL 模式切到 BLOCKLIST
+    // 只排除该应用、其余仍全部接管。代理 = 反向操作进 VPN 走当前节点。
+    // 指定节点/拦截 = 单应用 AppGroup（outboundMode NODE/BLOCK，
+    // outboundValue 存节点指纹 id，改名不失效）；配置生成会把指定节点
+    // 拉入 outbounds，节点失效时严格报错，绝不静默直连/改走主节点。
+    val policy = PerAppVpnPolicy.from(settings)
+    fun parsePackages(raw: String): LinkedHashSet<String> = raw
+        .split("\n", "\r", ",", ";", " ", "\t")
+        .map { it.trim() }.filter { it.isNotEmpty() }
+        .toCollection(linkedSetOf())
+    val blocklistPackages = parsePackages(settings.vpnBlocklist)
+    val allowlistPackages = parsePackages(settings.vpnAllowlist)
+    val groupByPackage = remember(settings.appGroups) {
+        buildMap<String, AppGroup> {
+            settings.appGroups.filter { it.enabled }.forEach { group ->
+                group.apps.forEach { app -> putIfAbsent(app.packageName, group) }
+            }
+        }
+    }
+    fun ensureCaptured(packageName: String) {
+        when (settings.vpnAppMode) {
+            VpnAppMode.BLOCKLIST -> if (packageName in blocklistPackages) {
+                settingsViewModel.setVpnBlocklist(
+                    (blocklistPackages - packageName).joinToString("\n")
+                )
+            }
+            VpnAppMode.ALLOWLIST -> if (packageName !in allowlistPackages) {
+                settingsViewModel.setVpnAllowlist(
+                    (allowlistPackages + packageName).joinToString("\n")
+                )
+            }
+            VpnAppMode.ALL -> Unit
+        }
+    }
+    fun setDirect(packageName: String) {
+        when (settings.vpnAppMode) {
+            VpnAppMode.BLOCKLIST -> if (packageName !in blocklistPackages) {
+                settingsViewModel.setVpnBlocklist(
+                    (blocklistPackages + packageName).joinToString("\n")
+                )
+            }
+            VpnAppMode.ALLOWLIST -> if (packageName in allowlistPackages) {
+                settingsViewModel.setVpnAllowlist(
+                    (allowlistPackages - packageName).joinToString("\n")
+                )
+            }
+            VpnAppMode.ALL -> {
+                settingsViewModel.setVpnBlocklist(packageName)
+                settingsViewModel.setVpnAppMode(VpnAppMode.BLOCKLIST)
+            }
+        }
+    }
+    fun removeSingleAppGroup(packageName: String) {
+        groupByPackage[packageName]
+            ?.takeIf { it.apps.size == 1 }
+            ?.let { settingsViewModel.deleteAppGroup(it.id) }
+    }
+    fun upsertSingleAppGroup(app: InstalledAppUi, mode: RuleSetOutboundMode, value: String?) {
+        val existing = groupByPackage[app.packageName]?.takeIf { it.apps.size == 1 }
+        val group = AppGroup(
+            id = existing?.id ?: java.util.UUID.randomUUID().toString(),
+            name = app.appName,
+            apps = listOf(AppInfo(app.packageName, app.appName)),
+            outboundMode = mode,
+            outboundValue = value,
+            enabled = true
+        )
+        if (existing == null) settingsViewModel.addAppGroup(group)
+        else settingsViewModel.updateAppGroup(group)
+    }
+    val directCount = installedApps.count {
+        groupByPackage[it.packageName] == null &&
+            !policy.captures(it.packageName, context.packageName)
+    }
+    val ruleAppCount = groupByPackage.keys.count { pkg ->
+        installedApps.any { it.packageName == pkg }
+    }
+    val mergedApps = remember(
+        installedApps, mergedQuery, mergedFilter, settings, groupByPackage
+    ) {
+        installedApps.filter { app ->
+            val matchesQuery = mergedQuery.isBlank() ||
+                app.appName.contains(mergedQuery, ignoreCase = true) ||
+                app.packageName.contains(mergedQuery, ignoreCase = true)
+            val group = groupByPackage[app.packageName]
+            val captured = policy.captures(app.packageName, context.packageName)
+            val matchesFilter = when (mergedFilter) {
+                "direct" -> group == null && !captured
+                "proxy" -> group == null && captured
+                "rule" -> group != null
+                else -> true
+            }
+            matchesQuery && matchesFilter
+        }
+    }
+
+    val specifying = specifyingApp
+    if (specifying != null) {
+        AlertDialog(
+            onDismissRequest = { specifyingApp = null },
+            title = { Text(specifying.appName) },
+            text = {
+                LazyColumn(modifier = Modifier.height(480.dp)) {
+                    item {
+                        Text(
+                            stringResource(R.string.app_merged_specify_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    item {
+                        TextButton(onClick = {
+                            removeSingleAppGroup(specifying.packageName)
+                            ensureCaptured(specifying.packageName)
+                            specifyingApp = null
+                        }) { Text(stringResource(R.string.app_merged_follow_current)) }
+                    }
+                    item {
+                        TextButton(onClick = {
+                            removeSingleAppGroup(specifying.packageName)
+                            setDirect(specifying.packageName)
+                            specifyingApp = null
+                        }) { Text(stringResource(R.string.app_merged_direct_no_vpn)) }
+                    }
+                    item {
+                        TextButton(onClick = {
+                            ensureCaptured(specifying.packageName)
+                            upsertSingleAppGroup(
+                                specifying, RuleSetOutboundMode.BLOCK, null
+                            )
+                            specifyingApp = null
+                        }) { Text(stringResource(R.string.outbound_tag_block)) }
+                    }
+                    item {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            stringResource(R.string.app_merged_specify_node),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    items(allNodes) { node ->
+                        val selected = groupByPackage[specifying.packageName]
+                            ?.let {
+                                it.outboundMode == RuleSetOutboundMode.NODE &&
+                                    resolveNodeByStoredValue(it.outboundValue, allNodes)?.id == node.id
+                            } == true
+                        TextButton(onClick = {
+                            ensureCaptured(specifying.packageName)
+                            upsertSingleAppGroup(
+                                specifying, RuleSetOutboundMode.NODE, node.id
+                            )
+                            specifyingApp = null
+                        }) {
+                            Text(
+                                (if (selected) "✓ " else "") + node.name +
+                                    " · " + node.protocolDisplay +
+                                    (node.latencyMs?.let { " · ${it}ms" } ?: "")
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { specifyingApp = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(
@@ -277,7 +454,85 @@ fun AppRoutingContent(
                     stringResource(R.string.app_routing_proxy_only_unsupported_hint)
                 )
             }
-        } else if (settings.appGroups.isEmpty()) {
+        } else {
+            item {
+                OutlinedTextField(
+                    value = mergedQuery,
+                    onValueChange = { mergedQuery = it },
+                    label = { Text(stringResource(R.string.app_merged_search_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "all" to stringResource(R.string.app_merged_filter_all),
+                        "direct" to stringResource(R.string.app_merged_filter_direct, directCount),
+                        "proxy" to stringResource(R.string.app_merged_filter_proxy),
+                        "rule" to stringResource(R.string.app_merged_filter_rule, ruleAppCount)
+                    ).forEach { (key, label) ->
+                        if (mergedFilter == key) {
+                            Button(onClick = { mergedFilter = key }) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = { mergedFilter = key }) { Text(label) }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.app_merged_new_app_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            items(mergedApps, key = { it.packageName }) { app ->
+                val group = groupByPackage[app.packageName]
+                val captured = policy.captures(app.packageName, context.packageName)
+                val stateText = when {
+                    group != null -> resolveOutboundText(
+                        group.outboundMode ?: RuleSetOutboundMode.PROXY,
+                        group.outboundValue, allNodes, profiles
+                    ) + " ›"
+                    !captured -> stringResource(R.string.app_merged_state_direct)
+                    else -> stringResource(R.string.app_merged_state_proxy)
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(app.appName, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        app.packageName + " · " + stateText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            removeSingleAppGroup(app.packageName)
+                            setDirect(app.packageName)
+                        }) { Text(stringResource(R.string.app_merged_filter_direct_plain)) }
+                        OutlinedButton(onClick = {
+                            removeSingleAppGroup(app.packageName)
+                            ensureCaptured(app.packageName)
+                        }) { Text(stringResource(R.string.app_merged_filter_proxy)) }
+                        TextButton(onClick = {
+                            if (group != null && group.apps.size > 1) {
+                                editingGroup = group
+                            } else {
+                                specifyingApp = app
+                            }
+                        }) { Text(stringResource(R.string.app_merged_specify_entry)) }
+                    }
+                }
+            }
+            if (settings.appGroups.isNotEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.app_merged_groups_header),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        if (appRoutingSupported && settings.appGroups.isEmpty()) {
             item {
                 EmptyState(
                     Icons.Rounded.Folder,
@@ -285,7 +540,7 @@ fun AppRoutingContent(
                     stringResource(R.string.app_rules_empty_groups_hint)
                 )
             }
-        } else {
+        } else if (appRoutingSupported) {
             item {
                 Text(
                     text = "经系统组件（WebView/下载器）发出的流量不受排除控制",

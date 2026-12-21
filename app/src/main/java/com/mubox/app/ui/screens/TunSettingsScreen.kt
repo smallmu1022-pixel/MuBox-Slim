@@ -374,13 +374,6 @@ fun TunSettingsScreen(
                                 enabled = appListSupported && !perAppApplying,
                                 onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
                             )
-                            SettingItem(
-                                title = stringResource(R.string.tun_settings_allowlist),
-                                subtitle = appListUnsupportedSubtitle,
-                                value = pluralStringResource(R.plurals.tun_settings_allowlist_configured, allowCount, allowCount),
-                                enabled = appListSupported && !perAppApplying,
-                                onClick = { showAllowlistDialog = true }
-                            )
                         }
                         VpnAppMode.BLOCKLIST -> {
                             SettingSwitchItem(
@@ -390,13 +383,6 @@ fun TunSettingsScreen(
                                 checked = settings.autoIncludeNewAppsInPerAppRules,
                                 enabled = appListSupported && !perAppApplying,
                                 onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
-                            )
-                            SettingItem(
-                                title = stringResource(R.string.tun_settings_blocklist),
-                                subtitle = appListUnsupportedSubtitle,
-                                value = pluralStringResource(R.plurals.tun_settings_blocklist_configured, blockCount, blockCount),
-                                enabled = appListSupported && !perAppApplying,
-                                onClick = { showBlocklistDialog = true }
                             )
                         }
                     }
@@ -418,6 +404,12 @@ fun TunSettingsScreen(
 
                 // 分流规则（自路由设置移入）：应用分流 + 域名分流。
                 // 计数读全部规则（含已停用），避免停用规则在入口处读不全。
+                val mergedDirectCount = when (settings.vpnAppMode) {
+                    VpnAppMode.BLOCKLIST -> blockCount
+                    VpnAppMode.ALLOWLIST ->
+                        (installedPackageNames.size - allowCount).coerceAtLeast(0)
+                    VpnAppMode.ALL -> 0
+                }
                 val domainRuleCount = settings.customRules.count {
                     it.type == RuleType.DOMAIN ||
                         it.type == RuleType.DOMAIN_SUFFIX ||
@@ -432,9 +424,9 @@ fun TunSettingsScreen(
                 StandardCard {
                     SettingItem(
                         title = stringResource(R.string.routing_settings_app_routing),
-                        value = pluralStringResource(
-                            R.plurals.routing_settings_app_routing_rules,
-                            settings.appGroups.size,
+                        value = stringResource(
+                            R.string.app_merged_entry_value,
+                            mergedDirectCount,
                             settings.appGroups.size
                         ),
                         onClick = { navController.navigate(Screen.CustomRules.createRoute("app")) }
