@@ -18,7 +18,7 @@
 
 ## 内核补齐状态
 
-CI 固定编译 sing-box `v1.15.0-alpha.16`，上游 `transport/v2ray/transport.go`
+CI 固定编译 sing-box `v1.15.0-beta.4`，上游 `transport/v2ray/transport.go`
 只注册 HTTP、WebSocket、QUIC、gRPC、HTTPUpgrade。预览分支在不改动 `main` 的
 前提下，以内核覆盖层补齐客户端侧实现：
 

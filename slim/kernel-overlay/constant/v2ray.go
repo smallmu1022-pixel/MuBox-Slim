@@ -2,7 +2,7 @@ package constant
 
 // V2Ray transport type constants.
 //
-// Upstream sing-box v1.15.0-alpha.16 only registers HTTP, WebSocket, QUIC,
+// Upstream sing-box v1.15.0-beta.4 only registers HTTP, WebSocket, QUIC,
 // gRPC and HTTPUpgrade. MuBox slim adds the XHTTP client transport on the
 // preview branch; the constant below mirrors the wire value emitted by the
 // App layer ("xhttp"; "splithttp" is normalized to "xhttp" before it reaches
