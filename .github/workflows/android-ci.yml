@@ -98,6 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
           gomobile init
 
       - name: Build kernel AAR
