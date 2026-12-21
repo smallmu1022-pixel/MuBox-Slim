@@ -577,6 +577,11 @@ class UiCleanupStructureTest {
         assertTrue(!routing.contains("app_merged_filter_specified"))
         assertTrue(!routing.contains("\"specified\""))
         assertTrue(routing.contains("app_merged_specify_entry"))
+        // 圈选文案去除：入口副标题与屏蔽提示不再显示，功能保留
+        assertTrue(!tun.contains("app_merged_entry_value"))
+        assertTrue(!routing.contains("app_merged_exclude_system_off"))
+        assertTrue(!routing.contains("app_merged_exclude_system_restore_hint"))
+        assertTrue(routing.contains("app_merged_exclude_system"))
     }
 
     @Test

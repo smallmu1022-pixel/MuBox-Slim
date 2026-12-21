@@ -323,14 +323,6 @@ fun TunSettingsScreen(
                     .split("\n", "\r", ",", ";", " ", "\t")
                     .map { it.trim() }
                     .count { it.isNotEmpty() }
-                val allowCount = settings.vpnAllowlist
-                    .split("\n", "\r", ",", ";", " ", "\t")
-                    .map { it.trim() }
-                    .count { it.isNotEmpty() && (installedPackageNames.isEmpty() || it in installedPackageNames) }
-                val blockCount = settings.vpnBlocklist
-                    .split("\n", "\r", ",", ";", " ", "\t")
-                    .map { it.trim() }
-                    .count { it.isNotEmpty() && (installedPackageNames.isEmpty() || it in installedPackageNames) }
 
                 StandardCard {
                     SettingItem(
@@ -386,12 +378,6 @@ fun TunSettingsScreen(
 
                 // 分流规则（自路由设置移入）：应用分流 + 域名分流。
                 // 计数读全部规则（含已停用），避免停用规则在入口处读不全。
-                val mergedDirectCount = when (settings.vpnAppMode) {
-                    VpnAppMode.BLOCKLIST -> blockCount
-                    VpnAppMode.ALLOWLIST ->
-                        (installedPackageNames.size - allowCount).coerceAtLeast(0)
-                    VpnAppMode.ALL -> 0
-                }
                 val domainRuleCount = settings.customRules.count {
                     it.type == RuleType.DOMAIN ||
                         it.type == RuleType.DOMAIN_SUFFIX ||
@@ -406,11 +392,7 @@ fun TunSettingsScreen(
                 StandardCard {
                     SettingItem(
                         title = stringResource(R.string.routing_settings_app_routing),
-                        value = stringResource(
-                            R.string.app_merged_entry_value,
-                            mergedDirectCount,
-                            settings.appGroups.size
-                        ),
+                        value = "",
                         onClick = { navController.navigate(Screen.CustomRules.createRoute("app")) }
                     )
                     SettingItem(

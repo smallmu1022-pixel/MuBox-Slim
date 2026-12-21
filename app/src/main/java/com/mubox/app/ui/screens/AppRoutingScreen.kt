@@ -576,17 +576,6 @@ fun AppRoutingContent(
                             )
                         }
                     }
-                    Text(
-                        text = stringResource(
-                            if (excludeSystemApps) {
-                                R.string.app_merged_exclude_system_restore_hint
-                            } else {
-                                R.string.app_merged_exclude_system_off
-                            }
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 // 新安装应用跟随规则：与 TUN 设置里同一开关同一存储，
