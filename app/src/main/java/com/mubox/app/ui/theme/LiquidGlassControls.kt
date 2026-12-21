@@ -209,6 +209,13 @@ fun liquidGlassButtonContentColor(
     defaultColor: Color,
     liquidColor: Color = MaterialTheme.colorScheme.primary
 ): Color {
+    // Destructive buttons pass the fixed Destructive red as the
+    // liquid colour and white as the default; map that pair onto
+    // the mode-aware error/onError roles, which are the only red
+    // pairing that reads on both dark and light gradients.
+    if (liquidColor == Destructive) {
+        return MaterialTheme.colorScheme.onError
+    }
     return if (isLiquidGlassTheme()) {
         liquidColor
     } else {
@@ -234,11 +241,23 @@ fun liquidGlassTextButtonContentColor(
     defaultColor: Color,
     liquidColor: Color = defaultColor
 ): Color {
-    return if (isLiquidGlassTheme()) {
-        liquidColor
-    } else {
-        defaultColor
+    val base = if (isLiquidGlassTheme()) liquidColor else defaultColor
+    // Fixed colours passed here (Destructive red, Neutral500) are
+    // mapped to their mode-aware roles; role colours (primary,
+    // error, onSurfaceVariant) keep their hue but are pushed to
+    // the text target against gradient/card/popup backgrounds,
+    // since text buttons also sit inside popup dialogs where the
+    // richer gradient eats roughly a point of contrast.
+    val mapped = when (base) {
+        Destructive -> MaterialTheme.colorScheme.error
+        Neutral500 -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> base
     }
+    return ensureTextContrast(
+        mapped.copy(alpha = 1f),
+        currentThemeTextBackgrounds(),
+        lighten = currentThemeIsDark()
+    )
 }
 
 @Suppress("CognitiveComplexMethod")

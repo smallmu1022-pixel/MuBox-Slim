@@ -1,10 +1,13 @@
 package com.mubox.app.ui.screens
 
-import android.graphics.Bitmap
 import com.mubox.app.R
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -14,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -21,7 +25,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.model.*
 import com.mubox.app.repository.InstalledAppsRepository
-import com.mubox.app.ui.components.ConfirmDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.rememberLocalNetworkPermissionRequest
 import com.mubox.app.ui.theme.Neutral500
@@ -82,9 +85,17 @@ fun AppRoutingScreen(
 }
 
 /**
- * 应用分流列表 + 分组编辑对话框内容（不含顶栏/脚手架），供 AppRoutingScreen
- * 薄壳与 CustomRulesScreen 的「应用分流」标签复用。新增对话框的显隐由调用方
- * 通过 showAddDialog / onAddDialogChange 控制，编辑/删除状态留在内部。
+ * 应用分流合并名单（不含顶栏/脚手架），供 AppRoutingScreen 薄壳与
+ * CustomRulesScreen 的「应用分流」标签复用。新增分组对话框的显隐由调用方
+ * 通过 showAddDialog / onAddDialogChange 控制。
+ *
+ * 名单是唯一的展示面：原「应用分组规则」卡片区块已删除，分组里的应用
+ * 全部展开进名单逐行显示（带「原<分组名>」小标签）。存储不变——
+ * appGroups / vpnBlocklist / vpnAllowlist 原样保留，配置生成路径不变，
+ * 因此改版前后逐 APP 出口等价；行状态由 [classifyMergedAppExit] 按与
+ * 配置生成相同的规则判定（接管范围、智能/全局模式、分组启用与默认
+ * 出口），不出现显示直连实际代理。逐行改出口时只把该应用从原分组
+ * 摘出（其余成员与分组出口不变），不迁移、不删除整组数据。
  * PROXY_ONLY 模式下不显示新增入口，只显示不支持提示（与原页一致）。
  */
 @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
@@ -105,9 +116,7 @@ fun AppRoutingContent(
     val context = LocalContext.current
     val requestLocalNetworkPermission = rememberLocalNetworkPermissionRequest()
 
-    var editingGroup by remember { mutableStateOf<AppGroup?>(null) }
-    var showDeleteGroupConfirm by remember { mutableStateOf<AppGroup?>(null) }
-    // 合并名单（排除列表 + 应用分流）：搜索/筛选/指定出口对话框状态。
+    // 合并名单：搜索/筛选/指定出口对话框状态。
     var mergedQuery by remember { mutableStateOf("") }
     var mergedFilter by remember { mutableStateOf("all") }
     var specifyingApp by remember { mutableStateOf<InstalledAppUi?>(null) }
@@ -127,11 +136,13 @@ fun AppRoutingContent(
         installedAppsViewModel.loadAppsIfNeeded()
     }
 
+    // 全部已安装应用（含系统应用，不含自身），搜索与名单都读这一份。
     val installedApps by installedAppsViewModel.appItems.collectAsStateWithLifecycle()
-    val installedPackageNames by installedAppsViewModel.installedPackageNames.collectAsStateWithLifecycle()
     val inventoryState by installedAppsViewModel.loadingState.collectAsStateWithLifecycle()
-    val inventoryAvailable = installedPackageNames.isNotEmpty() ||
-        inventoryState is InstalledAppsRepository.LoadingState.Loaded
+    // 接管范围与配置生成同源：PerAppVpnScopeResolver 含共享 UID 展开，
+    // 与 ConfigRepository.filterVpnCapturedPackages 的判定一致。
+    // 清单未就绪时 installedApps 为空、名单只显示加载提示，不会把
+    // 未知状态误报成直连。
     val capturedPackages = remember(settings, installedApps, context.packageName) {
         PerAppVpnScopeResolver.resolve(
             policy = PerAppVpnPolicy.from(settings),
@@ -148,23 +159,6 @@ fun AppRoutingContent(
     val loadAppIcons = remember(installedAppsViewModel) {
         installedAppsViewModel::loadIcons
     }
-    val previewPackages = remember(settings.appGroups, inventoryAvailable, capturedPackages) {
-        settings.appGroups.asSequence()
-            .flatMap { group ->
-                group.apps.asSequence()
-                    // 清单未就绪时按已存分组原样读，未知不等于未接管，
-                    // 否则应用分流会读不全（图标/计数先空后补）。
-                    .filter { !inventoryAvailable || it.packageName in capturedPackages }
-                    .take(8)
-            }
-            .map(AppInfo::packageName)
-            .distinct()
-            .toList()
-    }
-    var previewIcons by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
-    LaunchedEffect(previewPackages, loadAppIcons) {
-        previewIcons = loadAppIcons(previewPackages)
-    }
 
     fun saveGroupWithPermissionCheck(group: AppGroup, save: () -> Unit) {
         if (LocalNetworkPermission.requiresLocalNetworkAccess(
@@ -174,20 +168,6 @@ fun AppRoutingContent(
             requestLocalNetworkPermission(save)
         } else {
             save()
-        }
-    }
-
-    fun toggleGroupWithPermissionCheck(group: AppGroup) {
-        val toggle = { settingsViewModel.toggleAppGroupEnabled(group.id) }
-        if (
-            !group.enabled &&
-            LocalNetworkPermission.requiresLocalNetworkAccess(
-                AppSettings(bypassLan = false, appGroups = listOf(group.copy(enabled = true)))
-            )
-        ) {
-            requestLocalNetworkPermission(toggle)
-        } else {
-            toggle()
         }
     }
 
@@ -209,80 +189,34 @@ fun AppRoutingContent(
         )
     }
 
-    if (editingGroup != null) {
-        val originalGroup = requireNotNull(editingGroup)
-        val dormantApps = if (inventoryAvailable) {
-            // 未接管（含已卸载/被排除）的已存应用保存时原样带回，不丢数据。
-            originalGroup.apps.filter { it.packageName !in capturedPackages }
-        } else {
-            emptyList()
-        }
-        AppGroupEditorDialog(
-            initialGroup = originalGroup.copy(
-                apps = if (inventoryAvailable) {
-                    originalGroup.apps.filter { it.packageName in capturedPackages }
-                } else {
-                    // 清单未就绪：原样带入已存应用，保存不会把分组清空。
-                    originalGroup.apps
-                }
-            ),
-            installedApps = selectableApps,
-            nodes = allNodes,
-            nodesForSelection = nodesForSelection,
-            profiles = profiles,
-            loadIcon = loadAppIcon,
-            loadIcons = loadAppIcons,
-            onDismiss = { editingGroup = null },
-            onConfirm = { group ->
-                val mergedGroup = group.copy(
-                    apps = (dormantApps + group.apps).distinctBy(AppInfo::packageName)
-                )
-                saveGroupWithPermissionCheck(mergedGroup) {
-                    settingsViewModel.updateAppGroup(mergedGroup)
-                    editingGroup = null
-                }
-            }
-        )
-    }
-
-    val groupToDelete = showDeleteGroupConfirm
-    if (groupToDelete != null) {
-        ConfirmDialog(
-            title = stringResource(R.string.app_groups_delete_title),
-            message = stringResource(
-                R.string.app_groups_delete_confirm,
-                groupToDelete.name,
-                groupToDelete.apps.size
-            ),
-            confirmText = stringResource(R.string.common_delete),
-            onConfirm = {
-                settingsViewModel.deleteAppGroup(groupToDelete.id)
-                showDeleteGroupConfirm = null
-            },
-            onDismiss = { showDeleteGroupConfirm = null }
-        )
-    }
-
     // ---- 合并名单数据与动作 ----
     // 直连 = 原排除语义：BLOCKLIST 模式进 vpnBlocklist（Builder exclusion，
     // 不进 VPN）；ALLOWLIST 模式移出 allowlist；ALL 模式切到 BLOCKLIST
     // 只排除该应用、其余仍全部接管。代理 = 反向操作进 VPN 走当前节点。
-    // 指定节点/拦截 = 单应用 AppGroup（outboundMode NODE/BLOCK，
-    // outboundValue 存节点指纹 id，改名不失效）；配置生成会把指定节点
-    // 拉入 outbounds，节点失效时严格报错，绝不静默直连/改走主节点。
-    val policy = PerAppVpnPolicy.from(settings)
+    // 指定节点/配置/拦截 = 单应用 AppGroup（outboundMode NODE/PROFILE/
+    // BLOCK，outboundValue 存节点指纹 id，改名不失效）；配置生成会把
+    // 指定节点拉入 outbounds，节点失效时严格报错，绝不静默直连/改走
+    // 主节点。写入单应用分组时 upsertExclusiveAppGroup 会把该应用从
+    // 原多应用分组原子摘出，其余成员不变。
     fun parsePackages(raw: String): LinkedHashSet<String> = raw
         .split("\n", "\r", ",", ";", " ", "\t")
         .map { it.trim() }.filter { it.isNotEmpty() }
         .toCollection(linkedSetOf())
     val blocklistPackages = parsePackages(settings.vpnBlocklist)
     val allowlistPackages = parsePackages(settings.vpnAllowlist)
+    // 存储层 normalizeExclusiveAppAssignments 保证一个包最多在一个分组
+    // （重复时后写者胜），这里同样后写覆盖，与归一化结果一致；停用
+    // 分组也保留映射，用于「原<分组名>（已停用）」标签与摘出动作，
+    // 但分类时停用分组不生效（与配置生成 filter(enabled) 一致）。
     val groupByPackage = remember(settings.appGroups) {
         buildMap<String, AppGroup> {
-            settings.appGroups.filter { it.enabled }.forEach { group ->
-                group.apps.forEach { app -> putIfAbsent(app.packageName, group) }
+            settings.appGroups.forEach { group ->
+                group.apps.forEach { app -> put(app.packageName, group) }
             }
         }
+    }
+    val ruleByPackage = remember(settings.appRules) {
+        settings.appRules.associateBy { it.packageName }
     }
     fun ensureCaptured(packageName: String) {
         when (settings.vpnAppMode) {
@@ -317,10 +251,17 @@ fun AppRoutingContent(
             }
         }
     }
-    fun removeSingleAppGroup(packageName: String) {
-        groupByPackage[packageName]
-            ?.takeIf { it.apps.size == 1 }
-            ?.let { settingsViewModel.deleteAppGroup(it.id) }
+    // 只摘出这一个应用：单应用分组整组删除（即该应用的指定出口）；
+    // 多应用分组保留其余成员与原出口，数据不丢。
+    fun detachFromGroup(packageName: String) {
+        val group = groupByPackage[packageName] ?: return
+        if (group.apps.size <= 1) {
+            settingsViewModel.deleteAppGroup(group.id)
+        } else {
+            settingsViewModel.updateAppGroup(
+                group.copy(apps = group.apps.filterNot { it.packageName == packageName })
+            )
+        }
     }
     fun upsertSingleAppGroup(app: InstalledAppUi, mode: RuleSetOutboundMode, value: String?) {
         val existing = groupByPackage[app.packageName]?.takeIf { it.apps.size == 1 }
@@ -335,26 +276,46 @@ fun AppRoutingContent(
         if (existing == null) settingsViewModel.addAppGroup(group)
         else settingsViewModel.updateAppGroup(group)
     }
-    val directCount = installedApps.count {
-        groupByPackage[it.packageName] == null &&
-            !policy.captures(it.packageName, context.packageName)
+    fun setAppDirect(app: InstalledAppUi) {
+        detachFromGroup(app.packageName)
+        setDirect(app.packageName)
     }
-    val ruleAppCount = groupByPackage.keys.count { pkg ->
-        installedApps.any { it.packageName == pkg }
+    fun setAppProxy(app: InstalledAppUi) {
+        detachFromGroup(app.packageName)
+        ensureCaptured(app.packageName)
+    }
+
+    val exitByPackage = remember(
+        installedApps, capturedPackages, settings.routingMode, groupByPackage, ruleByPackage
+    ) {
+        installedApps.associate { app ->
+            app.packageName to classifyMergedAppExit(
+                captured = app.packageName in capturedPackages,
+                routingMode = settings.routingMode,
+                group = groupByPackage[app.packageName],
+                rule = ruleByPackage[app.packageName]
+            )
+        }
+    }
+    val directCount = exitByPackage.values.count { it.category.isDirect }
+    val specifiedCount = exitByPackage.values.count {
+        it.category == MergedAppExitCategory.SPECIFIED
     }
     val mergedApps = remember(
-        installedApps, mergedQuery, mergedFilter, settings, groupByPackage
+        installedApps, mergedQuery, mergedFilter, exitByPackage, groupByPackage
     ) {
         installedApps.filter { app ->
+            val groupName = groupByPackage[app.packageName]
+                ?.takeIf { it.apps.size > 1 }?.name
             val matchesQuery = mergedQuery.isBlank() ||
                 app.appName.contains(mergedQuery, ignoreCase = true) ||
-                app.packageName.contains(mergedQuery, ignoreCase = true)
-            val group = groupByPackage[app.packageName]
-            val captured = policy.captures(app.packageName, context.packageName)
+                app.packageName.contains(mergedQuery, ignoreCase = true) ||
+                groupName?.contains(mergedQuery, ignoreCase = true) == true
+            val category = exitByPackage[app.packageName]?.category
             val matchesFilter = when (mergedFilter) {
-                "direct" -> group == null && !captured
-                "proxy" -> group == null && captured
-                "rule" -> group != null
+                "direct" -> category?.isDirect == true
+                "proxy" -> category == MergedAppExitCategory.PROXY_CURRENT
+                "specified" -> category == MergedAppExitCategory.SPECIFIED
                 else -> true
             }
             matchesQuery && matchesFilter
@@ -378,15 +339,13 @@ fun AppRoutingContent(
                     }
                     item {
                         TextButton(onClick = {
-                            removeSingleAppGroup(specifying.packageName)
-                            ensureCaptured(specifying.packageName)
+                            setAppProxy(specifying)
                             specifyingApp = null
                         }) { Text(stringResource(R.string.app_merged_follow_current)) }
                     }
                     item {
                         TextButton(onClick = {
-                            removeSingleAppGroup(specifying.packageName)
-                            setDirect(specifying.packageName)
+                            setAppDirect(specifying)
                             specifyingApp = null
                         }) { Text(stringResource(R.string.app_merged_direct_no_vpn)) }
                     }
@@ -424,6 +383,31 @@ fun AppRoutingContent(
                                     " · " + node.protocolDisplay +
                                     (node.latencyMs?.let { " · ${it}ms" } ?: "")
                             )
+                        }
+                    }
+                    if (profiles.isNotEmpty()) {
+                        item {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                stringResource(R.string.app_merged_specify_profile),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        items(profiles) { profile ->
+                            val selected = groupByPackage[specifying.packageName]
+                                ?.let {
+                                    it.outboundMode == RuleSetOutboundMode.PROFILE &&
+                                        it.outboundValue == profile.id
+                                } == true
+                            TextButton(onClick = {
+                                ensureCaptured(specifying.packageName)
+                                upsertSingleAppGroup(
+                                    specifying, RuleSetOutboundMode.PROFILE, profile.id
+                                )
+                                specifyingApp = null
+                            }) {
+                                Text((if (selected) "✓ " else "") + profile.name)
+                            }
                         }
                     }
                 }
@@ -464,12 +448,17 @@ fun AppRoutingContent(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
                     listOf(
                         "all" to stringResource(R.string.app_merged_filter_all),
                         "direct" to stringResource(R.string.app_merged_filter_direct, directCount),
                         "proxy" to stringResource(R.string.app_merged_filter_proxy),
-                        "rule" to stringResource(R.string.app_merged_filter_rule, ruleAppCount)
+                        "specified" to stringResource(
+                            R.string.app_merged_filter_specified, specifiedCount
+                        )
                     ).forEach { (key, label) ->
                         if (mergedFilter == key) {
                             Button(onClick = { mergedFilter = key }) { Text(label) }
@@ -479,96 +468,251 @@ fun AppRoutingContent(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.app_merged_new_app_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            items(mergedApps, key = { it.packageName }) { app ->
-                val group = groupByPackage[app.packageName]
-                val captured = policy.captures(app.packageName, context.packageName)
-                val stateText = when {
-                    group != null -> resolveOutboundText(
-                        group.outboundMode ?: RuleSetOutboundMode.PROXY,
-                        group.outboundValue, allNodes, profiles
-                    ) + " ›"
-                    !captured -> stringResource(R.string.app_merged_state_direct)
-                    else -> stringResource(R.string.app_merged_state_proxy)
+                // 新安装应用跟随规则：与 TUN 设置里同一开关同一存储，
+                // 副标题按当前接管模式说明新应用实际落点。
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.tun_settings_follow_new_apps),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = stringResource(
+                                when (settings.vpnAppMode) {
+                                    VpnAppMode.ALLOWLIST ->
+                                        R.string.tun_settings_follow_allowlist_subtitle
+                                    VpnAppMode.BLOCKLIST ->
+                                        R.string.tun_settings_follow_blocklist_subtitle
+                                    VpnAppMode.ALL ->
+                                        R.string.tun_settings_all_apps_captured
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (settings.vpnAppMode != VpnAppMode.ALL) {
+                        Switch(
+                            checked = settings.autoIncludeNewAppsInPerAppRules,
+                            onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
+                        )
+                    }
                 }
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(app.appName, style = MaterialTheme.typography.bodyLarge)
+                if (settings.routingMode == RoutingMode.GLOBAL_PROXY) {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        app.packageName + " · " + stateText,
+                        text = stringResource(R.string.app_merged_global_mode_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            removeSingleAppGroup(app.packageName)
-                            setDirect(app.packageName)
-                        }) { Text(stringResource(R.string.app_merged_filter_direct_plain)) }
-                        OutlinedButton(onClick = {
-                            removeSingleAppGroup(app.packageName)
-                            ensureCaptured(app.packageName)
-                        }) { Text(stringResource(R.string.app_merged_filter_proxy)) }
-                        TextButton(onClick = {
-                            if (group != null && group.apps.size > 1) {
-                                editingGroup = group
-                            } else {
-                                specifyingApp = app
-                            }
-                        }) { Text(stringResource(R.string.app_merged_specify_entry)) }
-                    }
                 }
             }
-            if (settings.appGroups.isNotEmpty()) {
+            if (installedApps.isEmpty()) {
                 item {
                     Text(
-                        text = stringResource(R.string.app_merged_groups_header),
-                        style = MaterialTheme.typography.labelLarge,
+                        text = when (inventoryState) {
+                            is InstalledAppsRepository.LoadingState.Error ->
+                                inventoryState.message
+                            else -> stringResource(R.string.app_merged_loading_apps)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (mergedApps.isEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.app_merged_empty_result),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        }
-        if (appRoutingSupported && settings.appGroups.isEmpty()) {
-            item {
-                EmptyState(
-                    Icons.Rounded.Folder,
-                    stringResource(R.string.app_rules_empty_groups),
-                    stringResource(R.string.app_rules_empty_groups_hint)
-                )
+            items(mergedApps, key = { it.packageName }) { app ->
+                val group = groupByPackage[app.packageName]
+                val exit = exitByPackage[app.packageName]
+                    ?: classifyMergedAppExit(
+                        captured = app.packageName in capturedPackages,
+                        routingMode = settings.routingMode,
+                        group = group,
+                        rule = ruleByPackage[app.packageName]
+                    )
+                val stateText = when (exit.category) {
+                    MergedAppExitCategory.DIRECT_OUTSIDE_VPN ->
+                        stringResource(R.string.app_merged_state_direct)
+                    MergedAppExitCategory.DIRECT_IN_VPN ->
+                        stringResource(R.string.app_merged_state_direct_in_vpn)
+                    MergedAppExitCategory.PROXY_CURRENT ->
+                        stringResource(R.string.app_merged_state_proxy)
+                    MergedAppExitCategory.SPECIFIED -> {
+                        val mode = exit.mode ?: RuleSetOutboundMode.PROXY
+                        if (mode == RuleSetOutboundMode.BLOCK) {
+                            stringResource(R.string.outbound_tag_block) + " ›"
+                        } else {
+                            stringResource(
+                                R.string.app_merged_state_specified,
+                                resolveOutboundText(mode, exit.value, allNodes, profiles)
+                            ) + " ›"
+                        }
+                    }
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIconSmall(icon = rememberAppIcon(app.packageName, loadAppIcon))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                app.appName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                app.packageName + " · " + stateText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (group != null && group.apps.size > 1) {
+                            Text(
+                                text = stringResource(
+                                    if (group.enabled) {
+                                        R.string.app_merged_origin_group
+                                    } else {
+                                        R.string.app_merged_origin_group_disabled
+                                    },
+                                    group.name
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (exit.category.isDirect) {
+                            Button(onClick = { setAppDirect(app) }) {
+                                Text(stringResource(R.string.app_merged_filter_direct_plain))
+                            }
+                        } else {
+                            OutlinedButton(onClick = { setAppDirect(app) }) {
+                                Text(stringResource(R.string.app_merged_filter_direct_plain))
+                            }
+                        }
+                        if (exit.category == MergedAppExitCategory.PROXY_CURRENT) {
+                            Button(onClick = { setAppProxy(app) }) {
+                                Text(stringResource(R.string.app_merged_filter_proxy))
+                            }
+                        } else {
+                            OutlinedButton(onClick = { setAppProxy(app) }) {
+                                Text(stringResource(R.string.app_merged_filter_proxy))
+                            }
+                        }
+                        if (exit.category == MergedAppExitCategory.SPECIFIED) {
+                            Button(onClick = { specifyingApp = app }) {
+                                Text(stringResource(R.string.app_merged_specify_entry))
+                            }
+                        } else {
+                            TextButton(onClick = { specifyingApp = app }) {
+                                Text(stringResource(R.string.app_merged_specify_entry))
+                            }
+                        }
+                    }
+                }
             }
-        } else if (appRoutingSupported) {
             item {
                 Text(
-                    text = "经系统组件（WebView/下载器）发出的流量不受排除控制",
+                    text = stringResource(R.string.app_merged_system_component_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            items(settings.appGroups) { group ->
-                val effectiveGroup = group.copy(
-                    apps = if (inventoryAvailable) {
-                        group.apps.filter { it.packageName in capturedPackages }
-                    } else {
-                        group.apps
-                    }
-                )
-                val mode = group.outboundMode ?: RuleSetOutboundMode.PROXY
-                val outboundText = resolveOutboundText(mode, group.outboundValue, allNodes, profiles)
-                AppGroupCard(
-                    group = effectiveGroup,
-                    outboundText = "${stringResource(mode.displayNameRes)} -> $outboundText",
-                    icons = previewIcons,
-                    onClick = { editingGroup = group },
-                    onToggle = { toggleGroupWithPermissionCheck(group) },
-                    onDelete = { showDeleteGroupConfirm = group }
-                )
-            }
         }
+    }
+}
+
+/** 合并名单行出口类别，与配置生成的实际出口一一对应。 */
+internal enum class MergedAppExitCategory {
+    /** 未被 VPN 接管（排除/不在允许列表/共享 UID 被排除）：直连，不进 VPN。 */
+    DIRECT_OUTSIDE_VPN,
+
+    /** 被接管且应用规则出口为直连：流量进 TUN 后走 direct 出口。 */
+    DIRECT_IN_VPN,
+
+    /** 被接管且无指定出口（或全局代理模式）：跟随当前节点。 */
+    PROXY_CURRENT,
+
+    /** 被接管且应用规则指定节点/配置/拦截。 */
+    SPECIFIED;
+
+    val isDirect: Boolean
+        get() = this == DIRECT_OUTSIDE_VPN || this == DIRECT_IN_VPN
+}
+
+internal data class MergedAppExit(
+    val category: MergedAppExitCategory,
+    val mode: RuleSetOutboundMode? = null,
+    val value: String? = null
+)
+
+/**
+ * 行状态判定，与配置生成同源，逐项对应：
+ * - 未接管（[captured] 含共享 UID 展开）→ 配置里不生成该应用的
+ *   路由规则、Builder 不接管，实际直连不进 VPN；分组规则此时不
+ *   生效（filterVpnCapturedPackages 先过滤），不能显示指定节点。
+ * - 全局代理（routingMode != RULE）→ shouldApplyCustomAndAppRules
+ *   为 false，应用规则整段不生成，被接管应用统一走当前节点；
+ *   不能把分组直连显示成直连（实际代理）。
+ * - 智能分流 + 启用分组 → 分组出口；outboundMode 为空时分组默认
+ *   直连（resolveAppGroupOutboundMode），单应用规则默认代理
+ *   （resolveAppRuleOutboundMode）。停用分组/规则不生效。
+ * 存储层保证分组与单应用规则互斥且一个包最多在一个分组，分组
+ * 优先只是防御性顺序，正常数据下两者不会同时命中。
+ */
+internal fun classifyMergedAppExit(
+    captured: Boolean,
+    routingMode: RoutingMode,
+    group: AppGroup?,
+    rule: AppRule?
+): MergedAppExit {
+    if (!captured) return MergedAppExit(MergedAppExitCategory.DIRECT_OUTSIDE_VPN)
+    if (routingMode != RoutingMode.RULE) {
+        return MergedAppExit(MergedAppExitCategory.PROXY_CURRENT)
+    }
+    val mode: RuleSetOutboundMode
+    val value: String?
+    when {
+        group != null && group.enabled -> {
+            mode = group.outboundMode ?: RuleSetOutboundMode.DIRECT
+            value = group.outboundValue
+        }
+        rule != null && rule.enabled -> {
+            mode = rule.outboundMode ?: RuleSetOutboundMode.PROXY
+            value = rule.outboundValue
+        }
+        else -> return MergedAppExit(MergedAppExitCategory.PROXY_CURRENT)
+    }
+    return when (mode) {
+        RuleSetOutboundMode.DIRECT ->
+            MergedAppExit(MergedAppExitCategory.DIRECT_IN_VPN, mode, value)
+        RuleSetOutboundMode.PROXY ->
+            MergedAppExit(MergedAppExitCategory.PROXY_CURRENT, mode, value)
+        RuleSetOutboundMode.NODE,
+        RuleSetOutboundMode.PROFILE,
+        RuleSetOutboundMode.BLOCK ->
+            MergedAppExit(MergedAppExitCategory.SPECIFIED, mode, value)
     }
 }
 

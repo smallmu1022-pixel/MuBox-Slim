@@ -29,9 +29,17 @@ private val FilterSelectedGreen = Color(0xFF22C55E)
 
 @Composable
 private fun FilterSelectionIndicator(selected: Boolean) {
+    // The fixed selection green is ~1.5:1 on pale light gradients;
+    // hold the indicator dot to the 3:1 non-text target per theme.
+    val selectedColor = ensureTextContrast(
+        FilterSelectedGreen,
+        currentThemeTextBackgrounds(),
+        lighten = currentThemeIsDark(),
+        target = 3.0f
+    )
     val color by animateColorAsState(
         targetValue = if (selected) {
-            FilterSelectedGreen
+            selectedColor
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
         },

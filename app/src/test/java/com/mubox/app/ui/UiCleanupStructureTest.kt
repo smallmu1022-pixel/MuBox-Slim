@@ -403,8 +403,11 @@ class UiCleanupStructureTest {
             assertTrue("$path 缺少删除确认状态", source.contains(confirmationState))
         }
 
+        // 应用分组已展开进合并名单逐行显示，整组删除入口随卡片区块
+        // 一并删除；逐行改出口只摘出单个应用，不再有整组破坏性操作。
         val appRouting = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
-        assertTrue(appRouting.contains("showDeleteGroupConfirm"))
+        assertFalse(appRouting.contains("showDeleteGroupConfirm"))
+        assertFalse(appRouting.contains("AppGroupCard("))
     }
 
     @Test

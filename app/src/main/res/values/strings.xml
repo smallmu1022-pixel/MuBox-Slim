@@ -207,8 +207,7 @@
     <string name="app_merged_filter_direct">直连 %1$d</string>
     <string name="app_merged_filter_direct_plain">直连</string>
     <string name="app_merged_filter_proxy">代理</string>
-    <string name="app_merged_filter_rule">规则 %1$d</string>
-    <string name="app_merged_new_app_hint">新安装应用：跟随规则（当前接管模式决定直连/代理）</string>
+    <string name="app_merged_filter_specified">指定节点 %1$d</string>
     <string name="app_merged_state_direct">直连（不进 VPN）</string>
     <string name="app_merged_state_proxy">代理（跟随当前节点）</string>
     <string name="app_merged_specify_entry">指定出口 ›</string>
@@ -216,7 +215,15 @@
     <string name="app_merged_follow_current">跟随当前节点</string>
     <string name="app_merged_direct_no_vpn">直连（不进 VPN）</string>
     <string name="app_merged_specify_node">指定节点</string>
-    <string name="app_merged_groups_header">应用分组规则</string>
+    <string name="app_merged_state_direct_in_vpn">直连（VPN 内直连）</string>
+    <string name="app_merged_state_specified">指定 %1$s</string>
+    <string name="app_merged_origin_group">原%1$s</string>
+    <string name="app_merged_origin_group_disabled">原%1$s（已停用）</string>
+    <string name="app_merged_specify_profile">指定配置</string>
+    <string name="app_merged_global_mode_hint">全局代理下应用分流规则不生效，被接管应用统一走当前节点；切回智能分流后恢复。</string>
+    <string name="app_merged_loading_apps">正在读取全部已安装应用…</string>
+    <string name="app_merged_empty_result">没有符合条件的应用</string>
+    <string name="app_merged_system_component_note">经系统组件（WebView/下载器）发出的流量不受排除控制</string>
     <string name="app_merged_entry_value">已合并排除列表 · %1$d 直连 · %2$d 条规则</string>
     <string name="tun_settings_title">分应用代理</string>
     <string name="tun_settings_capture_mode">流量接管模式</string>

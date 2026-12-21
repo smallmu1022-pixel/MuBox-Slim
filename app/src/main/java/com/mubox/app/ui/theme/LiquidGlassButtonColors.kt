@@ -12,17 +12,32 @@ fun liquidGlassButtonColors(
     defaultContentColor: Color,
     liquidContentColor: Color = MaterialTheme.colorScheme.primary
 ): ButtonColors {
+    // Destructive confirm buttons pass the fixed Destructive red
+    // with white text (3.8:1, and far worse as text on dark
+    // gradients). Map that pair to the mode-aware error/onError
+    // roles so the pairing passes in every theme and mode.
+    val isDestructive = defaultContainerColor == Destructive || liquidContentColor == Destructive
+    val containerColor = if (isDestructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        defaultContainerColor
+    }
+    val contentColor = if (isDestructive) {
+        MaterialTheme.colorScheme.onError
+    } else {
+        defaultContentColor
+    }
     return if (isLiquidGlassTheme()) {
         ButtonDefaults.buttonColors(
             containerColor = Color.Transparent,
-            contentColor = liquidContentColor,
+            contentColor = if (isDestructive) MaterialTheme.colorScheme.error else liquidContentColor,
             disabledContainerColor = Color.Transparent,
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.54f)
         )
     } else {
         ButtonDefaults.buttonColors(
-            containerColor = defaultContainerColor,
-            contentColor = defaultContentColor
+            containerColor = containerColor,
+            contentColor = contentColor
         )
     }
 }
@@ -33,17 +48,24 @@ fun liquidGlassOutlinedButtonColors(
     defaultContentColor: Color,
     liquidContentColor: Color = MaterialTheme.colorScheme.primary
 ): ButtonColors {
+    // Outlined button text sits on the gradient/card/popup, so
+    // hold it to the same text contrast target as body text.
+    val contentColor = ensureTextContrast(
+        (if (isLiquidGlassTheme()) liquidContentColor else defaultContentColor).copy(alpha = 1f),
+        currentThemeTextBackgrounds(),
+        lighten = currentThemeIsDark()
+    )
     return if (isLiquidGlassTheme()) {
         ButtonDefaults.outlinedButtonColors(
             containerColor = Color.Transparent,
-            contentColor = liquidContentColor,
+            contentColor = contentColor,
             disabledContainerColor = Color.Transparent,
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
         )
     } else {
         ButtonDefaults.outlinedButtonColors(
             containerColor = defaultContainerColor,
-            contentColor = defaultContentColor
+            contentColor = contentColor
         )
     }
 }
