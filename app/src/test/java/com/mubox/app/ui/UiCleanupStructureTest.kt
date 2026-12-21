@@ -543,6 +543,25 @@ class UiCleanupStructureTest {
     }
 
     @Test
+    fun appRoutingExcludeSystemAppsOnlyHidesDisplayAndPersists() {
+        // 排除系统应用只过滤名单显示：isSystemApp 由 repository 按
+        // FLAG_SYSTEM 判定（更新过的系统应用保留该标志，仍算系统），
+        // 开关状态持久化；隐藏不触碰存储与直连/指定计数口径。
+        val screen = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        assertTrue(screen.contains("if (excludeSystemApps && app.isSystemApp) return@filter false"))
+        assertTrue(screen.contains("installedApps.count { it.isSystemApp }"))
+        assertTrue(screen.contains("R.string.app_merged_exclude_system_on"))
+        assertTrue(screen.contains("getBoolean(\"exclude_system_apps\", false)"))
+        assertTrue(screen.contains("putBoolean(\"exclude_system_apps\", checked)"))
+        val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
+        assertTrue(
+            repository.contains(
+                "isSystemApp = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0"
+            )
+        )
+    }
+
+    @Test
     fun connectionLogsAndTrafficUseSingleEfficientPipelines() {
         val connectionViewModel = mainSource("viewmodel/ConnectionInfoViewModel.kt").readNormalizedText()
         val connectionScreen = mainSource("ui/screens/ConnectionInfoScreen.kt").readNormalizedText()

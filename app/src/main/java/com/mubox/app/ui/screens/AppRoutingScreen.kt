@@ -127,6 +127,14 @@ fun AppRoutingContent(
     // 合并名单：搜索/筛选/指定出口对话框状态。
     var mergedQuery by remember { mutableStateOf("") }
     var mergedFilter by remember { mutableStateOf("all") }
+    // 排除系统应用：只影响名单显示，不触碰 appGroups/vpnBlocklist/
+    // appRules 存储与直连/指定计数口径；开关状态持久化，下次进入保留。
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("app_routing_ui", android.content.Context.MODE_PRIVATE)
+    }
+    var excludeSystemApps by remember {
+        mutableStateOf(uiPrefs.getBoolean("exclude_system_apps", false))
+    }
     var specifyingApp by remember { mutableStateOf<InstalledAppUi?>(null) }
 
     val allNodes by nodesViewModel.allNodes.collectAsStateWithLifecycle()
@@ -309,10 +317,17 @@ fun AppRoutingContent(
     val specifiedCount = exitByPackage.values.count {
         it.category == MergedAppExitCategory.SPECIFIED
     }
+    // isSystemApp 由 repository 按 FLAG_SYSTEM 判定；更新过的系统应用
+    // 同时带 FLAG_UPDATED_SYSTEM_APP 且保留 FLAG_SYSTEM，仍算系统应用。
+    val hiddenSystemCount = remember(installedApps) {
+        installedApps.count { it.isSystemApp }
+    }
     val mergedApps = remember(
-        installedApps, mergedQuery, mergedFilter, exitByPackage, groupByPackage
+        installedApps, mergedQuery, mergedFilter, exitByPackage, groupByPackage,
+        excludeSystemApps
     ) {
         installedApps.filter { app ->
+            if (excludeSystemApps && app.isSystemApp) return@filter false
             val groupName = groupByPackage[app.packageName]
                 ?.takeIf { it.apps.size > 1 }?.name
             val matchesQuery = mergedQuery.isBlank() ||
@@ -533,6 +548,41 @@ fun AppRoutingContent(
                             OutlinedButton(onClick = { mergedFilter = key }) { Text(label) }
                         }
                     }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                // 排除系统应用开关：开启只隐藏显示，系统应用原直连/
+                // 指定设置保留不丢失，关闭即恢复；计数口径不变。
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.app_merged_exclude_system),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = if (excludeSystemApps) {
+                                stringResource(
+                                    R.string.app_merged_exclude_system_on,
+                                    hiddenSystemCount
+                                )
+                            } else {
+                                stringResource(R.string.app_merged_exclude_system_off)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = excludeSystemApps,
+                        onCheckedChange = { checked ->
+                            excludeSystemApps = checked
+                            uiPrefs.edit()
+                                .putBoolean("exclude_system_apps", checked)
+                                .apply()
+                        }
+                    )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 // 新安装应用跟随规则：与 TUN 设置里同一开关同一存储，
