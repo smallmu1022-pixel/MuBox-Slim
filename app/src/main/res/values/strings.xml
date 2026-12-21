@@ -201,6 +201,7 @@
     <string name="routing_settings_manage_rulesets">管理规则集</string>
 
     <!-- TUN Settings -->
+    <string name="tun_settings_split_rules">分流规则</string>
     <string name="tun_settings_title">分应用代理</string>
     <string name="tun_settings_capture_mode">流量接管模式</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>

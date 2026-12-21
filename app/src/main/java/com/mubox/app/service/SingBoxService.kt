@@ -251,6 +251,7 @@ class SingBoxService : VpnService() {
                     adopted
                 } finally {
                     if (!adopted) {
+                        runCatching { server?.goClose() }
                         runCatching { server?.close() }
                             .onFailure { Log.w(SingBoxService.TAG, "Failed to close unowned CommandServer", it) }
                     }

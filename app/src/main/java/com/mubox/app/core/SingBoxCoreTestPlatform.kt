@@ -52,13 +52,13 @@ internal class TestPlatformInterface(private val context: Context) : PlatformInt
         }
     }
 
-    override fun openTun(options: TunOptions?): Int {
+    override fun openTun(options: TunOptions): Int {
         // Should not be called as we don't provide tun inbound
         Log.w(TEST_PLATFORM_TAG, "TestPlatformInterface: openTun called unexpected!")
         return -1
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
 
         if (listener == null) return
 
@@ -86,87 +86,92 @@ internal class TestPlatformInterface(private val context: Context) : PlatformInt
         }
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
     }
 
     private fun selectPhysicalNetwork() =
         DefaultNetworkListener.selectBestPhysicalNetwork(connectivityManager)
 
-    override fun getInterfaces(): NetworkInterfaceIterator? {
+    override fun getInterfaces(): List<io.nekohasekai.libbox.NetworkInterface> {
         return try {
-            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-            object : NetworkInterfaceIterator {
-                private val iterator = interfaces.filter { it.isUp && !it.isLoopback }.iterator()
-                override fun hasNext(): Boolean = iterator.hasNext()
-                override fun next(): io.nekohasekai.libbox.NetworkInterface {
-                    val iface = iterator.next()
-                    return io.nekohasekai.libbox.NetworkInterface().apply {
-                        name = iface.name
-                        index = iface.index
-                        mtu = iface.mtu
-                        // type = ... (Field removed/renamed in v1.10)
-                        var flagsStr = 0
-                        if (iface.isUp) flagsStr = flagsStr or 1
-                        if (iface.isLoopback) flagsStr = flagsStr or 4
-                        if (iface.isPointToPoint) flagsStr = flagsStr or 8
-                        if (iface.supportsMulticast()) flagsStr = flagsStr or 16
-                        flags = flagsStr
-                        val addrList = ArrayList<String>()
-                        for (addr in iface.interfaceAddresses) {
-                            val ip = addr.address.hostAddress
-                            val cleanIp = if (ip != null && ip.contains("%")) ip.substring(0, ip.indexOf("%")) else ip
-                            if (cleanIp != null) addrList.add("$cleanIp/${addr.networkPrefixLength}")
-                        }
-                        addresses = StringIteratorImpl(addrList)
+            java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
+                .filter { it.isUp && !it.isLoopback }
+                .map { iface ->
+                    var flagsStr = 0
+                    if (iface.isUp) flagsStr = flagsStr or 1
+                    if (iface.isLoopback) flagsStr = flagsStr or 4
+                    if (iface.isPointToPoint) flagsStr = flagsStr or 8
+                    if (iface.supportsMulticast()) flagsStr = flagsStr or 16
+                    val addrList = ArrayList<String>()
+                    for (addr in iface.interfaceAddresses) {
+                        val ip = addr.address.hostAddress
+                        val cleanIp = if (ip != null && ip.contains("%")) ip.substring(0, ip.indexOf("%")) else ip
+                        if (cleanIp != null) addrList.add("$cleanIp/${addr.networkPrefixLength}")
                     }
+                    io.nekohasekai.libbox.NetworkInterface(
+                        index = iface.index,
+                        mtu = iface.mtu,
+                        name = iface.name,
+                        addresses = addrList,
+                        flags = flagsStr,
+                        type = 3,
+                        dnsServer = emptyList(),
+                        dnsSearchDomain = emptyList(),
+                        gateway = emptyList(),
+                        metered = false
+                    )
                 }
-            }
-        } catch (e: Exception) { null }
+        } catch (e: Exception) {
+            Log.e(TEST_PLATFORM_TAG, "Failed to get interfaces", e)
+            emptyList()
+        }
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun findConnectionOwner(
         p0: Int,
-        p1: String?,
+        p1: String,
         p2: Int,
-        p3: String?,
+        p3: String,
         p4: Int
     ): ConnectionOwner {
-        return ConnectionOwner()
+        return LibboxCompat.unknownConnectionOwner()
     }
 
     override fun underNetworkExtension(): Boolean = false
+
+    override fun underAppStore(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
-    override fun readWIFIState(): WIFIState? = null
+    override fun readWIFIState(): WIFIState = WIFIState("", "")
     override fun clearDNSCache() {}
-    override fun sendNotification(p0: io.nekohasekai.libbox.Notification?) {}
-    override fun cancelNotification(identifier: String?, typeID: Int) {}
-    override fun startNeighborMonitor(listener: NeighborUpdateListener?) =
+    override fun sendNotification(p0: io.nekohasekai.libbox.Notification) {}
+    override fun cancelNotification(identifier: String, typeID: Int) {}
+    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) =
         throw UnsupportedOperationException("Platform neighbor monitor is unavailable")
-    override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
-    override fun registerMyInterface(name: String?) {}
+    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {}
+    override fun registerMyInterface(name: String) {}
     override fun usePlatformShell(): Boolean = false
     override fun checkPlatformShell() = throw UnsupportedOperationException("Platform shell is unavailable")
     override fun openShellSession(
-        user: PlatformUser?,
-        command: String?,
-        environ: StringIterator?,
-        term: String?,
+        user: PlatformUser,
+        command: String,
+        environ: List<String>,
+        term: String,
         rows: Int,
         cols: Int
     ): ShellSession = throw UnsupportedOperationException("Platform shell is unavailable")
-    override fun lookupUser(username: String?): PlatformUser =
+    override fun lookupUser(username: String): PlatformUser =
         throw UnsupportedOperationException("Platform user lookup is unavailable")
     override fun lookupSFTPServer(): String = throw UnsupportedOperationException("Platform SFTP is unavailable")
     override fun readSystemSSHHostKey(): String =
         throw UnsupportedOperationException("Platform SSH host key is unavailable")
     override fun tailscaleHostname(): String = ""
     override fun usePlatformBridge(): Boolean = false
-    override fun createBridge(options: BridgeOptions?): BridgeSession =
+    override fun createBridge(options: BridgeOptions): BridgeSession =
         throw UnsupportedOperationException("Platform bridge is unavailable")
     override fun usePlatformAutoRedirect(): Boolean = false
-    override fun createAutoRedirect(options: ByteArray?, handler: AutoRedirectHandler?): AutoRedirectSession =
+    override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession =
         throw UnsupportedOperationException("Platform auto redirect is unavailable")
     override fun localDNSTransport(): io.nekohasekai.libbox.LocalDNSTransport {
         return com.mubox.app.core.LocalResolverImpl
@@ -176,9 +181,10 @@ internal class TestPlatformInterface(private val context: Context) : PlatformInt
 internal class TestCommandServerHandler : io.nekohasekai.libbox.CommandServerHandler {
     override fun serviceStop() {}
     override fun serviceReload() {}
-    override fun getSystemProxyStatus(): io.nekohasekai.libbox.SystemProxyStatus? = null
-    override fun setSystemProxyEnabled(isEnabled: Boolean) {}
+    override fun getSystemProxyStatus(): io.nekohasekai.libbox.SystemProxyStatus =
+                    io.nekohasekai.libbox.SystemProxyStatus(available = false, enabled = false)
+    override fun setSystemProxyEnabled(enabled: Boolean) {}
     override fun triggerNativeCrash() = Unit
     override fun connectSSHAgent(): Int = -1
-    override fun writeDebugMessage(message: String?) {}
+    override fun writeDebugMessage(message: String) {}
 }

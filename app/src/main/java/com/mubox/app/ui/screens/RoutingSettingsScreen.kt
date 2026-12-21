@@ -279,24 +279,9 @@ fun RoutingSettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                // 应用分流/域名分流已移入分应用代理（TunSettingsScreen），
+                // 管理规则集仍保留在路由设置。
                 StandardCard {
-                    SettingItem(
-                        title = stringResource(R.string.routing_settings_app_routing),
-                        value = pluralStringResource(R.plurals.routing_settings_app_routing_rules, settings.appGroups.size, settings.appGroups.size),
-                        onClick = { navController.navigate(Screen.CustomRules.createRoute("app")) }
-                    )
-                    val domainRuleCount = settings.customRules.count {
-                        it.enabled && it.type in listOf(
-                            com.mubox.app.model.RuleType.DOMAIN,
-                            com.mubox.app.model.RuleType.DOMAIN_SUFFIX,
-                            com.mubox.app.model.RuleType.DOMAIN_KEYWORD
-                        )
-                    }
-                    SettingItem(
-                        title = stringResource(R.string.routing_settings_domain_routing),
-                        value = pluralStringResource(R.plurals.routing_settings_app_routing_rules, domainRuleCount, domainRuleCount),
-                        onClick = { navController.navigate(Screen.CustomRules.createRoute("domain")) }
-                    )
                     SettingItem(title = stringResource(R.string.routing_settings_manage_rulesets), onClick = { navController.navigate(Screen.RuleSets.route) })
                 }
                 Spacer(modifier = Modifier.height(16.dp))

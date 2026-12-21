@@ -21,10 +21,23 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.WeakHashMap
 import kotlinx.coroutines.selects.select
 
 /** chainLabel 的 running_config 指纹检查节流：GROUP 推送 500ms 一次，不必每推都 stat。 */
 private const val CHAIN_CONFIG_CHECK_INTERVAL_MS = 1_000L
+
+/**
+ * 快照差分器按 CommandManager 实例隔离（VPN / Root 各一份，互不串扰）；
+ * CommandManager 本体不在本文件，弱引用表避免给它加字段。store 本体仍是
+ * 实例字段 connectionsSnapshot，store 重建时差分器同步清基线。
+ */
+private val connectionSnapshotDiffers = WeakHashMap<CommandManager, ConnectionSnapshotDiffer>()
+
+private fun CommandManager.connectionSnapshotDiffer(): ConnectionSnapshotDiffer =
+    synchronized(connectionSnapshotDiffers) {
+        connectionSnapshotDiffers.getOrPut(this) { ConnectionSnapshotDiffer() }
+    }
 
 internal suspend fun awaitCommandLogAttemptReady(
     signals: CommandManager.CommandLogAttemptSignals,
@@ -90,33 +103,29 @@ internal fun CommandManager.createLogClientHandler(
     token: Long,
     signals: CommandManager.CommandLogAttemptSignals
 ): CommandClientHandler = object : CommandClientHandler by delegate {
-    private val replayPending = AtomicBoolean(false)
+    // beta.4 已无 clearLogs / setDefaultLogLevel 回调：首批 writeLogs 即
+    // 内核订阅时回放的缓存日志，兼作就绪信号；回放批不通知 observer
+    // （旧日志不能触发健康恢复），并先清 UI 日志仓再回填，避免重复行。
+    private val firstBatchPending = AtomicBoolean(true)
 
-    override fun connected() = Unit
-
-    override fun disconnected(message: String?) {
+    override fun disconnected(message: String) {
         Log.w(
             CommandManager.TAG,
             "[COMMAND_DIAG] channel=LOG event=disconnected generation=$generation token=$token " +
-                "message=${message.orEmpty()} thread=${Thread.currentThread().name}"
+                "message=$message thread=${Thread.currentThread().name}"
         )
         if (acceptsCommandLogCallback(generation, token)) signals.disconnected.complete(message)
     }
 
-    override fun clearLogs() {
+    override fun writeLogs(messageList: List<LogEntry>) {
         if (!acceptsCommandLogCallback(generation, token)) return
-        replayPending.set(true)
-        delegate.clearLogs()
-    }
-
-    override fun setDefaultLogLevel(level: Int) {
-        if (!acceptsCommandLogCallback(generation, token)) return
-        delegate.setDefaultLogLevel(level)
-        signals.ready.complete(Unit)
-    }
-
-    override fun writeLogs(messageList: LogIterator?) {
-        if (!acceptsCommandLogCallback(generation, token)) return
+        val firstBatch = firstBatchPending.getAndSet(false)
+        if (firstBatch) {
+            runCatching {
+                LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
+            }
+            signals.ready.complete(Unit)
+        }
         val heartbeatAt = SystemClock.uptimeMillis()
         synchronized(runtimeAccess) {
             if (generation == activeCommandSessionGeneration &&
@@ -128,7 +137,7 @@ internal fun CommandManager.createLogClientHandler(
         signals.heartbeat.trySend(Unit)
         consumeCommandLogMessages(
             messageList,
-            notifyObserver = CommandManager.shouldNotifyCommandLogObserver(replayPending.getAndSet(false)),
+            notifyObserver = CommandManager.shouldNotifyCommandLogObserver(firstBatch),
             acceptsCallbackLocked = {
                 CommandManager.acceptsCommandLogCallback(
                     generation,
@@ -322,15 +331,14 @@ internal fun CommandManager.markBaseCommandHealth(
 
 @Suppress("CognitiveComplexMethod")
 internal fun CommandManager.consumeCommandLogMessages(
-    messageList: LogIterator?,
+    messageList: List<LogEntry>,
     notifyObserver: Boolean,
     acceptsCallbackLocked: () -> Boolean
 ) {
-    if (messageList == null) return
     val repo = LogRepository.getInstance()
     runCatching {
-        while (messageList.hasNext()) {
-            val message = messageList.next()?.message
+        for (entry in messageList) {
+            val message = entry.message
             if (!message.isNullOrBlank()) {
                 synchronized(runtimeAccess) {
                     if (!acceptsCallbackLocked()) return@runCatching
@@ -355,28 +363,17 @@ internal fun CommandManager.createClientHandler(
     channel: CommandManager.BaseCommandChannel?,
     clientToken: Long = 0L
 ): CommandClientHandler = object : CommandClientHandler {
-    override fun connected() = Unit
-
-    override fun disconnected(message: String?) {
+    override fun disconnected(message: String) {
         Log.w(
             CommandManager.TAG,
             "[COMMAND_DIAG] channel=${channel?.name ?: "UNKNOWN"} event=disconnected " +
-                "generation=$generation message=${message.orEmpty()} thread=${Thread.currentThread().name}"
+                "generation=$generation message=$message thread=${Thread.currentThread().name}"
         )
         channel?.let { markBaseCommandHealth(generation, it, ready = false, clientToken = clientToken) }
         Log.w(CommandManager.TAG, "CommandClient disconnected: $message")
     }
 
-    override fun clearLogs() {
-        if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
-        runCatching {
-            LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
-        }
-    }
-
-    override fun setDefaultLogLevel(level: Int) {}
-
-    override fun writeLogs(messageList: LogIterator?) {
+    override fun writeLogs(messageList: List<LogEntry>) {
         if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         consumeCommandLogMessages(
             messageList,
@@ -386,9 +383,8 @@ internal fun CommandManager.createClientHandler(
     }
 
     @Suppress("LongMethod")
-    override fun writeStatus(message: StatusMessage?) {
+    override fun writeStatus(message: StatusMessage) {
         if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
-        if (message == null) return
         channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         trafficStatusGate.runIfActive {
             try {
@@ -408,9 +404,8 @@ internal fun CommandManager.createClientHandler(
         }
     }
 
-    override fun writeGroups(groups: OutboundGroupIterator?) {
+    override fun writeGroups(groups: List<OutboundGroup>) {
         if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
-        if (groups == null) return
         channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         try {
             processGroups(groups)
@@ -419,28 +414,46 @@ internal fun CommandManager.createClientHandler(
         }
     }
 
-    override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+    override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
 
-    override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {}
-    override fun updateClashMode(newMode: String?) {}
+    override fun initializeClashMode(modeList: List<String>, currentMode: String) {}
+    override fun updateClashMode(newMode: String) {}
 
     override fun writeConnectionEvents(events: ConnectionEvents?) {
         if (!isBaseClientCallbackCurrent(generation, channel, clientToken)) return
         events ?: return
         channel?.let { markBaseCommandHealth(generation, it, ready = true, clientToken = clientToken) }
         try {
-            val eventData = ConnectionTrafficEventReader.read(events)
-            if (!events.reset && eventData.isEmpty()) return
+            // ConnectionEvents 不透明：先 apply 进 store，再 query 全量快照
+            // 差分成 NEW/UPDATE/CLOSED。apply+query+diff 在差分器锁内串行，
+            // 下游处理在锁外；store 被清（停止/恢复重连）后重建即新基线。
+            val differ = connectionSnapshotDiffer()
+            val (diff, items) = synchronized(differ) {
+                val store = connectionsSnapshot ?: checkNotNull(newConnections()).also {
+                    connectionsSnapshot = it
+                    differ.clear()
+                }
+                events.use { store.applyEvents(it) }
+                val snapshotItems = store.query(
+                    ConnectionStateAll,
+                    ConnectionSortByDate,
+                    "",
+                    0
+                ).items
+                differ.diff(snapshotItems) to snapshotItems
+            }
+            val eventData = diff.events
+            if (!diff.reset && eventData.isEmpty()) return
             val runtimeMappings = NodeProtectionStore.runtimeMappings()
             recordDirectIncidents(eventData)
-            if (events.reset) {
+            if (diff.reset) {
                 connectionTrafficAttributor.clear()
                 proxyTrafficSpeedTracker.reset()
             }
             recordApplicationRouteTrace(eventData, runtimeMappings)
             enforceConnectionStormGuard(
                 connectionStormGuard.observe(
-                    reset = events.reset,
+                    reset = diff.reset,
                     events = eventData,
                     nowMs = SystemClock.elapsedRealtime()
                 )
@@ -453,24 +466,19 @@ internal fun CommandManager.createClientHandler(
                     runtimeMappings = runtimeMappings
                 )
             )
-            val snapshot = connectionsSnapshot ?: Libbox.newConnections().also {
-                connectionsSnapshot = it
-            }
-            snapshot.applyEvents(events)
-            processConnections(snapshot)
+            processConnections(items)
         } catch (e: Exception) {
             Log.e(CommandManager.TAG, "Error processing connection events", e)
         }
     }
 }
 
-internal fun CommandManager.processGroups(groups: OutboundGroupIterator) {
+internal fun CommandManager.processGroups(groups: List<OutboundGroup>) {
     var changed = false
 
     Log.d(CommandManager.TAG, "writeGroups called")
 
-    while (groups.hasNext()) {
-        val group = groups.next()
+    for (group in groups) {
         val groupChanged = processGroup(group)
         if (groupChanged) changed = true
     }
@@ -509,8 +517,13 @@ internal fun CommandManager.enforceRuntimeMeteredProtection(
     mappings: Map<String, RuntimeNodeRef>
 ) {
     val selectedNodeId = VpnStateStore.getSelectedNodeId()
+    // 快照差分里首见已关闭的连接是 NEW+CLOSED 一对：连接已死，再关只会
+    // 失败并触发 closeConnections 误关全部，同批已关闭的 id 不执法。
+    val closedInBatch = events.asSequence()
+        .filter { it.type == ConnectionTrafficAttributor.EVENT_CLOSED }
+        .mapTo(mutableSetOf()) { it.id }
     events.asSequence()
-        .filter { it.type != ConnectionTrafficAttributor.EVENT_CLOSED }
+        .filter { it.type != ConnectionTrafficAttributor.EVENT_CLOSED && it.id !in closedInBatch }
         .forEach { event ->
             val unauthorized = connectionTrafficAttributor.resolveTargets(event, mappings)
                 .asSequence()
@@ -579,9 +592,9 @@ internal fun CommandManager.connectClient(
 internal fun CommandManager.createConnectedCommandClient(
     handler: CommandClientHandler,
     fdProvider: (() -> ParcelFileDescriptor?)?,
-    configure: CommandClientOptions.() -> Unit
+    configure: () -> CommandClientOptions
 ): CommandClient {
-    val client = requireNotNull(Libbox.newCommandClient(handler, CommandClientOptions().apply(configure)))
+    val client = requireNotNull(newCommandClient(handler, configure()))
     return try {
         connectClient(client, fdProvider)
         client
@@ -789,16 +802,13 @@ private fun CommandManager.refreshChainConfigCacheIfNeeded(exitTag: String) {
 }
 
 @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth")
-internal fun CommandManager.processConnections(connections: Connections) {
-    val iterator = connections.iterator()
-    var newestConnection: io.nekohasekai.libbox.Connection? = null
+internal fun CommandManager.processConnections(items: List<Connection>) {
+    var newestConnection: Connection? = null
     val ids = ArrayList<String>(64)
     val egressCounts = LinkedHashMap<String, Int>()
     val configRepo = ConfigRepository.getInstance(context)
 
-    while (iterator.hasNext()) {
-        val connection = iterator.next() ?: continue
-
+    for (connection in items) {
         if (connection.closedAt > 0) continue
         val outbound = connection.outbound
 
@@ -849,20 +859,8 @@ internal fun CommandManager.processConnections(connections: Connections) {
         }
     }
 
-    var newNode: String? = null
-    if (newestConnection != null) {
-        val chainIter = newestConnection.chain()
-        val chainList = mutableListOf<String>()
-        if (chainIter != null) {
-            while (chainIter.hasNext()) {
-                val tag = chainIter.next()
-                if (!tag.isNullOrBlank()) {
-                    chainList.add(tag)
-                }
-            }
-        }
-        newNode = chainList.lastOrNull()
-    }
+    val newNode = newestConnection?.chain.orEmpty()
+        .lastOrNull { it.isNotBlank() }
 
     if (newNode != activeConnectionNode || labelChanged) {
         activeConnectionNode = newNode
@@ -880,6 +878,7 @@ internal fun CommandManager.cleanup() {
     activeConnectionLabel = null
     recentConnectionIds = emptyList()
     connectionsSnapshot = null
+    synchronized(connectionSnapshotDiffers) { connectionSnapshotDiffers.remove(this) }
     applicationRouteTraceSignatures.clear()
     connectionTrafficAttributor.clear()
     connectionStormGuard.clear()

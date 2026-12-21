@@ -1,11 +1,9 @@
 package com.mubox.app.core
 
-import io.nekohasekai.libbox.StringIterator
-
-/** libbox StringIterator 的最小实现，供平台适配复用。 */
-internal class StringIteratorImpl(private val list: List<String>) : StringIterator {
+/** sing-ffi 已删除 StringIterator；保留文件避免历史引用，勿再使用。 */
+internal class StringIteratorImpl(private val list: List<String>) {
     private var index = 0
-    override fun hasNext(): Boolean = index < list.size
-    override fun next(): String = list[index++]
-    override fun len(): Int = list.size
+    fun hasNext(): Boolean = index < list.size
+    fun next(): String = list[index++]
+    fun len(): Int = list.size
 }

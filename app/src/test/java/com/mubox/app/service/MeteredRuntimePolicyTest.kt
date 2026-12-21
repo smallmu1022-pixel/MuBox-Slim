@@ -12,9 +12,9 @@ class MeteredRuntimePolicyTest {
             .substringAfter("internal fun ProxyOnlyService.createRuntimeCommandOptions()")
             .substringBefore("internal fun ProxyOnlyService.handleRuntimeLogs(")
 
-        assertTrue(body.contains("addCommand(Libbox.CommandGroup)"))
-        assertTrue(body.contains("addCommand(Libbox.CommandConnections)"))
-        assertTrue(body.contains("addCommand(Libbox.CommandLog)"))
+        assertTrue(body.contains("commands = listOf(CommandGroup)"))
+        assertTrue(body.contains("commands = listOf(CommandConnections)"))
+        assertTrue(body.contains("commands = listOf(CommandLog)"))
     }
 
     @Test

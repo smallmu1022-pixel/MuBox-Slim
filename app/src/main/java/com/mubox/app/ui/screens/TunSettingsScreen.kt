@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.model.IpVersionMode
 import com.mubox.app.model.TrafficCaptureMode
+import com.mubox.app.model.RuleType
 import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.ui.components.AppMultiSelectDialog
@@ -39,6 +41,7 @@ import com.mubox.app.ui.components.SettingSwitchItem
 import com.mubox.app.ui.components.SingleSelectDialog
 import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.repository.InstalledAppsRepository
+import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.viewmodel.SettingsViewModel
 import com.mubox.app.viewmodel.PerAppPolicyApplyState
 import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
@@ -409,6 +412,42 @@ fun TunSettingsScreen(
                         )
                         PerAppPolicyApplyState.Idle -> Unit
                     }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // 分流规则（自路由设置移入）：应用分流 + 域名分流。
+                // 计数读全部规则（含已停用），避免停用规则在入口处读不全。
+                val domainRuleCount = settings.customRules.count {
+                    it.type == RuleType.DOMAIN ||
+                        it.type == RuleType.DOMAIN_SUFFIX ||
+                        it.type == RuleType.DOMAIN_KEYWORD
+                }
+                Text(
+                    text = stringResource(R.string.tun_settings_split_rules),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                )
+                StandardCard {
+                    SettingItem(
+                        title = stringResource(R.string.routing_settings_app_routing),
+                        value = pluralStringResource(
+                            R.plurals.routing_settings_app_routing_rules,
+                            settings.appGroups.size,
+                            settings.appGroups.size
+                        ),
+                        onClick = { navController.navigate(Screen.CustomRules.createRoute("app")) }
+                    )
+                    SettingItem(
+                        title = stringResource(R.string.routing_settings_domain_routing),
+                        value = pluralStringResource(
+                            R.plurals.routing_settings_app_routing_rules,
+                            domainRuleCount,
+                            domainRuleCount
+                        ),
+                        onClick = { navController.navigate(Screen.CustomRules.createRoute("domain")) }
+                    )
                 }
             }
         }

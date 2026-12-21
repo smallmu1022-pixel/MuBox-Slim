@@ -148,7 +148,9 @@ fun AppRoutingContent(
         settings.appGroups.asSequence()
             .flatMap { group ->
                 group.apps.asSequence()
-                    .filter { inventoryAvailable && it.packageName in capturedPackages }
+                    // 清单未就绪时按已存分组原样读，未知不等于未接管，
+                    // 否则应用分流会读不全（图标/计数先空后补）。
+                    .filter { !inventoryAvailable || it.packageName in capturedPackages }
                     .take(8)
             }
             .map(AppInfo::packageName)
@@ -206,9 +208,8 @@ fun AppRoutingContent(
     if (editingGroup != null) {
         val originalGroup = requireNotNull(editingGroup)
         val dormantApps = if (inventoryAvailable) {
-            originalGroup.apps.filter {
-                it.packageName in installedPackageNames && it.packageName !in capturedPackages
-            }
+            // 未接管（含已卸载/被排除）的已存应用保存时原样带回，不丢数据。
+            originalGroup.apps.filter { it.packageName !in capturedPackages }
         } else {
             emptyList()
         }
@@ -217,7 +218,8 @@ fun AppRoutingContent(
                 apps = if (inventoryAvailable) {
                     originalGroup.apps.filter { it.packageName in capturedPackages }
                 } else {
-                    emptyList()
+                    // 清单未就绪：原样带入已存应用，保存不会把分组清空。
+                    originalGroup.apps
                 }
             ),
             installedApps = selectableApps,
@@ -297,7 +299,7 @@ fun AppRoutingContent(
                     apps = if (inventoryAvailable) {
                         group.apps.filter { it.packageName in capturedPackages }
                     } else {
-                        emptyList()
+                        group.apps
                     }
                 )
                 val mode = group.outboundMode ?: RuleSetOutboundMode.PROXY

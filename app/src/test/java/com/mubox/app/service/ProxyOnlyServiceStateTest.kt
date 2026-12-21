@@ -244,7 +244,7 @@ class ProxyOnlyServiceStateTest {
         val notificationSource = File("src/main/java/com/mubox/app/service/ProxyOnlyNotification.kt")
             .readText(Charsets.UTF_8)
 
-        assertTrue(healthSource.contains("addCommand(Libbox.CommandStatus)"))
+        assertTrue(healthSource.contains("commands = listOf(CommandStatus)"))
         assertTrue(healthSource.contains("trafficMonitor.updateTotals("))
         assertTrue(serviceSource.contains("it.showNotificationSpeed"))
         assertTrue(notificationSource.contains("R.string.notification_speed_format"))
@@ -272,7 +272,7 @@ class ProxyOnlyServiceStateTest {
         val startBody = source.substringAfter("internal fun ProxyOnlyService.startCore(")
             .substringBefore("internal fun ProxyOnlyService.restrictLocalNetworkListenIfNeeded")
         val serverGate = startBody.indexOf("val server = synchronized(this@startCore)")
-        val serverCreation = startBody.indexOf("Libbox.newCommandServer", serverGate)
+        val serverCreation = startBody.indexOf("newCommandServer", serverGate)
         val serverStart = startBody.indexOf("server.start()", serverCreation)
         val serviceStart = startBody.indexOf("server.startOrReloadService", serverStart)
         val runningGate = startBody.indexOf("val baselineLease = synchronized(this@startCore)")
@@ -361,7 +361,7 @@ class ProxyOnlyServiceStateTest {
             .readText(Charsets.UTF_8)
         val clientBody = source.substringAfter("internal fun ProxyOnlyService.startRuntimeCommandClient()")
             .substringBefore("internal fun ProxyOnlyService.createRuntimeCommandOptions")
-        val creation = clientBody.indexOf("val client = Libbox.newCommandClient")
+        val creation = clientBody.indexOf("newCommandClient")
         val ownership = clientBody.indexOf("runtimeCommandClient = client")
         val connect = clientBody.indexOf("client.connect()")
 
