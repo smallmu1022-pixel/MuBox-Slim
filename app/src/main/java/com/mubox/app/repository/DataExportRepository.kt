@@ -39,12 +39,13 @@ class DataExportRepository(context: Context) {
             }
         }
 
-        // 备份只含机场订阅：其余 profile（手动/导入/本地）与设置一律不进备份
-        internal fun isSubscriptionProfile(profile: ProfileUi): Boolean =
-            profile.type == ProfileType.Subscription
+        // 备份只含节点：机场订阅 + 自建/导入/本地节点（四种 profile 类型全含，
+        // 含剪贴板导入的机场 profile）；设置/规则/主题一律不进备份
+        internal fun isBackupProfile(profile: ProfileUi): Boolean =
+            profile.type in ProfileType.entries
 
-        internal fun subscriptionOnly(data: ExportData): ExportData {
-            val profiles = data.profiles.filter { isSubscriptionProfile(it.profile) }
+        internal fun nodesOnly(data: ExportData): ExportData {
+            val profiles = data.profiles.filter { isBackupProfile(it.profile) }
             val ids = profiles.map { it.profile.id }.toSet()
             return data.copy(
                 settings = null,
@@ -99,7 +100,7 @@ class DataExportRepository(context: Context) {
     suspend fun exportAllData(): Result<String> = withContext(Dispatchers.IO) {
         try {
 
-            val profiles = configRepository.profiles.value.filter { isSubscriptionProfile(it) }
+            val profiles = configRepository.profiles.value.filter { isBackupProfile(it) }
             val activeProfileId = configRepository.activeProfileId.value
             val activeNodeId = configRepository.activeNodeId.value
 
@@ -144,7 +145,7 @@ class DataExportRepository(context: Context) {
                 profileAutoSelection = configRepository.getProfileAutoSelectionSnapshot().filterKeys { id -> profileExportDataList.any { it.profile.id == id } }
             )
 
-            val jsonString = gson.toJson(subscriptionOnly(exportData))
+            val jsonString = gson.toJson(nodesOnly(exportData))
 
             Result.success(jsonString)
         } catch (e: Exception) {
@@ -200,7 +201,7 @@ class DataExportRepository(context: Context) {
             }
 
             // 旧备份兼容：只恢复机场订阅，设置/手动节点丢弃
-            Result.success(subscriptionOnly(exportData))
+            Result.success(nodesOnly(exportData))
         } catch (e: JsonSyntaxException) {
             Log.e(TAG, "Invalid JSON format", e)
             Result.failure(Exception("Data format error, please check file validity"))
@@ -248,7 +249,7 @@ class DataExportRepository(context: Context) {
 
             var profilesImported = 0
             var nodesImported = 0
-            val settingsImported = false // 备份只含机场订阅，不导入设置
+            val settingsImported = false // 备份只含节点，不导入设置
             val errors = mutableListOf<String>()
 
             if (options.importProfiles) {
@@ -449,7 +450,7 @@ class DataExportRepository(context: Context) {
 
         val snapshotJson = exportAllData().getOrNull() ?: return null
         val snapshot = gson.fromJson(snapshotJson, ExportData::class.java)
-        if (options.importProfiles && snapshot.profiles.size != configRepository.profiles.value.count { isSubscriptionProfile(it) }) {
+        if (options.importProfiles && snapshot.profiles.size != configRepository.profiles.value.count { isBackupProfile(it) }) {
             Log.e(TAG, "Rollback snapshot is incomplete, aborting import")
             return null
         }
@@ -480,7 +481,7 @@ class DataExportRepository(context: Context) {
                 val snapshotIds = snapshot.profiles.map { it.profile.id }.toSet()
                 val currentProfiles = configRepository.profiles.value
                 currentProfiles
-                    .filter { isSubscriptionProfile(it) && it.id !in snapshotIds }
+                    .filter { isBackupProfile(it) && it.id !in snapshotIds }
                     .forEach { profile ->
                         runCatching {
                             configRepository.deleteProfile(profile.id)

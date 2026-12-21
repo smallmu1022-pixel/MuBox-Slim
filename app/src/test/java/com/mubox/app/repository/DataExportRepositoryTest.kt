@@ -26,19 +26,20 @@ class DataExportRepositoryTest {
     }
 
     @Test
-    fun `backup keeps only subscription profiles and drops settings`() {
+    fun `backup keeps subscription and self-built nodes and drops settings`() {
         fun data(id: String, type: ProfileType) = ProfileExportData(
             profile = ProfileUi(id = id, name = id, type = type, url = null, lastUpdated = 0L, enabled = true),
             config = SingBoxConfig()
         )
-        val cleaned = DataExportRepository.subscriptionOnly(
+        val cleaned = DataExportRepository.nodesOnly(
             ExportData(
                 exportTime = 1L,
                 appVersion = "test",
                 profiles = listOf(
                     data("airport", ProfileType.Subscription),
                     data("manual", ProfileType.Imported),
-                    data("local", ProfileType.LocalFile)
+                    data("local", ProfileType.LocalFile),
+                    data("selfbuilt", ProfileType.Custom)
                 ),
                 activeProfileId = "manual",
                 activeNodeId = "node1",
@@ -46,20 +47,20 @@ class DataExportRepositoryTest {
                 profileAutoSelection = mapOf("airport" to true, "local" to true)
             )
         )
-        assertEquals(listOf("airport"), cleaned.profiles.map { it.profile.id })
+        assertEquals(listOf("airport", "manual", "local", "selfbuilt"), cleaned.profiles.map { it.profile.id })
         assertNull(cleaned.settings)
-        assertNull(cleaned.activeProfileId)
-        assertNull(cleaned.activeNodeId)
-        assertEquals(mapOf("airport" to "n1"), cleaned.profileNodeMemory)
-        assertEquals(mapOf("airport" to true), cleaned.profileAutoSelection)
+        assertEquals("manual", cleaned.activeProfileId)
+        assertEquals("node1", cleaned.activeNodeId)
+        assertEquals(mapOf("airport" to "n1", "manual" to "n2"), cleaned.profileNodeMemory)
+        assertEquals(mapOf("airport" to true, "local" to true), cleaned.profileAutoSelection)
     }
 
     @Test
-    fun `export and import paths are subscription only`() {
+    fun `export and import paths are nodes only`() {
         val source = File("src/main/java/com/mubox/app/repository/DataExportRepository.kt").readText()
-        assertTrue(source.contains("profiles.value.filter { isSubscriptionProfile(it) }"))
+        assertTrue(source.contains("profiles.value.filter { isBackupProfile(it) }"))
         assertTrue(source.contains("settings = null,"))
-        assertTrue(source.contains("Result.success(subscriptionOnly(exportData))"))
+        assertTrue(source.contains("Result.success(nodesOnly(exportData))"))
         assertTrue(!source.contains("importSettings(exportData.settings"))
     }
 }
