@@ -340,6 +340,22 @@ fun AppRoutingContent(
         }
     }
 
+    // 指定节点弹窗：按订阅/配置（sourceProfileId）分组，组头显示订阅名；
+    // 订阅信息位（剩余流量/套餐到期/官网等）不是可连节点，过滤掉。
+    val specifyNodeGroups = remember(allNodes, profiles) {
+        val visibleNodes = allNodes.filterNot { isSubscriptionInfoNodeName(it.name) }
+        val nodesByProfile = visibleNodes.groupBy { it.sourceProfileId }
+        val orderedProfileIds = profiles.map { it.id }.filter { it in nodesByProfile } +
+            nodesByProfile.keys.filter { id -> profiles.none { it.id == id } }
+        orderedProfileIds.map { profileId ->
+            val groupNodes = nodesByProfile[profileId].orEmpty()
+            val profileName = profiles.firstOrNull { it.id == profileId }?.name
+                ?: groupNodes.firstOrNull()?.group
+                ?: profileId
+            profileName to groupNodes
+        }
+    }
+
     val specifying = specifyingApp
     if (specifying != null) {
         AlertDialog(
@@ -383,24 +399,40 @@ fun AppRoutingContent(
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
-                    items(allNodes) { node ->
-                        val selected = groupByPackage[specifying.packageName]
-                            ?.let {
-                                it.outboundMode == RuleSetOutboundMode.NODE &&
-                                    resolveNodeByStoredValue(it.outboundValue, allNodes)?.id == node.id
-                            } == true
-                        TextButton(onClick = {
-                            ensureCaptured(specifying.packageName)
-                            upsertSingleAppGroup(
-                                specifying, RuleSetOutboundMode.NODE, node.id
-                            )
-                            specifyingApp = null
-                        }) {
+                    specifyNodeGroups.forEach { (profileName, groupNodes) ->
+                        item {
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                (if (selected) "✓ " else "") + node.name +
-                                    " · " + node.protocolDisplay +
-                                    (node.latencyMs?.let { " · ${it}ms" } ?: "")
+                                profileName + " · " + groupNodes.size,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        items(groupNodes) { node ->
+                            val selected = groupByPackage[specifying.packageName]
+                                ?.let {
+                                    it.outboundMode == RuleSetOutboundMode.NODE &&
+                                        resolveNodeByStoredValue(it.outboundValue, allNodes)?.id == node.id
+                                } == true
+                            val nodeLatencyMs = node.latencyMs
+                            val latencyText = when {
+                                nodeLatencyMs == null -> "---"
+                                nodeLatencyMs < 0 -> stringResource(R.string.common_timeout)
+                                else -> "${nodeLatencyMs}ms"
+                            }
+                            TextButton(onClick = {
+                                ensureCaptured(specifying.packageName)
+                                upsertSingleAppGroup(
+                                    specifying, RuleSetOutboundMode.NODE, node.id
+                                )
+                                specifyingApp = null
+                            }) {
+                                Text(
+                                    (if (selected) "✓ " else "") + node.name +
+                                        " · " + node.protocolDisplay +
+                                        " · " + latencyText
+                                )
+                            }
                         }
                     }
                     if (profiles.isNotEmpty()) {
@@ -464,7 +496,7 @@ fun AppRoutingContent(
                 val isRefreshingApps =
                     inventoryState is InstalledAppsRepository.LoadingState.Loading
                 Row(
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -475,7 +507,10 @@ fun AppRoutingContent(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(56.dp)
+                    ) {
                         val spinTransition = rememberInfiniteTransition(label = "appRefreshSpin")
                         val spinDegrees by spinTransition.animateFloat(
                             initialValue = 0f,
@@ -490,6 +525,7 @@ fun AppRoutingContent(
                             onClick = { installedAppsViewModel.reloadApps() },
                             enabled = !isRefreshingApps,
                             modifier = Modifier
+                                .size(56.dp)
                                 .background(
                                     color = MaterialTheme.colorScheme.primary,
                                     shape = CircleShape
@@ -497,21 +533,16 @@ fun AppRoutingContent(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.common_refresh),
+                                contentDescription = stringResource(
+                                    if (isRefreshingApps) R.string.app_merged_refreshing
+                                    else R.string.common_refresh
+                                ),
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.graphicsLayer {
                                     rotationZ = if (isRefreshingApps) spinDegrees else 0f
                                 }
                             )
                         }
-                        Text(
-                            text = stringResource(
-                                if (isRefreshingApps) R.string.app_merged_refreshing
-                                else R.string.common_refresh
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
                 if (isRefreshingApps) {
@@ -794,4 +825,13 @@ fun EmptyState(icon: ImageVector, title: String, subtitle: String) {
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
     }
+}
+
+/** 订阅信息位节点名（剩余流量/套餐到期/官网等），不是可连接节点。 */
+internal fun isSubscriptionInfoNodeName(name: String): Boolean {
+    val keywords = listOf(
+        "剩余流量", "套餐到期", "距离下次重置", "流量重置", "到期时间",
+        "官网", "remaining traffic", "expire", "official website"
+    )
+    return keywords.any { name.contains(it, ignoreCase = true) }
 }

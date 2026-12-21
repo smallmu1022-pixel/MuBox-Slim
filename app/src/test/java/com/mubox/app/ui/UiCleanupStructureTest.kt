@@ -525,6 +525,19 @@ class UiCleanupStructureTest {
         assertTrue(screen.contains("enabled = !isRefreshingApps"))
         assertTrue(screen.contains("R.string.app_merged_refreshing"))
         assertTrue(screen.contains("R.string.app_merged_refreshing_status"))
+        // 刷新按钮与搜索框同高居中对齐（56dp 圆形、固定宽列防右裁切），
+        // 不再是顶部对齐加下方标签导致按钮上移/文字被切
+        assertTrue(screen.contains("verticalAlignment = Alignment.CenterVertically"))
+        assertTrue(screen.contains("Modifier.width(56.dp)"))
+        assertTrue(screen.contains(".size(56.dp)"))
+        // 指定节点弹窗：按订阅分组显示订阅名、每节点显示延迟
+        // （未测 ---、超时显示超时文案）、过滤订阅信息位节点
+        assertTrue(screen.contains("groupBy { it.sourceProfileId }"))
+        assertTrue(screen.contains("specifyNodeGroups.forEach"))
+        assertTrue(screen.contains("isSubscriptionInfoNodeName(it.name)"))
+        assertTrue(screen.contains("\"剩余流量\""))
+        assertTrue(screen.contains("nodeLatencyMs == null"))
+        assertTrue(screen.contains("R.string.common_timeout"))
         assertTrue(
             screen.contains(
                 "inventoryState is InstalledAppsRepository.LoadingState.Loading"
