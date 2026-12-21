@@ -260,16 +260,14 @@ fun AppRoutingContent(
     fun ensureCaptured(packageName: String) {
         if (packageName in blocklistPackages) {
             settingsViewModel.setVpnBlocklist(
-                (blocklistPackages - packageName).joinToString("
-")
+                (blocklistPackages - packageName).joinToString("\n")
             )
         }
     }
     fun setDirect(packageName: String) {
         if (packageName !in blocklistPackages) {
             settingsViewModel.setVpnBlocklist(
-                (blocklistPackages + packageName).joinToString("
-")
+                (blocklistPackages + packageName).joinToString("\n")
             )
         }
     }
