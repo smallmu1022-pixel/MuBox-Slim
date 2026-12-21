@@ -1,5 +1,7 @@
 package com.mubox.app.ui.theme
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppSettings
@@ -163,6 +165,50 @@ class ThemeGradientDualModeTest {
                     "$theme dark=$isDark secondaryContainer alpha",
                     palette.secondaryContainer.alpha <= 0.71f
                 )
+            }
+        }
+    }
+
+    @Test
+    fun textRolesClearContrastTargetInEveryThemeAndMode() {
+        // Regression guard for the dark-gradient unreadable-text
+        // report: secondary text, container text and the primary
+        // accent must clear WCAG 4.5:1 against the worst gradient
+        // stop and the translucent surfaces composited over it, in
+        // all 20 themes and both modes. (Popup-gradient and
+        // default-content-colour coverage is enforced in Color.kt /
+        // Theme.kt; this checks the public palette surface.)
+        fun ratio(foreground: Color, background: Color): Float {
+            val fg = foreground.luminance()
+            val bg = background.luminance()
+            return (maxOf(fg, bg) + 0.05f) / (minOf(fg, bg) + 0.05f)
+        }
+        fun over(color: Color, stops: List<Color>): List<Color> =
+            stops.map { lerp(it, color.copy(alpha = 1f), color.alpha) }
+
+        for (theme in AppGradientTheme.entries) {
+            for (isDark in listOf(true, false)) {
+                val palette = gradientSurfacePalette(theme, isDark)
+                val stops = backgroundGradientColors(theme, isDark)
+                val cases = listOf(
+                    "onSurfaceVariant" to (palette.onSurfaceVariant to
+                        (stops + over(palette.surface, stops) + over(palette.surfaceVariant, stops))),
+                    "onPrimaryContainer" to (palette.onPrimaryContainer to
+                        over(palette.primaryContainer, stops)),
+                    "onSecondaryContainer" to (palette.onSecondaryContainer to
+                        over(palette.secondaryContainer, stops)),
+                    "secondary" to (palette.secondary to (stops + over(palette.surface, stops))),
+                    "primary" to (gradientAccentColor(theme, isDark) to
+                        (stops + over(palette.surface, stops)))
+                )
+                for ((role, pair) in cases) {
+                    val (foreground, backgrounds) = pair
+                    val worst = backgrounds.minOf { ratio(foreground, it) }
+                    assertTrue(
+                        "$theme dark=$isDark $role contrast $worst",
+                        worst >= 4.5f
+                    )
+                }
             }
         }
     }

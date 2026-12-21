@@ -684,16 +684,16 @@ internal fun MuBoxRootService.createServerHandler(): CommandServerHandler = obje
 
     override fun serviceReload() = Unit
 
-    override fun getSystemProxyStatus(): SystemProxyStatus? = null
+    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus(available = false, enabled = false)
 
-    override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+    override fun setSystemProxyEnabled(enabled: Boolean) = Unit
 
     override fun triggerNativeCrash() = Unit
 
     override fun connectSSHAgent(): Int = -1
 
-    override fun writeDebugMessage(message: String?) {
-        if (!message.isNullOrBlank()) Log.d(MuBoxRootService.TAG, message)
+    override fun writeDebugMessage(message: String) {
+        if (message.isNotBlank()) Log.d(MuBoxRootService.TAG, message)
     }
 }
 

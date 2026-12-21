@@ -44,7 +44,7 @@ import com.mubox.app.utils.perf.ResourceGuardRegistration
 import com.mubox.app.utils.perf.readProcessStartedAtEpochMs
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandClient
-import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.InterfaceUpdateListenerRef
 import io.nekohasekai.libbox.PlatformInterface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -226,7 +226,7 @@ class ProxyOnlyService : Service() {
 
     internal var connectivityManager: ConnectivityManager? = null
     internal var networkCallback: ConnectivityManager.NetworkCallback? = null
-    internal var currentInterfaceListener: InterfaceUpdateListener? = null
+    internal var currentInterfaceListener: InterfaceUpdateListenerRef? = null
 
     internal val platformInterface: PlatformInterface = createProxyOnlyPlatformInterface()
 

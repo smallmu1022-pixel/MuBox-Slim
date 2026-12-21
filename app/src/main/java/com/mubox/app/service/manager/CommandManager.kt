@@ -319,26 +319,17 @@ class CommandManager(
                     val statusClient = createConnectedCommandClient(
                         createClientHandler(generation, BaseCommandChannel.STATUS, statusToken),
                         fdProvider = null
-                    ) {
-                        addCommand(Libbox.CommandStatus)
-                        statusInterval = statusIntervalNs(target)
-                    }
+                    ) { CommandClientOptions(commands = listOf(CommandStatus), statusInterval = statusIntervalNs(target)) }
                     createdClients += statusClient
                     val groupClient = createConnectedCommandClient(
                         createClientHandler(generation, BaseCommandChannel.GROUP, groupToken),
                         fdProvider = null
-                    ) {
-                        addCommand(Libbox.CommandGroup)
-                        statusInterval = groupStatusIntervalNs(target)
-                    }
+                    ) { CommandClientOptions(commands = listOf(CommandGroup), statusInterval = groupStatusIntervalNs(target)) }
                     createdClients += groupClient
                     val connectionsClient = createConnectedCommandClient(
                         createClientHandler(generation, BaseCommandChannel.CONNECTIONS, connectionsToken),
                         fdProvider = null
-                    ) {
-                        addCommand(Libbox.CommandConnections)
-                        statusInterval = connectionsIntervalNs(target)
-                    }
+                    ) { CommandClientOptions(commands = listOf(CommandConnections), statusInterval = connectionsIntervalNs(target)) }
                     createdClients += connectionsClient
                     val oldClients = synchronized(runtimeAccess) {
                         val handle = runtimeHandle
@@ -578,22 +569,22 @@ class CommandManager(
                 callbacks?.onServiceReload()
             }
 
-            override fun getSystemProxyStatus(): SystemProxyStatus? = null
+            override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus(available = false, enabled = false)
 
-            override fun setSystemProxyEnabled(isEnabled: Boolean) {}
+            override fun setSystemProxyEnabled(enabled: Boolean) {}
 
             override fun triggerNativeCrash() = Unit
 
             override fun connectSSHAgent(): Int = -1
 
-            override fun writeDebugMessage(message: String?) {
-                if (!message.isNullOrBlank()) {
+            override fun writeDebugMessage(message: String) {
+                if (message.isNotBlank()) {
                     Log.d(TAG, message)
                 }
             }
         }
 
-        val server = Libbox.newCommandServer(serverHandler, platformInterface)
+        val server = checkNotNull(newCommandServer(serverHandler, platformInterface))
         Log.i(TAG, "CommandServer created")
         server
     }
@@ -603,7 +594,7 @@ class CommandManager(
         Log.i(TAG, "CommandServer started")
 
         // BoxWrapperManager.init 延迟到 libbox 启动后调用
-        // 避免 Libbox.hasSelector() 在 box 未运行时超时阻塞 ~1.5s
+        // 避免 hasSelector() 在 box 未运行时超时阻塞 ~1.5s
     }
 
     fun clearStaleServerForStartup(): Result<Boolean> = runCatching {
@@ -638,9 +629,7 @@ class CommandManager(
     }
 
     fun startService(configContent: String, platformInterface: PlatformInterface): Result<Unit> = runCatching {
-        val overrideOptions = OverrideOptions().apply {
-            autoRedirect = false
-        }
+        val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
         commandServer?.startOrReloadService(configContent, overrideOptions)
             ?: throw IllegalStateException("CommandServer not created")
         Log.i(TAG, "CommandServer service started")
@@ -742,24 +731,15 @@ class CommandManager(
         // 翻转后的差额由热替换在安装完成后补齐。
         val powerSaving = isPowerSavingMode
         try {
-            val statusClient = createConnectedCommandClient(statusHandler, fdProvider) {
-                addCommand(Libbox.CommandStatus)
-                statusInterval = statusIntervalNs(powerSaving)
-            }
+            val statusClient = createConnectedCommandClient(statusHandler, fdProvider) { CommandClientOptions(commands = listOf(CommandStatus), statusInterval = statusIntervalNs(powerSaving)) }
             createdClients += statusClient
             Log.i(TAG, "CommandClient connected (Status, interval=${statusIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
 
-            val groupClient = createConnectedCommandClient(groupHandler, fdProvider) {
-                addCommand(Libbox.CommandGroup)
-                statusInterval = groupStatusIntervalNs(powerSaving)
-            }
+            val groupClient = createConnectedCommandClient(groupHandler, fdProvider) { CommandClientOptions(commands = listOf(CommandGroup), statusInterval = groupStatusIntervalNs(powerSaving)) }
             createdClients += groupClient
             Log.i(TAG, "CommandClient connected (Group, interval=${groupStatusIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
 
-            val connectionsClient = createConnectedCommandClient(connectionsHandler, fdProvider) {
-                addCommand(Libbox.CommandConnections)
-                statusInterval = connectionsIntervalNs(powerSaving)
-            }
+            val connectionsClient = createConnectedCommandClient(connectionsHandler, fdProvider) { CommandClientOptions(commands = listOf(CommandConnections), statusInterval = connectionsIntervalNs(powerSaving)) }
             createdClients += connectionsClient
             Log.i(TAG, "CommandClient connected (Connections, interval=${connectionsIntervalNs(powerSaving) / 1_000_000L}ms, powerSaving=$powerSaving)")
             synchronized(runtimeAccess) {
@@ -898,7 +878,7 @@ class CommandManager(
         if (closeServer) {
             runCatching { capturedHandle?.server?.closeService() }
                 .onFailure { Log.w(TAG, "CommandServer.closeService failed: ${it.message}") }
-            capturedHandle?.server?.close()
+        capturedHandle?.server?.close()
         }
         Log.i(TAG, "Command Server/Client stopped")
     }
@@ -1202,12 +1182,9 @@ class CommandManager(
     ): String? {
         val token = commandLogClientTokenSequence.incrementAndGet()
         val signals = CommandLogAttemptSignals()
-        val options = CommandClientOptions().apply {
-            addCommand(Libbox.CommandLog)
-            statusInterval = 1500L * 1000L * 1000L
-        }
+        val options = CommandClientOptions(commands = listOf(CommandLog), statusInterval = 1500L * 1000L * 1000L)
         val client = requireNotNull(
-            Libbox.newCommandClient(
+            newCommandClient(
                 createLogClientHandler(delegate, generation, token, signals),
                 options
             )

@@ -341,7 +341,7 @@ index bc8b372..cb174aa 100644
  }
 diff --git a/experimental/libbox/native_shell_session.go b/experimental/libbox/native_shell_session.go
 deleted file mode 100644
-index d9bd5d2..0000000
+index 2df656b..0000000
 --- a/experimental/libbox/native_shell_session.go
 +++ /dev/null
 @@ -1,78 +0,0 @@
@@ -360,18 +360,18 @@ index d9bd5d2..0000000
 -
 -func OpenNativeShellSession(
 -	shell, cwd string,
--	args, environ StringIterator,
+-	args, environ []string,
 -	term string,
 -	rows, cols, uid, gid int32,
--	groups Int32Iterator,
+-	groups []int32,
 -) (ShellSession, error) {
 -	sh, err := tailssh.OpenPtyShell(
 -		shell,
--		iteratorToArray[string](args),
--		iteratorToArray[string](environ),
+-		args,
+-		environ,
 -		cwd,
 -		int(uid), int(gid),
--		common.Map(iteratorToArray[int32](groups), func(g int32) int { return int(g) }),
+-		common.Map(groups, func(g int32) int { return int(g) }),
 -		uint16(rows), uint16(cols), 0, 0,
 -	)
 -	if err != nil {
@@ -382,17 +382,17 @@ index d9bd5d2..0000000
 -
 -func OpenNativePipeSession(
 -	shell, cwd string,
--	args, environ StringIterator,
+-	args, environ []string,
 -	uid, gid int32,
--	groups Int32Iterator,
+-	groups []int32,
 -) (ShellSession, error) {
 -	sh, err := tailssh.OpenSocketpairShell(
 -		shell,
--		iteratorToArray[string](args),
--		iteratorToArray[string](environ),
+-		args,
+-		environ,
 -		cwd,
 -		int(uid), int(gid),
--		common.Map(iteratorToArray[int32](groups), func(g int32) int { return int(g) }),
+-		common.Map(groups, func(g int32) int { return int(g) }),
 -	)
 -	if err != nil {
 -		return nil, err
@@ -424,7 +424,7 @@ index d9bd5d2..0000000
 -	return s.shell.Close()
 -}
 diff --git a/experimental/libbox/native_shell_session_stub.go b/experimental/libbox/native_shell_session_stub.go
-index 8544efa..fe81647 100644
+index c0342b4..a94e1c6 100644
 --- a/experimental/libbox/native_shell_session_stub.go
 +++ b/experimental/libbox/native_shell_session_stub.go
 @@ -1,5 +1,3 @@
@@ -461,7 +461,7 @@ index 42182c2..8ff6c3e 100644
  }
  
 diff --git a/include/registry.go b/include/registry.go
-index fbb398d..1ea4ffb 100644
+index 6738e41..889956c 100644
 --- a/include/registry.go
 +++ b/include/registry.go
 @@ -25,24 +25,15 @@ import (
@@ -528,15 +528,15 @@ index fbb398d..1ea4ffb 100644
  	registerStubForRemovedOutbounds(registry)
  
  	return registry
-@@ -116,7 +94,6 @@ func EndpointRegistry() *endpoint.Registry {
- 	registerWireGuardEndpoint(registry)
+@@ -118,7 +96,6 @@ func EndpointRegistry() *endpoint.Registry {
+ 	registerSSTPEndpoints(registry)
  	registerOpenConnectEndpoint(registry)
  	registerOpenVPNEndpoints(registry)
 -	masque.RegisterEndpoint(registry)
  	registerTailscaleEndpoint(registry)
  
  	return registry
-@@ -149,7 +126,6 @@ func ServiceRegistry() *service.Registry {
+@@ -153,7 +130,6 @@ func ServiceRegistry() *service.Registry {
  
  	api.RegisterService(registry)
  	resolved.RegisterService(registry)

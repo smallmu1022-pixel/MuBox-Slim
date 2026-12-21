@@ -199,6 +199,36 @@
     <string name="routing_settings_manage_rulesets">Manage Rule Sets</string>
 
     <!-- TUN Settings -->
+    <string name="tun_settings_split_rules">Split Rules</string>
+    <string name="app_merged_search_hint">Search all installed apps</string>
+    <string name="app_merged_filter_all">All</string>
+    <string name="app_merged_filter_direct">Direct %1$d</string>
+    <string name="app_merged_filter_direct_plain">Direct</string>
+    <string name="app_merged_filter_proxy">Proxy</string>
+    <string name="app_merged_filter_specified">Specified %1$d</string>
+    <string name="app_merged_state_direct">Direct (outside VPN)</string>
+    <string name="app_merged_state_proxy">Proxy (current node)</string>
+    <string name="app_merged_specify_entry">Exit ›</string>
+    <string name="app_merged_specify_hint">Only affects this app; the main selected node is unchanged. A broken specified node errors instead of silently going direct.</string>
+    <string name="app_merged_follow_current">Follow current node</string>
+    <string name="app_merged_direct_no_vpn">Direct (outside VPN)</string>
+    <string name="app_merged_specify_node">Specified node</string>
+    <string name="app_merged_state_direct_in_vpn">Direct (inside VPN)</string>
+    <string name="app_merged_state_specified">Via %1$s</string>
+    <string name="app_merged_origin_group">From %1$s</string>
+    <string name="app_merged_origin_group_disabled">From %1$s (disabled)</string>
+    <string name="app_merged_specify_profile">Specified profile</string>
+    <string name="app_merged_global_mode_hint">App rules are inactive in global proxy mode; captured apps all use the current node. They apply again in rule mode.</string>
+    <string name="app_merged_loading_apps">Loading all installed apps…</string>
+    <string name="app_merged_refreshing">Loading…</string>
+    <string name="app_merged_refreshing_status">Loading apps… · %1$d so far</string>
+    <string name="app_merged_exclude_system">Exclude system apps</string>
+    <string name="app_merged_exclude_system_off">Tap to hide system apps</string>
+    <string name="app_merged_exclude_system_on">✓ System apps excluded · %1$d</string>
+    <string name="app_merged_exclude_system_restore_hint">Tap again to restore · settings kept</string>
+    <string name="app_merged_empty_result">No matching apps</string>
+    <string name="app_merged_system_component_note">Traffic sent through system components (WebView/downloader) is not controlled by exclusions</string>
+    <string name="app_merged_entry_value">Exclusion list merged · %1$d direct · %2$d rules</string>
     <string name="tun_settings_title">Per-App Proxy</string>
     <string name="tun_settings_capture_mode">Traffic Capture Mode</string>
     <string name="traffic_capture_mode_vpn">Android VPN</string>

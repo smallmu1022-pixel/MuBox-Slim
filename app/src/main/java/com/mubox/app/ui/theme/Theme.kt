@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
@@ -44,7 +45,14 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = Color(0xFFA9BACB),
     outline = Color(0xFF2D465E),
     outlineVariant = Color(0xFF243B52),
-    error = Destructive
+    // Error text must read on the dark gradient: the old fixed
+    // #EF4444 measured as low as 1.9:1 there. A pale red (the Material
+    // dark-error treatment) clears 4.6:1 on every theme's stops
+    // and cards, with dark text on top when it is a container.
+    error = Color(0xFFFABFBF),
+    onError = Color(0xFF2A0A0A),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6)
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -65,7 +73,13 @@ private val LightColorScheme = lightColorScheme(
     onSurfaceVariant = LightTextSecondary,
     outline = LightDivider,
     outlineVariant = Color(0xFFE0E9F2),
-    error = Destructive
+    // Same fixed red measured as low as 2.5:1 on the pale light
+    // gradients; this darker red clears 4.6:1 on every theme's
+    // stops and cards and keeps white container text readable.
+    error = Color(0xFFA62F2F),
+    onError = PureWhite,
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B)
 )
 
 @Composable
@@ -100,11 +114,26 @@ fun SingBoxTheme(
     // gradient, so home cards, the drawer and settings pages change
     // together with the background instead of staying deep blue.
     val surfaces = gradientSurfacePalette(gradientTheme, useDarkTheme)
+    val accent = gradientAccentColor(gradientTheme, useDarkTheme)
+    // Every container role that follows the gradient gets its
+    // matching on-colour from the same palette. Previously
+    // tertiary was overwritten with the accent while
+    // onTertiary/tertiaryContainer kept the stock purple defaults,
+    // and onPrimary/onSecondary were left to chance against the
+    // per-theme accent/secondary; the accent and secondary are
+    // contrast-enforced in Color.kt, so the fixed on-colours from
+    // the base schemes now clear 4.5:1 in all 20 themes x modes.
     val colorScheme = baseScheme.copy(
-        primary = gradientAccentColor(gradientTheme, useDarkTheme),
-        tertiary = gradientAccentColor(gradientTheme, useDarkTheme),
+        primary = accent,
+        onPrimary = baseScheme.onPrimary,
+        tertiary = accent,
+        onTertiary = baseScheme.onPrimary,
+        tertiaryContainer = surfaces.primaryContainer,
+        onTertiaryContainer = surfaces.onPrimaryContainer,
         background = surfaces.background,
+        onBackground = baseScheme.onBackground,
         surface = surfaces.surface,
+        onSurface = baseScheme.onSurface,
         surfaceVariant = surfaces.surfaceVariant,
         surfaceContainerLowest = surfaces.surface,
         surfaceContainerLow = surfaces.surface,
@@ -114,6 +143,7 @@ fun SingBoxTheme(
         primaryContainer = surfaces.primaryContainer,
         onPrimaryContainer = surfaces.onPrimaryContainer,
         secondary = surfaces.secondary,
+        onSecondary = baseScheme.onSecondary,
         secondaryContainer = surfaces.secondaryContainer,
         onSecondaryContainer = surfaces.onSecondaryContainer,
         onSurfaceVariant = surfaces.onSurfaceVariant,
@@ -138,7 +168,24 @@ fun SingBoxTheme(
     CompositionLocalProvider(
         LocalAppGradientTheme provides gradientTheme,
         LocalAppThemeStyle provides AppThemeStyle.DEFAULT,
-        LocalRippleConfiguration provides RippleConfiguration()
+        LocalRippleConfiguration provides RippleConfiguration(),
+        // MaterialTheme does not seed LocalContentColor, and the
+        // root Scaffold/Surface are transparent over the gradient,
+        // so any Text/Icon without an explicit colour (app names
+        // in the merged app list, dialog titles, menu labels...)
+        // fell back to the Compose default: black. On every dark
+        // gradient that is 1.2-1.9:1, i.e. unreadable, in all 20
+        // themes. Seed the default content colour from the scheme
+        // so unspecified text is near-white on dark gradients;
+        // light mode keeps black, which already measured
+        // 14-19:1 on the pale gradients, so no theme/mode ends up
+        // below its previous contrast. Components that set their
+        // own content colour still override this default.
+        LocalContentColor provides if (useDarkTheme) {
+            colorScheme.onBackground
+        } else {
+            Color.Black
+        }
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -27,7 +27,7 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.OverrideOptions
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newCommandServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
@@ -216,27 +216,26 @@ internal fun ProxyOnlyService.startCore(configPath: String, recoveryIntentLease:
                 override fun serviceReload() {
                     Log.i(TAG, "serviceReload requested")
                 }
-                override fun getSystemProxyStatus(): io.nekohasekai.libbox.SystemProxyStatus? = null
-                override fun setSystemProxyEnabled(isEnabled: Boolean) {}
+                override fun getSystemProxyStatus(): io.nekohasekai.libbox.SystemProxyStatus =
+                    io.nekohasekai.libbox.SystemProxyStatus(available = false, enabled = false)
+                override fun setSystemProxyEnabled(enabled: Boolean) {}
                 override fun triggerNativeCrash() = Unit
                 override fun connectSSHAgent(): Int = -1
-                override fun writeDebugMessage(message: String?) {
-                    if (!message.isNullOrBlank()) {
+                override fun writeDebugMessage(message: String) {
+                    if (message.isNotBlank()) {
                         Log.d(TAG, message)
                     }
                 }
             }
 
-            val overrideOptions = OverrideOptions().apply {
-                autoRedirect = false
-            }
+            val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
             val server = synchronized(this@startCore) {
                 if (!ServiceStateHolder.isRecoveryIntentCurrent(recoveryIntentLease) ||
                     isStopping || activeStartRecoveryIntentLease !== recoveryIntentLease
                 ) {
                     null
                 } else {
-                    Libbox.newCommandServer(serverHandler, platformInterface).also { createdServer ->
+                    newCommandServer(serverHandler, platformInterface).also { createdServer ->
                         commandServer = createdServer
                     }
                 }

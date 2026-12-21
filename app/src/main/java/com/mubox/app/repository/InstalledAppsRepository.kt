@@ -131,7 +131,7 @@ class InstalledAppsRepository private constructor(context: Context) {
             withContext(Dispatchers.IO) {
                 val startedAt = android.os.SystemClock.elapsedRealtime()
                 val pm = context.packageManager
-                val allApps = pm.getInstalledApplications(0)
+                val allApps = pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
                     .filter { it.packageName != context.packageName }
                 val installedPackages = allApps.mapTo(linkedSetOf(), ApplicationInfo::packageName)
                 _installedPackageNames.value = installedPackages
@@ -316,7 +316,7 @@ class InstalledAppsRepository private constructor(context: Context) {
 
         @Suppress("DEPRECATION")
         fun queryInstalledPackageNames(context: Context): Set<String> = context.packageManager
-            .getInstalledApplications(0)
+            .getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
             .mapTo(linkedSetOf(), ApplicationInfo::packageName)
 
         internal fun normalizeIconPackages(packageNames: Collection<String>): List<String> = packageNames

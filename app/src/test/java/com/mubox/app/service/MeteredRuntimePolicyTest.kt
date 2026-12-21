@@ -12,9 +12,13 @@ class MeteredRuntimePolicyTest {
             .substringAfter("internal fun ProxyOnlyService.createRuntimeCommandOptions()")
             .substringBefore("internal fun ProxyOnlyService.handleRuntimeLogs(")
 
-        assertTrue(body.contains("addCommand(Libbox.CommandGroup)"))
-        assertTrue(body.contains("addCommand(Libbox.CommandConnections)"))
-        assertTrue(body.contains("addCommand(Libbox.CommandLog)"))
+        // sing-ffi: one immutable options subscribes all four streams at once;
+        // exact list fails if any of status/group/connections/log is dropped.
+        assertTrue(
+            body.contains(
+                "commands = listOf(CommandStatus, CommandGroup, CommandConnections, CommandLog)"
+            )
+        )
     }
 
     @Test

@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -50,22 +49,55 @@ fun isLiquidGlassTheme(): Boolean {
     return LocalAppThemeStyle.current == AppThemeStyle.LIQUID_GLASS
 }
 
+/**
+ * Backgrounds muted/strong text can sit on in the active theme:
+ * page gradient, card surface over it, popup gradient over it.
+ */
+@Composable
+internal fun currentThemeTextBackgrounds(): List<Color> {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return themeTextBackgrounds(
+        LocalAppGradientTheme.current,
+        isDark,
+        MaterialTheme.colorScheme.surface
+    )
+}
+
+@Composable
+internal fun currentThemeIsDark(): Boolean =
+    MaterialTheme.colorScheme.background.luminance() < 0.5f
+
 @Composable
 fun liquidGlassMutedContentColor(defaultColor: Color): Color {
-    return if (isLiquidGlassTheme()) {
+    // Callers pass fixed mid-tones (Neutral500, a detour purple)
+    // that cannot pass on both dark and light gradients: the best
+    // single colour tops out near 2.2:1 against the worst stops.
+    // Keep the caller's hue but push it to the text contrast
+    // target for the active theme/mode, in both theme styles.
+    val base = if (isLiquidGlassTheme()) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
     } else {
         defaultColor
     }
+    return ensureTextContrast(
+        base.copy(alpha = 1f),
+        currentThemeTextBackgrounds(),
+        lighten = currentThemeIsDark()
+    )
 }
 
 @Composable
 fun liquidGlassStrongContentColor(defaultColor: Color): Color {
-    return if (isLiquidGlassTheme()) {
+    val base = if (isLiquidGlassTheme()) {
         MaterialTheme.colorScheme.onSurface
     } else {
         defaultColor
     }
+    return ensureTextContrast(
+        base.copy(alpha = 1f),
+        currentThemeTextBackgrounds(),
+        lighten = currentThemeIsDark()
+    )
 }
 
 @Composable
@@ -399,41 +431,10 @@ fun popupSurfaceBrush(): Brush {
     )
 }
 
-private fun richPopupStop(stop: Color, isDark: Boolean, accent: Color): Color {
-    val r = stop.red
-    val g = stop.green
-    val b = stop.blue
-    val maxC = maxOf(r, g, b)
-    val minC = minOf(r, g, b)
-    val lightness = (maxC + minC) / 2f
-    val delta = maxC - minC
-    val saturation = when {
-        delta == 0f -> 0f
-        lightness > 0.5f -> delta / (2f - maxC - minC)
-        else -> delta / (maxC + minC)
-    }
-    val hue = when {
-        delta == 0f -> 0f
-        maxC == r -> 60f * (((g - b) / delta) % 6f)
-        maxC == g -> 60f * ((b - r) / delta + 2f)
-        else -> 60f * ((r - g) / delta + 4f)
-    }.let { if (it < 0f) it + 360f else it }
-    val boosted = if (isDark) {
-        Color.hsl(
-            hue = hue,
-            saturation = (saturation * 1.8f).coerceAtMost(0.95f),
-            lightness = (lightness + 0.02f).coerceAtMost(0.9f)
-        )
-    } else {
-        Color.hsl(
-            hue = hue,
-            saturation = (saturation * 1.6f).coerceAtMost(0.95f),
-            lightness = (lightness - 0.04f).coerceAtLeast(0.05f)
-        )
-    }
-    val rich = if (isDark) boosted else lerp(boosted, accent, 0.05f)
-    return rich.copy(alpha = if (isDark) 0.96f else 0.95f)
-}
+private fun richPopupStop(stop: Color, isDark: Boolean, accent: Color): Color =
+    // Shared with the contrast enforcement in Color.kt so text
+    // roles are measured against the exact popup surface.
+    richPopupStopColor(stop, isDark, accent)
 
 // Single-layer popup background: rich gradient brush plus the
 // unified border. Menus and dialogs draw this in their modifier

@@ -10,19 +10,17 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.mubox.app.core.LibboxCompat
-import com.mubox.app.core.StringIteratorImpl
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.PerAppVpnPolicy
 import com.mubox.app.model.RoutingMode
 import com.mubox.app.utils.DefaultNetworkListener
 import io.nekohasekai.libbox.ConnectionOwner
-import io.nekohasekai.libbox.AutoRedirectHandler
+import io.nekohasekai.libbox.AutoRedirectHandlerRef
 import io.nekohasekai.libbox.AutoRedirectSession
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
-import io.nekohasekai.libbox.InterfaceUpdateListener
-import io.nekohasekai.libbox.NeighborUpdateListener
-import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.InterfaceUpdateListenerRef
+import io.nekohasekai.libbox.NeighborUpdateListenerRef
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.ShellSession
@@ -77,9 +75,8 @@ class PlatformInterfaceImpl(
             if (!protected) throw IOException("VpnService.protect($fd) failed")
         }
 
-        internal fun unknownConnectionOwner(): ConnectionOwner = ConnectionOwner().apply {
-            userId = UNKNOWN_CONNECTION_OWNER_UID
-        }
+        internal fun unknownConnectionOwner(): ConnectionOwner =
+            LibboxCompat.connectionOwner(UNKNOWN_CONNECTION_OWNER_UID, emptyList())
 
         internal fun isUidPackageCacheFresh(cachedAtMs: Long, nowMs: Long): Boolean {
             return nowMs - cachedAtMs in 0 until UID_PACKAGE_CACHE_TTL_MS
@@ -345,7 +342,7 @@ class PlatformInterfaceImpl(
     private val defaultNetworkMonitorLock = Any()
     private val defaultNetworkMonitorGeneration = AtomicLong(0L)
     @Volatile private var defaultNetworkListenerKey: Any? = null
-    @Volatile private var currentInterfaceListener: InterfaceUpdateListener? = null
+    @Volatile private var currentInterfaceListener: InterfaceUpdateListenerRef? = null
     private var defaultInterfaceName = ""
 
     // ProcFS readability cache (avoid repeated /proc reads)
@@ -370,9 +367,7 @@ class PlatformInterfaceImpl(
         ensureSocketProtected(protected, fd)
     }
 
-    override fun openTun(options: TunOptions?): Int {
-        if (options == null) return -1
-
+    override fun openTun(options: TunOptions): Int {
         try {
             val alwaysOnPkg = runCatching {
                 Settings.Secure.getString(context.contentResolver, "always_on_vpn_app")
@@ -453,9 +448,9 @@ class PlatformInterfaceImpl(
     @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod", "ReturnCount")
     override fun findConnectionOwner(
         ipProtocol: Int,
-        sourceAddress: String?,
+        sourceAddress: String,
         sourcePort: Int,
-        destinationAddress: String?,
+        destinationAddress: String,
         destinationPort: Int
     ): ConnectionOwner {
         callbacks.incrementConnectionOwnerCalls()
@@ -487,11 +482,7 @@ class PlatformInterfaceImpl(
                     "[APP_ROUTE_TRACE] owner_resolved uid=$uid packages=${packageNames.joinToString("|")}"
                 )
             }
-            return ConnectionOwner().apply {
-                userId = uid
-                LibboxCompat.setConnectionOwnerPackageNames(this, packageNames)
-                userName = primaryPackageName
-            }
+            return LibboxCompat.connectionOwner(uid, packageNames)
         }
 
         fun parseAddress(value: String?): InetAddress? {
@@ -661,7 +652,7 @@ class PlatformInterfaceImpl(
         }
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
         val listenerKey = Any()
         val monitorState = synchronized(defaultNetworkMonitorLock) {
             val generation = defaultNetworkMonitorGeneration.incrementAndGet()
@@ -712,7 +703,7 @@ class PlatformInterfaceImpl(
         )
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
         val listenerKey = synchronized(defaultNetworkMonitorLock) {
             defaultNetworkMonitorGeneration.incrementAndGet()
             defaultNetworkListenerKey.also {
@@ -756,65 +747,61 @@ class PlatformInterfaceImpl(
         )
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator? {
+    override fun getInterfaces(): List<io.nekohasekai.libbox.NetworkInterface> {
         return try {
-            val interfaces = java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
-            object : NetworkInterfaceIterator {
-                private val iterator = interfaces.filter { !it.isLoopback }.iterator()
-
-                override fun hasNext(): Boolean = iterator.hasNext()
-
-                override fun next(): io.nekohasekai.libbox.NetworkInterface {
-                    val iface = iterator.next()
-                    return io.nekohasekai.libbox.NetworkInterface().apply {
-                        name = iface.name
-                        index = iface.index
-                        mtu = iface.mtu
-
-                        var flagsStr = 0
-                        if (iface.isUp) flagsStr = flagsStr or 1
-                        if (iface.isLoopback) flagsStr = flagsStr or 4
-                        if (iface.isPointToPoint) flagsStr = flagsStr or 8
-                        if (iface.supportsMulticast()) flagsStr = flagsStr or 16
-                        flags = flagsStr
-                        type = networkInterfaceTypeForName(iface.name)
-
-                        val addrList = ArrayList<String>()
-                        for (addr in iface.interfaceAddresses) {
-                            val ip = addr.address.hostAddress
-                            val cleanIp = if (ip != null && ip.contains("%")) ip.substring(0, ip.indexOf("%")) else ip
-                            if (cleanIp != null) {
-                                addrList.add("$cleanIp/${addr.networkPrefixLength}")
-                            }
-                        }
-                        addresses = StringIteratorImpl(addrList)
+            java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
+                .filter { !it.isLoopback }
+                .map { iface ->
+                    var flagsStr = 0
+                    if (iface.isUp) flagsStr = flagsStr or 1
+                    if (iface.isLoopback) flagsStr = flagsStr or 4
+                    if (iface.isPointToPoint) flagsStr = flagsStr or 8
+                    if (iface.supportsMulticast()) flagsStr = flagsStr or 16
+                    val addrList = ArrayList<String>()
+                    for (addr in iface.interfaceAddresses) {
+                        val ip = addr.address.hostAddress
+                        val cleanIp = if (ip != null && ip.contains("%")) ip.substring(0, ip.indexOf("%")) else ip
+                        if (cleanIp != null) addrList.add("$cleanIp/${addr.networkPrefixLength}")
                     }
+                    io.nekohasekai.libbox.NetworkInterface(
+                        index = iface.index,
+                        mtu = iface.mtu,
+                        name = iface.name,
+                        addresses = addrList,
+                        flags = flagsStr,
+                        type = networkInterfaceTypeForName(iface.name),
+                        dnsServer = emptyList(),
+                        dnsSearchDomain = emptyList(),
+                        gateway = emptyList(),
+                        metered = false
+                    )
                 }
-            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get interfaces", e)
-            null
+            emptyList()
         }
     }
 
     override fun underNetworkExtension(): Boolean = false
 
+    override fun underAppStore(): Boolean = false
+
     override fun includeAllNetworks(): Boolean = false
 
-    override fun readWIFIState(): WIFIState? = null
+    override fun readWIFIState(): WIFIState = WIFIState("", "")
 
     override fun clearDNSCache() {}
 
-    override fun sendNotification(notification: io.nekohasekai.libbox.Notification?) {}
+    override fun sendNotification(notification: io.nekohasekai.libbox.Notification) {}
 
-    override fun cancelNotification(identifier: String?, typeID: Int) {}
+    override fun cancelNotification(identifier: String, typeID: Int) {}
 
-    override fun startNeighborMonitor(listener: NeighborUpdateListener?) =
+    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) =
         throw UnsupportedOperationException("Platform neighbor monitor is unavailable")
 
-    override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
+    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {}
 
-    override fun registerMyInterface(name: String?) {}
+    override fun registerMyInterface(name: String) {}
 
     override fun usePlatformShell(): Boolean = false
 
@@ -822,15 +809,15 @@ class PlatformInterfaceImpl(
         throw UnsupportedOperationException("Platform shell is unavailable")
 
     override fun openShellSession(
-        user: PlatformUser?,
-        command: String?,
-        environ: io.nekohasekai.libbox.StringIterator?,
-        term: String?,
+        user: PlatformUser,
+        command: String,
+        environ: List<String>,
+        term: String,
         rows: Int,
         cols: Int
     ): ShellSession = throw UnsupportedOperationException("Platform shell is unavailable")
 
-    override fun lookupUser(username: String?): PlatformUser =
+    override fun lookupUser(username: String): PlatformUser =
         throw UnsupportedOperationException("Platform user lookup is unavailable")
 
     override fun lookupSFTPServer(): String =
@@ -843,12 +830,12 @@ class PlatformInterfaceImpl(
 
     override fun usePlatformBridge(): Boolean = false
 
-    override fun createBridge(options: BridgeOptions?): BridgeSession =
+    override fun createBridge(options: BridgeOptions): BridgeSession =
         throw UnsupportedOperationException("Platform bridge is unavailable")
 
     override fun usePlatformAutoRedirect(): Boolean = false
 
-    override fun createAutoRedirect(options: ByteArray?, handler: AutoRedirectHandler?): AutoRedirectSession =
+    override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession =
         throw UnsupportedOperationException("Platform auto redirect is unavailable")
 
     private fun updateDefaultInterface(network: Network) {

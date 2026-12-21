@@ -39,6 +39,24 @@ class DataExportRepository(context: Context) {
             }
         }
 
+        // 备份只含节点：机场订阅 + 自建/导入/本地节点（四种 profile 类型全含，
+        // 含剪贴板导入的机场 profile）；设置/规则/主题一律不进备份
+        internal fun isBackupProfile(profile: ProfileUi): Boolean =
+            profile.type in ProfileType.entries
+
+        internal fun nodesOnly(data: ExportData): ExportData {
+            val profiles = data.profiles.filter { isBackupProfile(it.profile) }
+            val ids = profiles.map { it.profile.id }.toSet()
+            return data.copy(
+                settings = null,
+                profiles = profiles,
+                activeProfileId = data.activeProfileId?.takeIf { it in ids },
+                activeNodeId = data.activeNodeId?.takeIf { data.activeProfileId in ids },
+                profileNodeMemory = data.profileNodeMemory?.filterKeys { it in ids },
+                profileAutoSelection = data.profileAutoSelection?.filterKeys { it in ids }
+            )
+        }
+
         internal fun validateProfileExportCompleteness(
             totalProfiles: Int,
             exportedProfiles: Int
@@ -82,9 +100,7 @@ class DataExportRepository(context: Context) {
     suspend fun exportAllData(): Result<String> = withContext(Dispatchers.IO) {
         try {
 
-            val settings = settingsRepository.settings.first()
-
-            val profiles = configRepository.profiles.value
+            val profiles = configRepository.profiles.value.filter { isBackupProfile(it) }
             val activeProfileId = configRepository.activeProfileId.value
             val activeNodeId = configRepository.activeNodeId.value
 
@@ -121,15 +137,15 @@ class DataExportRepository(context: Context) {
                 version = CURRENT_VERSION,
                 exportTime = System.currentTimeMillis(),
                 appVersion = appVersionName,
-                settings = settings,
+                settings = null,
                 profiles = profileExportDataList,
                 activeProfileId = activeProfileId,
                 activeNodeId = activeNodeId,
-                profileNodeMemory = configRepository.getProfileNodeMemorySnapshot(),
-                profileAutoSelection = configRepository.getProfileAutoSelectionSnapshot()
+                profileNodeMemory = configRepository.getProfileNodeMemorySnapshot().filterKeys { id -> profileExportDataList.any { it.profile.id == id } },
+                profileAutoSelection = configRepository.getProfileAutoSelectionSnapshot().filterKeys { id -> profileExportDataList.any { it.profile.id == id } }
             )
 
-            val jsonString = gson.toJson(exportData)
+            val jsonString = gson.toJson(nodesOnly(exportData))
 
             Result.success(jsonString)
         } catch (e: Exception) {
@@ -171,10 +187,6 @@ class DataExportRepository(context: Context) {
                 )
             }
 
-            if (exportData.settings == null) {
-                return@withContext Result.failure(Exception("Data format error: missing settings info"))
-            }
-
             if (exportData.profiles.size > MAX_IMPORT_PROFILE_COUNT) {
                 return@withContext Result.failure(
                     Exception("Import rejected: profile count exceeds limit ($MAX_IMPORT_PROFILE_COUNT)")
@@ -188,7 +200,8 @@ class DataExportRepository(context: Context) {
                 )
             }
 
-            Result.success(exportData)
+            // 旧备份兼容：只恢复机场订阅，设置/手动节点丢弃
+            Result.success(nodesOnly(exportData))
         } catch (e: JsonSyntaxException) {
             Log.e(TAG, "Invalid JSON format", e)
             Result.failure(Exception("Data format error, please check file validity"))
@@ -213,10 +226,10 @@ class DataExportRepository(context: Context) {
             appVersion = exportData.appVersion,
             profileCount = exportData.profiles.size,
             totalNodeCount = totalNodeCount,
-            hasSettings = true,
-            hasCustomRules = exportData.settings.customRules.isNotEmpty(),
-            hasRuleSets = exportData.settings.ruleSets.isNotEmpty(),
-            hasAppRules = exportData.settings.appRules.isNotEmpty() || exportData.settings.appGroups.isNotEmpty()
+            hasSettings = false,
+            hasCustomRules = false,
+            hasRuleSets = false,
+            hasAppRules = false
         )
     }
 
@@ -236,18 +249,8 @@ class DataExportRepository(context: Context) {
 
             var profilesImported = 0
             var nodesImported = 0
-            var settingsImported = false
+            val settingsImported = false // 备份只含节点，不导入设置
             val errors = mutableListOf<String>()
-
-            if (options.importSettings) {
-                try {
-                    importSettings(exportData.settings, importRules = options.importRules)
-                    settingsImported = true
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to import settings", e)
-                    errors.add("Failed to import settings: ${e.message}")
-                }
-            }
 
             if (options.importProfiles) {
                 for (profileData in exportData.profiles) {
@@ -295,30 +298,6 @@ class DataExportRepository(context: Context) {
                 return@withContext Result.success(
                     ImportResult.Failed(errors.joinToString("\n"))
                 )
-            }
-
-            if (settingsImported && options.importRules) {
-                val pendingRuleSets = exportData.settings.ruleSets.filter { ruleSet ->
-                    ruleSet.enabled && ruleSet.type == RuleSetType.REMOTE &&
-                        settingsRepository.settings.value.ruleSets.any { it.id == ruleSet.id && !it.enabled }
-                }
-                if (pendingRuleSets.isNotEmpty()) {
-                    repositoryScope.launch {
-                        pendingRuleSets.forEach { ruleSet ->
-                            try {
-                                // ponytail: 导入保持离线可用；后台只下载，不自动开启，避免覆盖用户后续的关闭操作。
-                                if (ruleSetRepository.prefetchRuleSet(ruleSet, forceUpdate = true)) {
-                                    Log.i(TAG, "Imported rule set ${ruleSet.tag} downloaded; enable it in settings")
-                                } else {
-                                    Log.w(TAG, "Imported rule set ${ruleSet.tag} was not downloaded")
-                                }
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                Log.e(TAG, "Failed to download imported rule set ${ruleSet.tag}", e)
-                            }
-                        }
-                    }
-                }
             }
 
             val result = ImportResult.Success(
@@ -462,7 +441,7 @@ class DataExportRepository(context: Context) {
             return ExportData(
                 exportTime = System.currentTimeMillis(),
                 appVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Unknown",
-                settings = settingsRepository.settings.first(),
+                settings = null,
                 profiles = emptyList(),
                 activeProfileId = configRepository.activeProfileId.value,
                 activeNodeId = configRepository.activeNodeId.value
@@ -471,7 +450,7 @@ class DataExportRepository(context: Context) {
 
         val snapshotJson = exportAllData().getOrNull() ?: return null
         val snapshot = gson.fromJson(snapshotJson, ExportData::class.java)
-        if (options.importProfiles && snapshot.profiles.size != configRepository.profiles.value.size) {
+        if (options.importProfiles && snapshot.profiles.size != configRepository.profiles.value.count { isBackupProfile(it) }) {
             Log.e(TAG, "Rollback snapshot is incomplete, aborting import")
             return null
         }
@@ -481,9 +460,9 @@ class DataExportRepository(context: Context) {
     private suspend fun restoreSnapshot(snapshot: ExportData, options: ImportOptions): Result<Unit> {
         val rollbackErrors = mutableListOf<String>()
 
-        if (options.importSettings) {
+        if (options.importSettings && snapshot.settings != null) {
             runCatching {
-                importSettings(snapshot.settings)
+                importSettings(snapshot.settings!!)
             }.onFailure { error ->
                 rollbackErrors += "settings rollback failed: ${error.message}"
             }
@@ -502,7 +481,7 @@ class DataExportRepository(context: Context) {
                 val snapshotIds = snapshot.profiles.map { it.profile.id }.toSet()
                 val currentProfiles = configRepository.profiles.value
                 currentProfiles
-                    .filter { it.id !in snapshotIds }
+                    .filter { isBackupProfile(it) && it.id !in snapshotIds }
                     .forEach { profile ->
                         runCatching {
                             configRepository.deleteProfile(profile.id)

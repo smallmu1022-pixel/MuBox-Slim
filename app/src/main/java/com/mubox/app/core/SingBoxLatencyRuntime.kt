@@ -208,12 +208,10 @@ private suspend fun SingBoxCore.runLatencyBatchService(
         SingBoxCore.ensureLibboxSetup(context)
         val platformInterface = TestPlatformInterface(context)
         val serverHandler = TestCommandServerHandler()
-        commandServer = Libbox.newCommandServer(serverHandler, platformInterface)
-        commandServer.start()
-        val overrideOptions = OverrideOptions().apply {
-            autoRedirect = false
-        }
-        commandServer.startOrReloadService(configJson, overrideOptions)
+        commandServer = checkNotNull(newCommandServer(serverHandler, platformInterface))
+        commandServer?.start()
+        val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
+        commandServer?.startOrReloadService(configJson, overrideOptions)
         trafficRecorder = TemporaryProbeTrafficRecorder(context, trafficKind).also { it.start() }
         val portsReady = waitForPortsReady(ports + clashPort, portReadyTimeoutMs)
         if (!portsReady) {

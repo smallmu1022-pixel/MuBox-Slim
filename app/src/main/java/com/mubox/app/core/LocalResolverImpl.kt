@@ -6,15 +6,15 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.system.ErrnoException
 import com.mubox.app.utils.DefaultNetworkListener
-import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.LocalDNSExchangeResult
+import io.nekohasekai.libbox.LocalDNSLookupResult
 import io.nekohasekai.libbox.LocalDNSTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
 import java.net.UnknownHostException
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 object LocalResolverImpl : LocalDNSTransport {
     private const val RCODE_SERVFAIL = 2
@@ -39,93 +39,78 @@ object LocalResolverImpl : LocalDNSTransport {
         dnsCache.invalidateAll()
     }
 
+    private fun lookupOk(joined: String) = LocalDNSLookupResult(
+        addresses = joined.split("\n").filter { it.isNotEmpty() }, rcode = 0, errno = 0
+    )
+    private fun lookupErr(rcode: Int) = LocalDNSLookupResult(emptyList(), rcode, 0)
+    private fun exchangeOk(message: ByteArray) = LocalDNSExchangeResult(message, 0, 0)
+    private fun exchangeErr(rcode: Int) = LocalDNSExchangeResult(ByteArray(0), rcode, 0)
+
     override fun raw(): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     }
 
-    override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+    override suspend fun lookup(network: String, domain: String): LocalDNSLookupResult {
         val defaultNetwork = DefaultNetworkListener.underlyingNetwork
-        if (defaultNetwork == null) {
-            ctx.errorCode(RCODE_SERVFAIL)
-            return
-        }
-
-        runBlocking {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                lookupWithDnsResolver(ctx, defaultNetwork, network, domain)
-            } else {
-                lookupWithNetworkGetAllByName(ctx, defaultNetwork, domain)
-            }
+            ?: return lookupErr(RCODE_SERVFAIL)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            lookupWithDnsResolver(defaultNetwork, network, domain)
+        } else {
+            lookupWithNetworkGetAllByName(defaultNetwork, domain)
         }
     }
 
-    override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            ctx.errorCode(RCODE_SERVFAIL)
-            return
-        }
+    override suspend fun exchange(message: ByteArray): LocalDNSExchangeResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return exchangeErr(RCODE_SERVFAIL)
         val defaultNetwork = DefaultNetworkListener.underlyingNetwork
-        if (defaultNetwork == null) {
-            ctx.errorCode(RCODE_SERVFAIL)
-            return
-        }
-
-        runBlocking {
-            exchangeWithDnsResolver(ctx, defaultNetwork, message)
-        }
+            ?: return exchangeErr(RCODE_SERVFAIL)
+        return exchangeWithDnsResolver(defaultNetwork, message)
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
     private suspend fun lookupWithDnsResolver(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         network: String,
         domain: String
-    ) {
+    ): LocalDNSLookupResult {
         val key = LocalDnsCache.lookupKey(network, domain)
         while (true) {
             if (cacheEnabled) {
                 dnsCache.lookupAnswer(key)?.let { answer ->
-                    ctx.success(answer)
-                    return
+                    return lookupOk(answer)
                 }
                 dnsCache.negativeRcode(key)?.let { rcode ->
-                    ctx.errorCode(rcode)
-                    return
+                    return lookupErr(rcode)
                 }
                 val ticket = dnsCache.tryBecomeLeader(key)
                 if (ticket == null) {
                     // 已有在途解析：等它结束再查缓存；等超时则自行解析，不无限等。
                     if (!dnsCache.awaitLeader(key)) {
-                        resolveLookupWithDnsResolver(ctx, defaultNetwork, network, domain, key, null)
-                        return
+                        return resolveLookupWithDnsResolver(defaultNetwork, network, domain, key, null)
                     }
                     continue
                 }
                 try {
-                    resolveLookupWithDnsResolver(ctx, defaultNetwork, network, domain, key, ticket)
+                    return resolveLookupWithDnsResolver(defaultNetwork, network, domain, key, ticket)
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
-            resolveLookupWithDnsResolver(ctx, defaultNetwork, network, domain, key, null)
-            return
+            return resolveLookupWithDnsResolver(defaultNetwork, network, domain, key, null)
         }
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
     private suspend fun resolveLookupWithDnsResolver(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         network: String,
         domain: String,
         key: String,
         ticket: LocalDnsCache.ResolutionTicket?
-    ) {
-        suspendCoroutine { continuation ->
+    ): LocalDNSLookupResult {
+        return suspendCancellableCoroutine { continuation ->
             val signal = CancellationSignal()
-            ctx.onCancel(signal::cancel)
+            continuation.invokeOnCancellation { signal.cancel() }
             val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
                 override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
                     if (rcode == 0) {
@@ -134,19 +119,18 @@ object LocalResolverImpl : LocalDNSTransport {
                         if (ticket != null) {
                             dnsCache.putLookupAnswer(key, joined, LocalDnsCache.DEFAULT_TTL_SECONDS, ticket)
                         }
-                        ctx.success(joined)
+                        continuation.resume(lookupOk(joined))
                     } else {
                         if (ticket != null) dnsCache.putNegative(key, rcode, ticket)
-                        ctx.errorCode(rcode)
+                        continuation.resume(lookupErr(rcode))
                     }
-                    continuation.resume(Unit)
                 }
 
                 override fun onError(error: DnsResolver.DnsException) {
-                    handleDnsError(ctx, error)
+                    val dnsResult = handleDnsError(error)
                     // 传输层失败也只短暂记一笔 SERVFAIL，避免失败域名被反复重查。
                     if (ticket != null) dnsCache.putNegative(key, RCODE_SERVFAIL, ticket)
-                    continuation.resume(Unit)
+                    continuation.resume(dnsResult)
                 }
             }
             val queryType = when {
@@ -178,129 +162,113 @@ object LocalResolverImpl : LocalDNSTransport {
     }
 
     private fun lookupWithNetworkGetAllByName(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         domain: String
-    ) {
+    ): LocalDNSLookupResult {
         val key = LocalDnsCache.lookupKey("legacy", domain)
         while (true) {
             if (cacheEnabled) {
                 dnsCache.lookupAnswer(key)?.let { answer ->
-                    ctx.success(answer)
-                    return
+                    return lookupOk(answer)
                 }
                 dnsCache.negativeRcode(key)?.let { rcode ->
-                    ctx.errorCode(rcode)
-                    return
+                    return lookupErr(rcode)
                 }
                 val ticket = dnsCache.tryBecomeLeader(key)
                 if (ticket == null) {
                     if (!dnsCache.awaitLeader(key)) {
-                        resolveLookupWithNetworkGetAllByName(ctx, defaultNetwork, domain, key, null)
-                        return
+                        return resolveLookupWithNetworkGetAllByName(defaultNetwork, domain, key, null)
                     }
                     continue
                 }
                 try {
-                    resolveLookupWithNetworkGetAllByName(ctx, defaultNetwork, domain, key, ticket)
+                    return resolveLookupWithNetworkGetAllByName(defaultNetwork, domain, key, ticket)
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
-            resolveLookupWithNetworkGetAllByName(ctx, defaultNetwork, domain, key, null)
-            return
+            return resolveLookupWithNetworkGetAllByName(defaultNetwork, domain, key, null)
         }
     }
 
     private fun resolveLookupWithNetworkGetAllByName(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         domain: String,
         key: String,
         ticket: LocalDnsCache.ResolutionTicket?
-    ) {
+    ): LocalDNSLookupResult {
         val answer = try {
             defaultNetwork.getAllByName(domain)
         } catch (_: UnknownHostException) {
             if (ticket != null) dnsCache.putNegative(key, RCODE_NXDOMAIN, ticket)
-            ctx.errorCode(RCODE_NXDOMAIN)
-            return
+            return lookupErr(RCODE_NXDOMAIN)
         }
         val joined = answer.mapNotNull { it.hostAddress }.joinToString("\n")
         // Network.getAllByName 不带 TTL：用保守默认 TTL 缓存（见 LocalDnsCache）。
         if (ticket != null) {
             dnsCache.putLookupAnswer(key, joined, LocalDnsCache.DEFAULT_TTL_SECONDS, ticket)
         }
-        ctx.success(joined)
+        return lookupOk(joined)
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
     private suspend fun exchangeWithDnsResolver(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         message: ByteArray
-    ) {
+    ): LocalDNSExchangeResult {
         // 问题区无法解析的报文不进缓存：直接解析，退化为改动前行为。
         val key = if (cacheEnabled) LocalDnsCache.exchangeKey(message) else null
         while (true) {
             if (key != null) {
                 dnsCache.rawResponse(key, message)?.let { served ->
-                    ctx.rawSuccess(served)
-                    return
+                    return exchangeOk(served)
                 }
                 dnsCache.negativeRcode(key)?.let { rcode ->
-                    ctx.errorCode(rcode)
-                    return
+                    return exchangeErr(rcode)
                 }
                 val ticket = dnsCache.tryBecomeLeader(key)
                 if (ticket == null) {
                     if (!dnsCache.awaitLeader(key)) {
-                        resolveExchangeWithDnsResolver(ctx, defaultNetwork, message, key, null)
-                        return
+                        return resolveExchangeWithDnsResolver(defaultNetwork, message, key, null)
                     }
                     continue
                 }
                 try {
-                    resolveExchangeWithDnsResolver(ctx, defaultNetwork, message, key, ticket)
+                    return resolveExchangeWithDnsResolver(defaultNetwork, message, key, ticket)
                 } finally {
                     dnsCache.complete(ticket)
                 }
-                return
             }
-            resolveExchangeWithDnsResolver(ctx, defaultNetwork, message, key, null)
-            return
+            return resolveExchangeWithDnsResolver(defaultNetwork, message, key, null)
         }
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
     private suspend fun resolveExchangeWithDnsResolver(
-        ctx: ExchangeContext,
         defaultNetwork: android.net.Network,
         message: ByteArray,
         key: String?,
         ticket: LocalDnsCache.ResolutionTicket?
-    ) {
-        suspendCoroutine { continuation ->
+    ): LocalDNSExchangeResult {
+        return suspendCancellableCoroutine { continuation ->
             val signal = CancellationSignal()
-            ctx.onCancel(signal::cancel)
+            continuation.invokeOnCancellation { signal.cancel() }
             val callback = object : DnsResolver.Callback<ByteArray> {
                 override fun onAnswer(answer: ByteArray, rcode: Int) {
                     if (rcode == 0) {
                         // 按报文中应答记录的最小 TTL 缓存（无应答/解析失败用默认 TTL）。
                         if (key != null && ticket != null) dnsCache.putRawResponse(key, answer, ticket)
-                        ctx.rawSuccess(answer)
+                        continuation.resume(exchangeOk(answer))
                     } else {
                         if (key != null && ticket != null) dnsCache.putNegative(key, rcode, ticket)
-                        ctx.errorCode(rcode)
+                        continuation.resume(exchangeErr(rcode))
                     }
-                    continuation.resume(Unit)
                 }
 
                 override fun onError(error: DnsResolver.DnsException) {
-                    handleDnsError(ctx, error)
+                    val dnsResult = handleDnsError(error)
                     if (key != null && ticket != null) dnsCache.putNegative(key, RCODE_SERVFAIL, ticket)
-                    continuation.resume(Unit)
+                    continuation.resume(LocalDNSExchangeResult(ByteArray(0), dnsResult.rcode, dnsResult.errno))
                 }
             }
             DnsResolver.getInstance().rawQuery(
@@ -314,10 +282,10 @@ object LocalResolverImpl : LocalDNSTransport {
         }
     }
 
-    private fun handleDnsError(ctx: ExchangeContext, error: DnsResolver.DnsException) {
-        when (val cause = error.cause) {
-            is ErrnoException -> ctx.errnoCode(cause.errno)
-            else -> ctx.errorCode(RCODE_SERVFAIL)
+    private fun handleDnsError(error: DnsResolver.DnsException): LocalDNSLookupResult {
+        return when (val cause = error.cause) {
+            is ErrnoException -> LocalDNSLookupResult(emptyList(), 0, cause.errno)
+            else -> lookupErr(RCODE_SERVFAIL)
         }
     }
 }

@@ -81,11 +81,11 @@ internal class TemporaryProbeTrafficRecorder(
     internal var client: CommandClient? = null
 
     fun start() {
-        val options = CommandClientOptions().apply {
-            addCommand(Libbox.CommandStatus)
+        val options = CommandClientOptions(
+            commands = listOf(CommandStatus),
             statusInterval = STATUS_INTERVAL_NS
-        }
-        val created = Libbox.newCommandClient(this, options)
+        )
+        val created = checkNotNull(newCommandClient(this, options))
         client = created
         created.connect()
     }
@@ -111,18 +111,17 @@ internal class TemporaryProbeTrafficRecorder(
     }
 
     override fun connected() = Unit
-    override fun disconnected(message: String?) = Unit
+    override fun disconnected(message: String) = Unit
     override fun clearLogs() = Unit
     override fun setDefaultLogLevel(level: Int) = Unit
-    override fun writeLogs(messageList: LogIterator?) = Unit
-    override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
-    override fun updateClashMode(newMode: String?) = Unit
+    override fun writeLogs(messageList: List<LogEntry>) = Unit
+    override fun initializeClashMode(modeList: List<String>, currentMode: String) = Unit
+    override fun updateClashMode(newMode: String) = Unit
     override fun writeConnectionEvents(events: ConnectionEvents?) = Unit
-    override fun writeGroups(groups: OutboundGroupIterator?) = Unit
-    override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+    override fun writeGroups(groups: List<OutboundGroup>) = Unit
+    override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
 
-    override fun writeStatus(message: StatusMessage?) {
-        message ?: return
+    override fun writeStatus(message: StatusMessage) {
         uploadTotal.accumulateAndGet(message.uplinkTotal.coerceAtLeast(0L), ::maxOf)
         downloadTotal.accumulateAndGet(message.downlinkTotal.coerceAtLeast(0L), ::maxOf)
         firstSample.complete(Unit)
@@ -342,15 +341,28 @@ class SingBoxCore private constructor(context: Context) {
             val workDir = File(baseDir, "singbox_work").also { it.mkdirs() }
             val tempDir = File(baseDir, "singbox_temp").also { it.mkdirs() }
 
-            val setupOptions = SetupOptions().apply {
-                basePath = baseDir.absolutePath
-                workingPath = workDir.absolutePath
-                this.tempPath = tempDir.absolutePath
-            }
+            val setupOptions = SetupOptions(
+                basePath = baseDir.absolutePath,
+                workingPath = workDir.absolutePath,
+                tempPath = tempDir.absolutePath,
+                fixAndroidStack = false,
+                commandServerListenPort = 0,
+                commandServerSecret = "",
+                logMaxLines = 0L,
+                debug = false,
+                crashReportSource = "",
+                appVersion = "",
+                appMarketingVersion = "",
+                oomKillerEnabled = false,
+                oomKillerDisabled = false,
+                oomMemoryLimit = 0L,
+                powerReportEnabled = false,
+                platformMetadata = ""
+            )
 
             if (!libboxSetupDone.compareAndSet(false, true)) return
             try {
-                Libbox.setup(setupOptions)
+                setup(setupOptions)
             } catch (e: Exception) {
                 libboxSetupDone.set(false)
                 Log.w(TAG, "Libbox setup warning: ${e.message}")
@@ -371,7 +383,7 @@ class SingBoxCore private constructor(context: Context) {
 
     internal fun initLibbox(): Boolean {
         return try {
-            Log.i(TAG, "Libbox version=${Libbox.version()}")
+            Log.i(TAG, "Libbox version=${version()}")
             ensureLibboxSetup(context)
             true
         } catch (e: Exception) {
@@ -539,13 +551,11 @@ class SingBoxCore private constructor(context: Context) {
                 ensureLibboxSetup(context)
                 val platformInterface = TestPlatformInterface(context)
                 val serverHandler = TestCommandServerHandler()
-                commandServer = Libbox.newCommandServer(serverHandler, platformInterface)
-                commandServer.start()
+                commandServer = checkNotNull(newCommandServer(serverHandler, platformInterface))
+                commandServer?.start()
 
-                val overrideOptions = OverrideOptions().apply {
-                    autoRedirect = false
-                }
-                commandServer.startOrReloadService(configJson, overrideOptions)
+                val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
+                commandServer?.startOrReloadService(configJson, overrideOptions)
                 trafficRecorder = TemporaryProbeTrafficRecorder(context, trafficKind).also { it.start() }
 
                 val deadline = System.currentTimeMillis() + 5_000L
@@ -705,7 +715,7 @@ class SingBoxCore private constructor(context: Context) {
 
         try {
             val configJson = gson.toJson(config)
-            Libbox.checkConfig(configJson)
+            checkConfig(configJson)
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Config validation failed", e)
@@ -741,7 +751,7 @@ class SingBoxCore private constructor(context: Context) {
 
         return try {
             val configJson = gson.toJson(minimalConfig)
-            Libbox.checkConfig(configJson)
+            checkConfig(configJson)
             true
         } catch (e: Exception) {
             Log.w(TAG, "Outbound validation failed (count=${outbounds.size}): ${e.message}")

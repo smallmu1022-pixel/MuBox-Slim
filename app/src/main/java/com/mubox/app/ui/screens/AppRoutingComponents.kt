@@ -35,7 +35,6 @@ import com.mubox.app.ui.components.ClickableSelectionButton
 import com.mubox.app.ui.components.ExpandableSearchBar
 import com.mubox.app.ui.components.FullScreenDialogPage
 import com.mubox.app.ui.components.SingleSelectDialog
-import com.mubox.app.ui.components.StandardCard
 import com.mubox.app.ui.components.StyledTextField
 import com.mubox.app.ui.theme.LiquidGlassFilterChip
 import com.mubox.app.ui.theme.Neutral500
@@ -43,9 +42,7 @@ import com.mubox.app.ui.theme.Neutral700
 import com.mubox.app.ui.theme.isLiquidGlassTheme
 import com.mubox.app.ui.theme.liquidGlassCheckboxColors
 import com.mubox.app.ui.theme.liquidGlassPanel
-import com.mubox.app.ui.theme.liquidGlassIconButtonPanel
 import com.mubox.app.ui.theme.liquidGlassMutedContentColor
-import com.mubox.app.ui.theme.liquidGlassSwitchColors
 import com.mubox.app.ui.theme.liquidGlassPressFeedback
 import com.mubox.app.ui.theme.liquidGlassTextButtonContentColor
 import com.mubox.app.ui.theme.liquidGlassTextButtonColors
@@ -55,7 +52,7 @@ private const val APP_INFO_SEPARATOR = "\t"
 private const val INITIAL_ICON_BATCH_SIZE = 32
 
 @Composable
-private fun rememberAppIcon(
+internal fun rememberRoutingAppIcon(
     packageName: String,
     loadIcon: suspend (String) -> Bitmap?
 ): Bitmap? {
@@ -114,25 +111,6 @@ private fun Modifier.routingEmptySelectionPanel(): Modifier {
 }
 
 @Composable
-private fun Modifier.routingMoreCountPanel(): Modifier {
-    val shape = RoundedCornerShape(8.dp)
-    return if (isLiquidGlassTheme()) {
-        liquidGlassPanel(shape = shape, shadowElevation = 6.dp)
-    } else {
-        background(Neutral700, shape)
-    }
-}
-
-@Composable
-private fun Modifier.routingGroupIconPanel(defaultColor: Color): Modifier {
-    return if (isLiquidGlassTheme()) {
-        liquidGlassPanel(shape = CircleShape, shadowElevation = 6.dp)
-    } else {
-        background(defaultColor, CircleShape)
-    }
-}
-
-@Composable
 private fun Modifier.routingSelectablePanel(isSelected: Boolean): Modifier {
     val shape = RoundedCornerShape(8.dp)
     return if (isLiquidGlassTheme()) {
@@ -182,104 +160,6 @@ fun AppIconSmall(
                 tint = liquidGlassMutedContentColor(Neutral500),
                 modifier = Modifier.size(16.dp)
             )
-        }
-    }
-}
-
-@Composable
-@Suppress("LongParameterList", "LongMethod", "CognitiveComplexMethod")
-fun AppGroupCard(
-    group: AppGroup,
-    outboundText: String,
-    icons: Map<String, Bitmap>,
-    onClick: () -> Unit,
-    onToggle: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val mode = group.outboundMode ?: RuleSetOutboundMode.DIRECT
-    val (outboundIcon, color) = when (mode) {
-        RuleSetOutboundMode.PROXY, RuleSetOutboundMode.NODE, RuleSetOutboundMode.PROFILE -> Icons.Rounded.Shield to MaterialTheme.colorScheme.primary
-        RuleSetOutboundMode.DIRECT -> Icons.Rounded.Public to MaterialTheme.colorScheme.tertiary
-        RuleSetOutboundMode.BLOCK -> Icons.Rounded.Block to MaterialTheme.colorScheme.error
-    }
-
-    StandardCard(onClick = onClick) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .routingGroupIconPanel(color.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(outboundIcon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = group.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (group.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = buildString {
-                            append("${stringResource(mode.displayNameRes)} ·$outboundText ·")
-                            append(pluralStringResource(R.plurals.import_count_items, group.apps.size, group.apps.size))
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = color
-                    )
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .liquidGlassIconButtonPanel(shadowElevation = 3.dp)
-                ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.common_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = group.enabled,
-                    onCheckedChange = { onToggle() },
-                    colors = liquidGlassSwitchColors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = liquidGlassMutedContentColor(Neutral500),
-                        uncheckedTrackColor = Neutral700
-                    )
-                )
-            }
-
-            if (group.apps.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(group.apps.take(8), key = { it.packageName }) { app ->
-                        AppIconSmall(
-                            icon = icons[app.packageName]
-                        )
-                    }
-                    if (group.apps.size > 8) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .routingMoreCountPanel(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("+${group.apps.size - 8}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -337,7 +217,7 @@ fun SelectableAppItem(
     onClick: () -> Unit
 ) {
     val onDemandIcon = if (preloadedIcon == null && loadOnDemand) {
-        rememberAppIcon(app.packageName, loadIcon)
+        rememberRoutingAppIcon(app.packageName, loadIcon)
     } else {
         null
     }

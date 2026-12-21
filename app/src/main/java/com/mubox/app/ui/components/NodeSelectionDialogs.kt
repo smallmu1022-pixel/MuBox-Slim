@@ -95,7 +95,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
         singBoxVersion = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 com.mubox.app.core.SingBoxCore.ensureLibboxSetup(context)
-                val version = io.nekohasekai.libbox.Libbox.version()
+                val version = io.nekohasekai.libbox.version()
 
                 when {
                     version.isNullOrBlank() -> kernelBuiltinMsg

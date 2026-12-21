@@ -347,9 +347,7 @@ class CoreManager(
                     val serviceStartTime = android.os.SystemClock.elapsedRealtime()
 
                     withContext(Dispatchers.IO) {
-                        val overrideOptions = OverrideOptions().apply {
-                            autoRedirect = false
-                        }
+                        val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
                         server.startOrReloadService(configContent, overrideOptions)
                     }
 
@@ -645,9 +643,7 @@ class CoreManager(
 
                         Log.i(TAG, "Attempting hot reload...")
 
-                        val overrideOptions = OverrideOptions().apply {
-                            autoRedirect = false
-                        }
+                        val overrideOptions = OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
                         server.startOrReloadService(configContent, overrideOptions)
 
                         if (!isStartTokenCurrent(startToken)) {

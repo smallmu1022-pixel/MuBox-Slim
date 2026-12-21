@@ -403,8 +403,11 @@ class UiCleanupStructureTest {
             assertTrue("$path 缺少删除确认状态", source.contains(confirmationState))
         }
 
+        // 应用分组已展开进合并名单逐行显示，整组删除入口随卡片区块
+        // 一并删除；逐行改出口只摘出单个应用，不再有整组破坏性操作。
         val appRouting = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
-        assertTrue(appRouting.contains("showDeleteGroupConfirm"))
+        assertFalse(appRouting.contains("showDeleteGroupConfirm"))
+        assertFalse(appRouting.contains("AppGroupCard("))
     }
 
     @Test
@@ -463,7 +466,7 @@ class UiCleanupStructureTest {
         assertFalse(dialog.contains("installedAppsViewModel.refreshApps()"))
 
         val routingComponents = mainSource("ui/screens/AppRoutingComponents.kt").readNormalizedText()
-        val rememberAppIcon = routingComponents.extractFunctionBody("rememberAppIcon")
+        val rememberAppIcon = routingComponents.extractFunctionBody("rememberRoutingAppIcon")
         assertTrue(rememberAppIcon.contains("remember(packageName)"))
         assertTrue(rememberAppIcon.contains("LaunchedEffect(packageName, loadIcon)"))
         assertTrue(rememberAppIcon.contains("icon = loadIcon(packageName)"))
@@ -508,6 +511,106 @@ class UiCleanupStructureTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun appRoutingRefreshButtonForceReloadsInstalledApps() {
+        // 刷新按钮必须是真按钮：点击走 ViewModel.reloadApps 强制重读
+        // （repository force=true 全量扫描），不是只重组 UI 的假刷新；
+        // 刷新中禁用防连点，状态条与「读取中…」文案随 Loading 显示，
+        // 计数由 installedApps/exitByPackage 重算自动更新。
+        val screen = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        assertTrue(screen.contains("installedAppsViewModel.reloadApps()"))
+        assertTrue(screen.contains("Icons.Rounded.Refresh"))
+        assertTrue(screen.contains("enabled = !isRefreshingApps"))
+        assertTrue(screen.contains("R.string.app_merged_refreshing"))
+        assertTrue(screen.contains("R.string.app_merged_refreshing_status"))
+        // 刷新按钮与搜索框同高居中对齐（56dp 圆形、固定宽列防右裁切），
+        // 不再是顶部对齐加下方标签导致按钮上移/文字被切
+        assertTrue(screen.contains("verticalAlignment = Alignment.CenterVertically"))
+        assertTrue(screen.contains("Modifier.width(56.dp)"))
+        assertTrue(screen.contains(".size(56.dp)"))
+        // 指定节点弹窗：按订阅分组显示订阅名、每节点显示延迟
+        // （未测 ---、超时显示超时文案）、过滤订阅信息位节点
+        assertTrue(screen.contains("groupBy { it.sourceProfileId }"))
+        assertTrue(screen.contains("specifyNodeGroups.forEach"))
+        assertTrue(screen.contains("isSubscriptionInfoNodeName(it.name)"))
+        assertTrue(screen.contains("\"剩余流量\""))
+        assertTrue(screen.contains("nodeLatencyMs == null"))
+        assertTrue(screen.contains("R.string.common_timeout"))
+        assertTrue(
+            screen.contains(
+                "inventoryState is InstalledAppsRepository.LoadingState.Loading"
+            )
+        )
+        val viewModel = mainSource("viewmodel/InstalledAppsViewModel.kt").readNormalizedText()
+        assertTrue(viewModel.extractFunctionBody("reloadApps").contains("repository.reloadApps()"))
+        val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
+        assertTrue(
+            repository.extractFunctionBody("reloadApps").contains("loadAppsLocked(force = true)")
+        )
+        assertTrue(
+            repository.extractFunctionBody("loadAppsLocked")
+                .contains("getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)")
+        )
+    }
+
+    @Test
+    fun appRoutingExcludeSystemAppsOnlyHidesDisplayAndPersists() {
+        // 排除系统应用只过滤名单显示：isSystemApp 由 repository 按
+        // FLAG_SYSTEM 判定（更新过的系统应用保留该标志，仍算系统），
+        // 胶囊按钮点击切换（不要开关），状态持久化；隐藏不触碰存储与计数口径。
+        val screen = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        assertTrue(screen.contains("if (excludeSystemApps && app.isSystemApp) return@filter false"))
+        assertTrue(screen.contains("installedApps.count { it.isSystemApp }"))
+        assertTrue(screen.contains("ExcludeSystemAppsButton("))
+        assertTrue(screen.contains("R.string.app_merged_exclude_system_on"))
+        assertTrue(screen.contains("getBoolean(\"exclude_system_apps\", false)"))
+        assertTrue(screen.contains("putBoolean(\"exclude_system_apps\", next)"))
+        assertTrue(screen.contains("val toggleExcludeSystem"))
+        assertTrue(screen.contains("OutlinedButton(onClick = onToggle)"))
+        assertTrue(screen.contains("Button(onClick = onToggle)"))
+        assertTrue(screen.contains("onToggle = toggleExcludeSystem"))
+        assertTrue(!screen.contains("checked = excludeSystemApps"))
+        val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
+        assertTrue(
+            repository.contains(
+                "isSystemApp = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0"
+            )
+        )
+    }
+
+    @Test
+    fun followNewAppsSwitchOnlyInAppRoutingAndFilterWraps() {
+        val routing = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        val tun = mainSource("ui/screens/TunSettingsScreen.kt").readNormalizedText()
+        assertEquals(1, routing.countOccurrences("R.string.tun_settings_follow_new_apps"))
+        assertTrue(!tun.contains("R.string.tun_settings_follow_new_apps"))
+        assertTrue(routing.contains("FlowRow("))
+        assertTrue(!routing.contains("horizontalScroll"))
+        // 顶部「指定节点」筛选已去除，只保留每行「指定出口」
+        assertTrue(!routing.contains("app_merged_filter_specified"))
+        assertTrue(!routing.contains("\"specified\""))
+        assertTrue(routing.contains("app_merged_specify_entry"))
+        // 圈选文案去除：入口副标题与屏蔽提示不再显示，功能保留
+        assertTrue(!tun.contains("app_merged_entry_value"))
+        assertTrue(!routing.contains("app_merged_exclude_system_off"))
+        assertTrue(!routing.contains("app_merged_exclude_system_restore_hint"))
+        assertTrue(routing.contains("app_merged_exclude_system"))
+        // 应用分流 ＋ 新增入口冗余去除（逐行直连/代理/指定出口已覆盖），
+        // 全部/域名标签的 ＋ 保留；底部系统组件提示去除
+        assertTrue(!routing.contains("Icons.Rounded.Add"))
+        assertTrue(!routing.contains("app_merged_system_component_note"))
+        val custom = mainSource("ui/screens/CustomRulesScreen.kt").readNormalizedText()
+        // ＋ 位置换成排除系统应用顶栏按钮，名单内胶囊去除
+        assertTrue(custom.contains("ExcludeSystemAppsButton("))
+        assertEquals(1, routing.countOccurrences("R.string.app_merged_exclude_system_on"))
+        assertTrue(!tun.contains("tun_settings_route_mode"))
+        assertTrue(!tun.contains("tun_settings_route_cidrs"))
+        assertTrue(!tun.contains("tun_settings_app_mode"))
+        assertTrue(custom.contains("CustomRulesTab.APP -> false"))
+        assertTrue(custom.contains("CustomRulesTab.DOMAIN -> true"))
+        assertTrue(custom.contains("CustomRulesTab.ALL -> true"))
     }
 
     @Test

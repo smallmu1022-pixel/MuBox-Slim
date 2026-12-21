@@ -160,7 +160,7 @@ class VpnTunAddressPlanTest {
     }
 
     @org.junit.Test
-    fun customRouteModeIncludesFakeIpRoutesWhenFakeDnsEnabled() {
+    fun legacyCustomRouteModeIsIgnoredForGlobalAutoRoutingWithFakeIpRoutes() {
         val settings = AppSettings(
             vpnRouteMode = VpnRouteMode.CUSTOM,
             vpnRouteIncludeCidrs = "8.8.8.8/32",
@@ -173,11 +173,11 @@ class VpnTunAddressPlanTest {
             tunPlan = VpnTunAddressPlanner.build(IpVersionMode.DUAL_STACK)
         )
 
+        // 自动判定：旧 CUSTOM 网段不再生效，固定全局接管 + FakeIP 路由。
         assertEquals(
             listOf(
-                "8.8.8.8" to 32,
-                "172.19.0.2" to 32,
-                "fd00::2" to 128,
+                "0.0.0.0" to 0,
+                "::" to 0,
                 "198.18.0.0" to 15,
                 "fc00::" to 18
             ),
@@ -186,15 +186,17 @@ class VpnTunAddressPlanTest {
     }
 
     @org.junit.Test
-    fun customRouteModeFailsWhenNonEmptyInputHasNoValidCidrs() {
+    fun legacyCustomRouteInputIsIgnoredAndDoesNotBlockGlobalRouting() {
         val settings = AppSettings(
+            ipVersionMode = IpVersionMode.DUAL_STACK,
             vpnRouteMode = VpnRouteMode.CUSTOM,
             vpnRouteIncludeCidrs = "example.com/24,8.8.8.8/33,fd00::/129,999.1.1.1/24"
         )
 
-        val failure = runCatching { VpnTunManager.resolveVpnRoutes(settings) }
+        // 自动判定：旧 CUSTOM 无效网段被忽略，不阻止全局接管启动。
+        val routes = VpnTunManager.resolveVpnRoutes(settings)
 
-        assertEquals(true, failure.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(listOf("0.0.0.0" to 0, "::" to 0), routes)
     }
 
     @org.junit.Test
@@ -212,7 +214,7 @@ class VpnTunAddressPlanTest {
     }
 
     @org.junit.Test
-    fun customModeMarksEveryResolvedRouteAsRequired() {
+    fun legacyCustomModeMarksGlobalRoutesAsRequired() {
         val settings = AppSettings(
             vpnRouteMode = VpnRouteMode.CUSTOM,
             vpnRouteIncludeCidrs = "8.8.8.8/32"
@@ -221,10 +223,12 @@ class VpnTunAddressPlanTest {
         val routes = VpnTunManager.resolveVpnRoutes(settings, tunPlan)
         val requiredRoutes = VpnTunManager.resolveRequiredVpnRoutes(settings, tunPlan, routes)
 
-        assertEquals(routes.toSet(), requiredRoutes)
+        // 自动判定：必需路由是全局路由，旧 CUSTOM 网段不出现。
+        assertEquals(tunPlan.globalRoutes.toSet(), requiredRoutes)
+        assertEquals(false, routes.contains("8.8.8.8" to 32))
         val failure = runCatching {
             VpnTunManager.addVpnRoutesFailClosed(routes, requiredRoutes) { route, _ ->
-                route != "8.8.8.8"
+                route != "0.0.0.0"
             }
         }
 
@@ -427,11 +431,18 @@ class VpnTunAddressPlanTest {
     }
 
     @org.junit.Test
-    fun emptyAllowlistCannotSilentlyBecomeAllAppsMode() {
-        val settings = AppSettings(vpnAppMode = com.mubox.app.model.VpnAppMode.ALLOWLIST)
+    fun legacyAllowlistAutoJudgesAsDirectExclusionBlocklist() {
+        // 自动判定：旧 ALLOWLIST 不再是接管名单，勾直连的进排除列表、
+        // 未勾的代理；空名单 = 全部代理（不是静默直连），不阻止启动。
+        val settings = AppSettings(
+            vpnAppMode = com.mubox.app.model.VpnAppMode.ALLOWLIST,
+            vpnBlocklist = "com.direct"
+        )
 
-        assertEquals(false, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 0))
-        assertEquals(true, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 1))
+        assertEquals(true, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 0))
+        val plan = VpnTunManager.resolvePerAppVpnPlan(settings, "com.mubox.app")
+        assertEquals(emptyList<String>(), plan.allowedPackages)
+        assertEquals(listOf("com.direct"), plan.disallowedPackages)
     }
 
     @org.junit.Test

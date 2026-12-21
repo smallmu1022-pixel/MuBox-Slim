@@ -18,8 +18,9 @@ import com.mubox.app.model.RootRoutingManifest
 import com.mubox.app.repository.config.InboundBuilder
 import com.topjohnwu.superuser.ipc.RootService
 import io.nekohasekai.libbox.CommandServer
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.newCommandServer
+import io.nekohasekai.libbox.version
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -83,7 +84,7 @@ class MuBoxRootService : RootService() {
 
         init {
             if (Process.myUid() == 0) {
-                Libbox.version()
+                version()
             }
         }
     }
@@ -716,7 +717,7 @@ class MuBoxRootService : RootService() {
                 "[ROOT_NATIVE] op=$operationId stage=new_command_server_begin " +
                     "session=${request.runtimeSessionId} generation=${artifacts.plan.generation}"
             )
-            val server = Libbox.newCommandServer(createServerHandler(), platformInterface)
+            val server = checkNotNull(newCommandServer(createServerHandler(), platformInterface))
             Log.i(
                 TAG,
                 "[ROOT_NATIVE] op=$operationId stage=new_command_server_returned " +
@@ -739,7 +740,7 @@ class MuBoxRootService : RootService() {
                 "[ROOT_NATIVE] op=$operationId stage=start_or_reload_service_begin " +
                     "session=${request.runtimeSessionId} generation=${artifacts.plan.generation}"
             )
-            server.startOrReloadService(artifacts.configContent, OverrideOptions().apply { autoRedirect = false })
+            server.startOrReloadService(artifacts.configContent, OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList()))
             Log.i(
                 TAG,
                 "[ROOT_NATIVE] op=$operationId stage=start_or_reload_service_returned " +
@@ -774,7 +775,7 @@ class MuBoxRootService : RootService() {
                 "session=$runtimeSessionId generation=${artifacts.plan.generation}"
         )
         runCatching {
-            server.startOrReloadService(artifacts.configContent, OverrideOptions().apply { autoRedirect = false })
+            server.startOrReloadService(artifacts.configContent, OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList()))
         }.onSuccess {
             Log.i(
                 TAG,

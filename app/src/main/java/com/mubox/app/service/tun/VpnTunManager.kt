@@ -21,7 +21,7 @@ import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.repository.LogRepository
 import com.mubox.app.utils.DefaultNetworkListener
-import io.nekohasekai.libbox.RoutePrefixIterator
+import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
 import java.net.InetAddress
 import java.net.Inet6Address
@@ -146,19 +146,17 @@ class VpnTunManager(
 
         private fun readKernelTunAddresses(options: TunOptions): List<Pair<String, Int>> {
             return buildList {
-                appendRoutePrefixes(this, options.getInet4Address())
-                appendRoutePrefixes(this, options.getInet6Address())
+                appendRoutePrefixes(this, options.inet4Address)
+                appendRoutePrefixes(this, options.inet6Address)
             }
         }
 
         private fun appendRoutePrefixes(
             destination: MutableList<Pair<String, Int>>,
-            iterator: RoutePrefixIterator?
+            prefixes: List<RoutePrefix>
         ) {
-            if (iterator == null) return
-            while (iterator.hasNext()) {
-                val prefix = iterator.next() ?: continue
-                destination.add(prefix.address() to prefix.prefix())
+            prefixes.forEach { prefix ->
+                destination.add(prefix.address to prefix.prefix)
             }
         }
 
@@ -166,7 +164,8 @@ class VpnTunManager(
             settings: AppSettings?,
             tunPlan: VpnTunAddressPlan = VpnTunAddressPlanner.build(settings?.ipVersionMode ?: IpVersionMode.DUAL_STACK)
         ): List<Pair<String, Int>> {
-            val routeMode = settings?.vpnRouteMode ?: VpnRouteMode.GLOBAL
+            // 自动判定：接管固定全局，旧 CUSTOM 网段字段保留但不再生效。
+            val routeMode = VpnRouteMode.GLOBAL
             val customRouteInputs = settings?.vpnRouteIncludeCidrs.orEmpty()
                 .split("\n", "\r", ",", ";", " ", "\t")
                 .map(String::trim)
@@ -191,7 +190,7 @@ class VpnTunManager(
             tunPlan: VpnTunAddressPlan,
             routes: List<Pair<String, Int>>
         ): Set<Pair<String, Int>> {
-            return if (settings?.vpnRouteMode == VpnRouteMode.CUSTOM) {
+            return if (false) {
                 routes.toSet()
             } else {
                 tunPlan.globalRoutes.toSet()
@@ -297,7 +296,7 @@ class VpnTunManager(
         }
 
         internal fun hasUsablePerAppAllowlist(settings: AppSettings?, addedAllowedCount: Int): Boolean {
-            return settings?.vpnAppMode != VpnAppMode.ALLOWLIST || addedAllowedCount > 0
+            return true // 自动判定固定排除列表，无 allowlist 空名单问题
         }
 
         internal data class AppliedPerAppVpnPlan(
@@ -527,17 +526,11 @@ class VpnTunManager(
     }
 
     private fun readKernelDnsServerAddresses(options: TunOptions?): List<String> {
-        val iterator = runCatching { options?.getDNSServerAddress() }
-            .onFailure { error -> Log.w(TAG, "Failed to read DNS servers from libbox", error) }
-            .getOrNull() ?: return emptyList()
         return runCatching {
-            buildList {
-                while (iterator.hasNext()) {
-                    iterator.next()?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
-                }
-            }.distinct()
+            options?.dnsServerAddress.orEmpty()
+                .map(String::trim).filter(String::isNotEmpty).distinct()
         }.onFailure { error ->
-            Log.w(TAG, "Failed to iterate DNS servers from libbox", error)
+            Log.w(TAG, "Failed to read DNS servers from libbox", error)
         }.getOrDefault(emptyList())
     }
 

@@ -37,7 +37,9 @@ data class PerAppVpnPolicy(
 
     companion object {
         fun from(settings: AppSettings?): PerAppVpnPolicy = PerAppVpnPolicy(
-            mode = settings?.vpnAppMode ?: VpnAppMode.ALL,
+            // 自动判定运行时兜底：即使存量/备份未归一化，也只按排除列表
+            // 判定（勾直连排除、未勾代理），永不回落 ALL 全接管。
+            mode = VpnAppMode.BLOCKLIST,
             allowlist = parsePackageNames(settings?.vpnAllowlist),
             blocklist = parsePackageNames(settings?.vpnBlocklist),
             revision = settings?.perAppPolicyRevision?.coerceAtLeast(0L) ?: 0L

@@ -26,7 +26,7 @@ import com.mubox.app.repository.TrafficRepository
 import com.mubox.app.service.manager.AttributedConnectionTraffic
 import com.mubox.app.service.manager.ConnectionTrafficAttributor
 import com.mubox.app.service.manager.ConnectionTrafficEventData
-import com.mubox.app.service.manager.ConnectionTrafficEventReader
+import com.mubox.app.service.manager.ConnectionSnapshotDiffer
 import com.mubox.app.service.manager.ConnectionStormDecision
 import com.mubox.app.service.manager.RecoveryIntentLease
 import com.mubox.app.service.manager.SameNodeFailureLayer
@@ -49,14 +49,21 @@ import com.mubox.app.utils.perf.ResourceGuardOwner
 import com.mubox.app.utils.perf.isResourceRecoveryBudgetError
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.CommandConnections
+import io.nekohasekai.libbox.CommandGroup
+import io.nekohasekai.libbox.CommandLog
+import io.nekohasekai.libbox.CommandStatus
 import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.ConnectionSortByDate
+import io.nekohasekai.libbox.ConnectionStateAll
+import io.nekohasekai.libbox.Connections
+import io.nekohasekai.libbox.LogEntry
+import io.nekohasekai.libbox.OutboundGroup
+import io.nekohasekai.libbox.OutboundGroupItem
 import io.nekohasekai.libbox.OverrideOptions
-import io.nekohasekai.libbox.OutboundGroupIterator
-import io.nekohasekai.libbox.OutboundGroupItemIterator
-import io.nekohasekai.libbox.LogIterator
 import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.StringIterator
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newCommandClient
+import io.nekohasekai.libbox.newConnections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -83,11 +90,22 @@ private val lastErrorFlow get() = ProxyOnlyService.lastErrorFlow
 
 private fun setLastError(message: String?) = ProxyOnlyService.setLastError(message)
 
+/**
+ * 代理模式的连接快照 store 与差分器。ConnectionEvents 不透明，必须
+ * apply 进 store 再 query 差分（与 VPN 模式 connectionsSnapshot 同款）。
+ * 每次 startRuntimeCommandClient 都清掉重建基线，停止路径不碰这里也
+ * 不会串到下一轮；handle 入口有 isRunning/isStopping 门控。
+ */
+private var proxyConnectionsStore: Connections? = null
+private val proxyConnectionDiffer = ConnectionSnapshotDiffer()
+
 internal fun ProxyOnlyService.startRuntimeCommandClient() {
     trafficMonitor.reset()
     proxyTrafficSpeedTracker.reset()
     connectionTrafficAttributor.clear()
     connectionStormGuard.clear()
+    proxyConnectionsStore = null
+    proxyConnectionDiffer.clear()
     activeRuntimeConnectionIds.clear()
     healthSignalAggregator.clearDnsFailures()
     // L2: if a previous run left the store on the fallback upstream (service
@@ -96,49 +114,51 @@ internal fun ProxyOnlyService.startRuntimeCommandClient() {
     // that would restart it.
     resumeRemoteDnsSwitchBackIfNeeded()
     val options = createRuntimeCommandOptions()
-    val client = Libbox.newCommandClient(object : CommandClientHandler {
-        override fun connected() = Unit
-        override fun disconnected(message: String?) {
+    val client = checkNotNull(newCommandClient(object : CommandClientHandler {
+        override fun disconnected(message: String) {
             Log.w(TAG, "Runtime command client disconnected: $message")
         }
-        override fun clearLogs() = Unit
-        override fun setDefaultLogLevel(level: Int) = Unit
-        override fun writeLogs(messageList: LogIterator?) = handleRuntimeLogs(messageList)
-        override fun writeStatus(message: StatusMessage?) = handleRuntimeStatus(message)
-        override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
-        override fun updateClashMode(newMode: String?) = Unit
+        override fun writeLogs(messageList: List<LogEntry>) = handleRuntimeLogs(messageList)
+        override fun writeStatus(message: StatusMessage) = handleRuntimeStatus(message)
+        override fun initializeClashMode(modeList: List<String>, currentMode: String) = Unit
+        override fun updateClashMode(newMode: String) = Unit
         override fun writeConnectionEvents(events: ConnectionEvents?) = handleRuntimeConnectionEvents(events)
-        override fun writeGroups(groups: OutboundGroupIterator?) = handleRuntimeGroups(groups)
-        override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
-    }, options)
+        override fun writeGroups(groups: List<OutboundGroup>) = handleRuntimeGroups(groups)
+        override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
+        // beta.4 新增回调：connected 无额外状态（健康由 writeStatus 驱动）；
+        // clearLogs 真实清 UI 日志仓（保留恢复诊断）；
+        // setDefaultLogLevel 不覆盖用户日志级别设置。
+        override fun connected() = Unit
+        override fun clearLogs() {
+            runCatching {
+                LogRepository.getInstance().clearLogs(preserveRecoveryDiagnostics = true)
+            }
+        }
+        override fun setDefaultLogLevel(level: Int) = Unit
+    }, options)) { "Runtime command client creation failed" }
     runtimeCommandClient = client
     SelectorManager.updateCommandClient(client)
     client.connect()
 }
 
 internal fun ProxyOnlyService.createRuntimeCommandOptions(): CommandClientOptions {
-    return CommandClientOptions().apply {
-        addCommand(Libbox.CommandStatus)
-        addCommand(Libbox.CommandGroup)
-        addCommand(Libbox.CommandConnections)
-        addCommand(Libbox.CommandLog)
+    return CommandClientOptions(
+        commands = listOf(CommandStatus, CommandGroup, CommandConnections, CommandLog),
         statusInterval = 1_000L * 1_000L * 1_000L
-    }
+    )
 }
 
-internal fun ProxyOnlyService.handleRuntimeLogs(messages: LogIterator?) {
-    messages ?: return
+internal fun ProxyOnlyService.handleRuntimeLogs(messages: List<LogEntry>) {
     val repository = LogRepository.getInstance()
-    while (messages.hasNext()) {
-        val message = messages.next()?.message?.takeIf(String::isNotBlank) ?: continue
+    for (entry in messages) {
+        val message = entry.message?.takeIf(String::isNotBlank) ?: continue
         if (repository.isEnabled()) repository.addLog(message)
         handleKernelLogForSameNodeRecovery(message)
     }
 }
 
-internal fun ProxyOnlyService.handleRuntimeStatus(message: StatusMessage?) {
+internal fun ProxyOnlyService.handleRuntimeStatus(message: StatusMessage) {
     if (!isRunning || isStopping) return
-    message ?: return
     val nowMs = SystemClock.elapsedRealtime()
     // 总量（含 direct）保留差分但不写通知；通知只写代理聚合速率。
     trafficMonitor.updateTotals(
@@ -441,7 +461,7 @@ internal suspend fun ProxyOnlyService.reloadCurrentConfigForSameNodeRecovery(): 
         initializeRuntimeSelector(configContent)
         server.startOrReloadService(
             configContent,
-            OverrideOptions().apply { autoRedirect = false }
+            OverrideOptions(autoRedirect = false, includePackage = emptyList(), excludePackage = emptyList())
         )
         BoxWrapperManager.init(server)
         true
@@ -532,11 +552,9 @@ internal fun shouldApplyRuntimeNodeStatus(
     label: String?
 ): Boolean = lastAppliedTag != concreteTag || lastAppliedLabel != label
 
-internal fun ProxyOnlyService.handleRuntimeGroups(groups: OutboundGroupIterator?) {
+internal fun ProxyOnlyService.handleRuntimeGroups(groups: List<OutboundGroup>) {
     if (!isRunning || isStopping) return
-    groups ?: return
-    while (groups.hasNext()) {
-        val group = groups.next()
+    for (group in groups) {
         val tag = group.tag
         val selected = group.selected
         if (!tag.isNullOrBlank() && !selected.isNullOrBlank()) {
@@ -566,15 +584,26 @@ internal fun ProxyOnlyService.handleRuntimeConnectionEvents(events: ConnectionEv
     events ?: return
     runCatching {
         val mappings = NodeProtectionStore.runtimeMappings()
-        val eventData = ConnectionTrafficEventReader.read(events)
-        if (events.reset) {
+        // ConnectionEvents 不透明：apply 进 store，query 全量快照差分。
+        // apply+query+diff 在差分器锁内串行，下游处理在锁外。
+        val diff = synchronized(proxyConnectionDiffer) {
+            val store = proxyConnectionsStore ?: checkNotNull(newConnections()).also {
+                proxyConnectionsStore = it
+                proxyConnectionDiffer.clear()
+            }
+            events.use { store.applyEvents(it) }
+            val items = store.query(ConnectionStateAll.toInt(), ConnectionSortByDate.toInt(), "", 0).items
+            proxyConnectionDiffer.diff(items)
+        }
+        val eventData = diff.events
+        if (diff.reset) {
             activeRuntimeConnectionIds.clear()
             connectionTrafficAttributor.clear()
             proxyTrafficSpeedTracker.reset()
         }
         enforceConnectionStormGuard(
             connectionStormGuard.observe(
-                reset = events.reset,
+                reset = diff.reset,
                 events = eventData,
                 nowMs = SystemClock.elapsedRealtime()
             )
@@ -604,8 +633,13 @@ internal fun ProxyOnlyService.enforceRuntimeMeteredProtection(
     mappings: Map<String, RuntimeNodeRef>
 ) {
     val selectedNodeId = VpnStateStore.getSelectedNodeId()
+    // 快照差分里首见已关闭的连接是 NEW+CLOSED 一对：连接已死，再关只会
+    // 失败并触发 closeRuntimeConnections 误关全部，同批已关闭的 id 不执法。
+    val closedInBatch = events.asSequence()
+        .filter { it.type == ConnectionTrafficAttributor.EVENT_CLOSED }
+        .mapTo(mutableSetOf()) { it.id }
     events.asSequence()
-        .filter { it.type != ConnectionTrafficAttributor.EVENT_CLOSED }
+        .filter { it.type != ConnectionTrafficAttributor.EVENT_CLOSED && it.id !in closedInBatch }
         .forEach { event ->
             val unauthorized = connectionTrafficAttributor.resolveTargets(event, mappings)
                 .asSequence()

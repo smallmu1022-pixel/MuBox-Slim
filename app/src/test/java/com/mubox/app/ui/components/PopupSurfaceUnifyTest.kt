@@ -1,5 +1,6 @@
 package com.mubox.app.ui.components
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,8 +14,37 @@ class PopupSurfaceUnifyTest {
         assertTrue(theme.contains("fun popupSurfaceBrush()"))
         assertTrue(theme.contains("backgroundGradientColors(theme, isDark)"))
         assertTrue(theme.contains("richPopupStop(stop, isDark, accent)"))
-        assertTrue(theme.contains("saturation * 1.6f"))
-        assertTrue(theme.contains("rich.copy(alpha = if (isDark) 0.96f else 0.95f)"))
+        // The rich-stop math moved into the shared richPopupStopColor
+        // in Color.kt so contrast enforcement measures the exact
+        // surface menus/dialogs draw; the theme must delegate to it
+        // and must not carry a second copy of the opacity standard.
+        assertTrue(theme.contains("richPopupStopColor(stop, isDark, accent)"))
+        assertFalse(theme.contains("rich.copy(alpha"))
+        assertFalse(theme.contains("saturation * 1.6f"))
+        assertFalse(theme.contains("saturation * 1.8f"))
+
+        val color = source("ui/theme/Color.kt")
+        assertTrue(
+            color.contains(
+                "internal fun richPopupStopColor(stop: Color, isDark: Boolean, accent: Color): Color {"
+            )
+        )
+        // One opacity/richness standard, unchanged: dark x1.8
+        // saturation at 96% opacity, light x1.6 at 95%.
+        assertTrue(color.contains("saturation = (saturation * 1.8f).coerceAtMost(0.95f)"))
+        assertTrue(color.contains("saturation = (saturation * 1.6f).coerceAtMost(0.95f)"))
+        assertTrue(color.contains("rich.copy(alpha = if (isDark) 0.96f else 0.95f)"))
+        // Exactly one definition of the standard across both files:
+        // a second copy anywhere breaks the single-standard rule.
+        assertEquals(
+            1,
+            occurrences(theme + color, "rich.copy(alpha = if (isDark) 0.96f else 0.95f)")
+        )
+        assertEquals(1, occurrences(theme + color, "saturation * 1.6f"))
+        assertEquals(1, occurrences(theme + color, "saturation * 1.8f"))
+        // Contrast backgrounds must read the same shared stop, not a
+        // re-derived approximation of the popup surface.
+        assertTrue(color.contains("richPopupStopColor(stop, isDark, accent).compositedOver(stop)"))
         // AlertDialog containers stay transparent; the brush comes
         // from liquidGlassDialogPanel so there is no second layer.
         assertTrue(
@@ -37,6 +67,9 @@ class PopupSurfaceUnifyTest {
         assertFalse(common.contains("background(popupSurfaceColor(), shape)"))
         assertFalse(common.contains("background(MaterialTheme.colorScheme.surface, shape)"))
     }
+
+    private fun occurrences(text: String, needle: String): Int =
+        text.split(needle).size - 1
 
     private fun source(path: String): String {
         return File("src/main/java/com/mubox/app/$path").readText()
