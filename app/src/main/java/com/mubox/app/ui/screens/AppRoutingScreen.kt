@@ -550,38 +550,49 @@ fun AppRoutingContent(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                // 排除系统应用开关：开启只隐藏显示，系统应用原直连/
-                // 指定设置保留不丢失，关闭即恢复；计数口径不变。
+                // 排除系统应用胶囊按钮（刘确认不要开关）：点一下屏蔽
+                // 系统应用，再点恢复；只隐藏显示，原直连/指定设置保留
+                // 不丢失，计数口径不变，状态持久化。
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.app_merged_exclude_system),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = if (excludeSystemApps) {
-                                stringResource(
+                    val toggleExcludeSystem = {
+                        val next = !excludeSystemApps
+                        excludeSystemApps = next
+                        uiPrefs.edit()
+                            .putBoolean("exclude_system_apps", next)
+                            .apply()
+                    }
+                    if (excludeSystemApps) {
+                        Button(onClick = toggleExcludeSystem) {
+                            Text(
+                                text = stringResource(
                                     R.string.app_merged_exclude_system_on,
                                     hiddenSystemCount
                                 )
-                            } else {
-                                stringResource(R.string.app_merged_exclude_system_off)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = excludeSystemApps,
-                        onCheckedChange = { checked ->
-                            excludeSystemApps = checked
-                            uiPrefs.edit()
-                                .putBoolean("exclude_system_apps", checked)
-                                .apply()
+                            )
                         }
+                    } else {
+                        OutlinedButton(onClick = toggleExcludeSystem) {
+                            Text(
+                                text = stringResource(
+                                    R.string.app_merged_exclude_system
+                                )
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(
+                            if (excludeSystemApps) {
+                                R.string.app_merged_exclude_system_restore_hint
+                            } else {
+                                R.string.app_merged_exclude_system_off
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))

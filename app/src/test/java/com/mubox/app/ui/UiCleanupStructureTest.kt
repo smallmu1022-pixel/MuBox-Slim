@@ -546,13 +546,17 @@ class UiCleanupStructureTest {
     fun appRoutingExcludeSystemAppsOnlyHidesDisplayAndPersists() {
         // 排除系统应用只过滤名单显示：isSystemApp 由 repository 按
         // FLAG_SYSTEM 判定（更新过的系统应用保留该标志，仍算系统），
-        // 开关状态持久化；隐藏不触碰存储与直连/指定计数口径。
+        // 胶囊按钮点击切换（不要开关），状态持久化；隐藏不触碰存储与计数口径。
         val screen = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
         assertTrue(screen.contains("if (excludeSystemApps && app.isSystemApp) return@filter false"))
         assertTrue(screen.contains("installedApps.count { it.isSystemApp }"))
         assertTrue(screen.contains("R.string.app_merged_exclude_system_on"))
         assertTrue(screen.contains("getBoolean(\"exclude_system_apps\", false)"))
-        assertTrue(screen.contains("putBoolean(\"exclude_system_apps\", checked)"))
+        assertTrue(screen.contains("putBoolean(\"exclude_system_apps\", next)"))
+        assertTrue(screen.contains("val toggleExcludeSystem"))
+        assertTrue(screen.contains("OutlinedButton(onClick = toggleExcludeSystem)"))
+        assertTrue(screen.contains("Button(onClick = toggleExcludeSystem)"))
+        assertTrue(!screen.contains("checked = excludeSystemApps"))
         val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
         assertTrue(
             repository.contains(

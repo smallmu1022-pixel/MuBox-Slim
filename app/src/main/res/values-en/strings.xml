@@ -223,8 +223,9 @@
     <string name="app_merged_refreshing">Loading…</string>
     <string name="app_merged_refreshing_status">Loading apps… · %1$d so far</string>
     <string name="app_merged_exclude_system">Exclude system apps</string>
-    <string name="app_merged_exclude_system_off">Hide system apps, show only apps you installed; settings kept</string>
-    <string name="app_merged_exclude_system_on">%1$d system apps hidden · direct settings kept</string>
+    <string name="app_merged_exclude_system_off">Tap to hide system apps</string>
+    <string name="app_merged_exclude_system_on">✓ System apps excluded · %1$d</string>
+    <string name="app_merged_exclude_system_restore_hint">Tap again to restore · settings kept</string>
     <string name="app_merged_empty_result">No matching apps</string>
     <string name="app_merged_system_component_note">Traffic sent through system components (WebView/downloader) is not controlled by exclusions</string>
     <string name="app_merged_entry_value">Exclusion list merged · %1$d direct · %2$d rules</string>
