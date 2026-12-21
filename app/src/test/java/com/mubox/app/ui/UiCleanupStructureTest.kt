@@ -514,6 +514,35 @@ class UiCleanupStructureTest {
     }
 
     @Test
+    fun appRoutingRefreshButtonForceReloadsInstalledApps() {
+        // 刷新按钮必须是真按钮：点击走 ViewModel.reloadApps 强制重读
+        // （repository force=true 全量扫描），不是只重组 UI 的假刷新；
+        // 刷新中禁用防连点，状态条与「读取中…」文案随 Loading 显示，
+        // 计数由 installedApps/exitByPackage 重算自动更新。
+        val screen = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        assertTrue(screen.contains("installedAppsViewModel.reloadApps()"))
+        assertTrue(screen.contains("Icons.Rounded.Refresh"))
+        assertTrue(screen.contains("enabled = !isRefreshingApps"))
+        assertTrue(screen.contains("R.string.app_merged_refreshing"))
+        assertTrue(screen.contains("R.string.app_merged_refreshing_status"))
+        assertTrue(
+            screen.contains(
+                "inventoryState is InstalledAppsRepository.LoadingState.Loading"
+            )
+        )
+        val viewModel = mainSource("viewmodel/InstalledAppsViewModel.kt").readNormalizedText()
+        assertTrue(viewModel.extractFunctionBody("reloadApps").contains("repository.reloadApps()"))
+        val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
+        assertTrue(
+            repository.extractFunctionBody("reloadApps").contains("loadAppsLocked(force = true)")
+        )
+        assertTrue(
+            repository.extractFunctionBody("loadAppsLocked")
+                .contains("getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)")
+        )
+    }
+
+    @Test
     fun connectionLogsAndTrafficUseSingleEfficientPipelines() {
         val connectionViewModel = mainSource("viewmodel/ConnectionInfoViewModel.kt").readNormalizedText()
         val connectionScreen = mainSource("ui/screens/ConnectionInfoScreen.kt").readNormalizedText()

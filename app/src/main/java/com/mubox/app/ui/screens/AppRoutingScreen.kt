@@ -7,6 +7,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -16,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -440,13 +448,72 @@ fun AppRoutingContent(
             }
         } else {
             item {
-                OutlinedTextField(
-                    value = mergedQuery,
-                    onValueChange = { mergedQuery = it },
-                    label = { Text(stringResource(R.string.app_merged_search_hint)) },
-                    singleLine = true,
+                // 刷新：强制重读全部已安装应用（repository 全量扫描，含
+                // 系统/无启动器应用），新装应用随之进入名单、计数重算；
+                // 直连/指定节点等已存设置不触碰。刷新中按钮禁用防连点。
+                val isRefreshingApps =
+                    inventoryState is InstalledAppsRepository.LoadingState.Loading
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    OutlinedTextField(
+                        value = mergedQuery,
+                        onValueChange = { mergedQuery = it },
+                        label = { Text(stringResource(R.string.app_merged_search_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val spinTransition = rememberInfiniteTransition(label = "appRefreshSpin")
+                        val spinDegrees by spinTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(900, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "appRefreshDegrees"
+                        )
+                        IconButton(
+                            onClick = { installedAppsViewModel.reloadApps() },
+                            enabled = !isRefreshingApps,
+                            modifier = Modifier
+                                .background(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.common_refresh),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = if (isRefreshingApps) spinDegrees else 0f
+                                }
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                if (isRefreshingApps) R.string.app_merged_refreshing
+                                else R.string.common_refresh
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (isRefreshingApps) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.app_merged_refreshing_status, installedApps.size
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

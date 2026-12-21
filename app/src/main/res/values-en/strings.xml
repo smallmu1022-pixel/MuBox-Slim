@@ -220,6 +220,8 @@
     <string name="app_merged_specify_profile">Specified profile</string>
     <string name="app_merged_global_mode_hint">App rules are inactive in global proxy mode; captured apps all use the current node. They apply again in rule mode.</string>
     <string name="app_merged_loading_apps">Loading all installed apps…</string>
+    <string name="app_merged_refreshing">Loading…</string>
+    <string name="app_merged_refreshing_status">Loading apps… · %1$d so far</string>
     <string name="app_merged_empty_result">No matching apps</string>
     <string name="app_merged_system_component_note">Traffic sent through system components (WebView/downloader) is not controlled by exclusions</string>
     <string name="app_merged_entry_value">Exclusion list merged · %1$d direct · %2$d rules</string>

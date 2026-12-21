@@ -222,6 +222,8 @@
     <string name="app_merged_specify_profile">指定配置</string>
     <string name="app_merged_global_mode_hint">全局代理下应用分流规则不生效，被接管应用统一走当前节点；切回智能分流后恢复。</string>
     <string name="app_merged_loading_apps">正在读取全部已安装应用…</string>
+    <string name="app_merged_refreshing">读取中…</string>
+    <string name="app_merged_refreshing_status">正在读取应用… · 当前共 %1$d 个</string>
     <string name="app_merged_empty_result">没有符合条件的应用</string>
     <string name="app_merged_system_component_note">经系统组件（WebView/下载器）发出的流量不受排除控制</string>
     <string name="app_merged_entry_value">已合并排除列表 · %1$d 直连 · %2$d 条规则</string>
