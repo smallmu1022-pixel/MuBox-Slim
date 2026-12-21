@@ -313,9 +313,6 @@ fun AppRoutingContent(
         }
     }
     val directCount = exitByPackage.values.count { it.category.isDirect }
-    val specifiedCount = exitByPackage.values.count {
-        it.category == MergedAppExitCategory.SPECIFIED
-    }
     // isSystemApp 由 repository 按 FLAG_SYSTEM 判定；更新过的系统应用
     // 同时带 FLAG_UPDATED_SYSTEM_APP 且保留 FLAG_SYSTEM，仍算系统应用。
     val hiddenSystemCount = remember(installedApps) {
@@ -337,7 +334,6 @@ fun AppRoutingContent(
             val matchesFilter = when (mergedFilter) {
                 "direct" -> category?.isDirect == true
                 "proxy" -> category == MergedAppExitCategory.PROXY_CURRENT
-                "specified" -> category == MergedAppExitCategory.SPECIFIED
                 else -> true
             }
             matchesQuery && matchesFilter
@@ -537,10 +533,7 @@ fun AppRoutingContent(
                     listOf(
                         "all" to stringResource(R.string.app_merged_filter_all),
                         "direct" to stringResource(R.string.app_merged_filter_direct, directCount),
-                        "proxy" to stringResource(R.string.app_merged_filter_proxy),
-                        "specified" to stringResource(
-                            R.string.app_merged_filter_specified, specifiedCount
-                        )
+                        "proxy" to stringResource(R.string.app_merged_filter_proxy)
                     ).forEach { (key, label) ->
                         if (mergedFilter == key) {
                             Button(onClick = { mergedFilter = key }) { Text(label) }

@@ -573,6 +573,10 @@ class UiCleanupStructureTest {
         assertTrue(!tun.contains("R.string.tun_settings_follow_new_apps"))
         assertTrue(routing.contains("FlowRow("))
         assertTrue(!routing.contains("horizontalScroll"))
+        // 顶部「指定节点」筛选已去除，只保留每行「指定出口」
+        assertTrue(!routing.contains("app_merged_filter_specified"))
+        assertTrue(!routing.contains("\"specified\""))
+        assertTrue(routing.contains("app_merged_specify_entry"))
     }
 
     @Test
