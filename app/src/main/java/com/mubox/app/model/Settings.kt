@@ -47,7 +47,8 @@ data class AppSettings(
     @SerializedName("strictRoute") val strictRoute: Boolean = true,
     @SerializedName("vpnRouteMode") val vpnRouteMode: VpnRouteMode = VpnRouteMode.GLOBAL,
     @SerializedName("vpnRouteIncludeCidrs") val vpnRouteIncludeCidrs: String = "",
-    @SerializedName("vpnAppMode") val vpnAppMode: VpnAppMode = VpnAppMode.ALL,
+    // 自动判定：勾直连进排除列表、未勾代理，模式固定 BLOCKLIST。
+    @SerializedName("vpnAppMode") val vpnAppMode: VpnAppMode = VpnAppMode.BLOCKLIST,
     @SerializedName("vpnAllowlist") val vpnAllowlist: String = "",
     @SerializedName("vpnBlocklist") val vpnBlocklist: String = "",
     @SerializedName("perAppPolicyRevision") val perAppPolicyRevision: Long = 0L,
@@ -158,8 +159,6 @@ data class AppSettings(
         val appGradientThemeOrNull: AppGradientTheme? = appGradientTheme
         val appLanguageOrNull: AppLanguage? = appLanguage
         val ipVersionModeOrNull: IpVersionMode? = ipVersionMode
-        val vpnRouteModeOrNull: VpnRouteMode? = vpnRouteMode
-        val vpnAppModeOrNull: VpnAppMode? = vpnAppMode
         val dnsStrategyOrNull: DnsStrategy? = dnsStrategy
         val remoteDnsStrategyOrNull: DnsStrategy? = remoteDnsStrategy
         val directDnsStrategyOrNull: DnsStrategy? = directDnsStrategy
@@ -206,9 +205,11 @@ data class AppSettings(
             // Missing reads as 0 -> declared default; an explicit out-of-range
             // value is clamped to the nearest valid bound instead.
             tunMtu = if (tunMtu <= 0) DEFAULT_TUN_MTU else sanitizeTunMtu(tunMtu),
-            vpnRouteMode = vpnRouteModeOrNull ?: VpnRouteMode.GLOBAL,
+            // 自动判定迁移：接管固定全局、直连名单(vpnBlocklist)原样保留，
+            // 绝不重置为 ALL；旧 CUSTOM/ALLOWLIST 字段保留不删。
+            vpnRouteMode = VpnRouteMode.GLOBAL,
             vpnRouteIncludeCidrs = vpnRouteIncludeCidrsOrNull.orEmpty(),
-            vpnAppMode = vpnAppModeOrNull ?: VpnAppMode.ALL,
+            vpnAppMode = VpnAppMode.BLOCKLIST,
             vpnAllowlist = vpnAllowlistOrNull.orEmpty(),
             vpnBlocklist = vpnBlocklistOrNull.orEmpty(),
             perAppPolicyRevision = perAppPolicyRevision.coerceAtLeast(0L),

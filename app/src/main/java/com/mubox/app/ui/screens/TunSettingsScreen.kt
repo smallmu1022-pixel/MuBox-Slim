@@ -31,9 +31,6 @@ import androidx.navigation.NavController
 import com.mubox.app.model.IpVersionMode
 import com.mubox.app.model.TrafficCaptureMode
 import com.mubox.app.model.RuleType
-import com.mubox.app.model.VpnAppMode
-import com.mubox.app.model.VpnRouteMode
-import com.mubox.app.ui.components.AppMultiSelectDialog
 import com.mubox.app.ui.components.FloatingPageLayout
 import com.mubox.app.ui.components.InputDialog
 import com.mubox.app.ui.components.SettingItem
@@ -57,7 +54,6 @@ fun TunSettingsScreen(
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val perAppApplyState by settingsViewModel.perAppPolicyApplyState.collectAsStateWithLifecycle()
     val rootCapabilityError by settingsViewModel.rootCapabilityError.collectAsStateWithLifecycle()
-    val perAppApplying = perAppApplyState is PerAppPolicyApplyState.Applying
 
     val context = LocalContext.current
     val installedAppsRepo = remember { InstalledAppsRepository.getInstance(context) }
@@ -77,11 +73,6 @@ fun TunSettingsScreen(
     var showCaptureModeDialog by remember { mutableStateOf(false) }
     var showIpVersionDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
-    var showRouteModeDialog by remember { mutableStateOf(false) }
-    var showRouteCidrsDialog by remember { mutableStateOf(false) }
-    var showAppModeDialog by remember { mutableStateOf(false) }
-    var showAllowlistDialog by remember { mutableStateOf(false) }
-    var showBlocklistDialog by remember { mutableStateOf(false) }
 
     if (showCaptureModeDialog) {
         val options = TrafficCaptureMode.entries.map { stringResource(it.displayNameRes) }
@@ -125,89 +116,6 @@ fun TunSettingsScreen(
         )
     }
 
-    if (showRouteModeDialog) {
-        val options = VpnRouteMode.entries.map { stringResource(it.displayNameRes) }
-        SingleSelectDialog(
-            title = stringResource(R.string.tun_settings_route_mode),
-            options = options,
-            selectedIndex = VpnRouteMode.entries.indexOf(settings.vpnRouteMode).coerceAtLeast(0),
-            onSelect = { index ->
-                settingsViewModel.setVpnRouteMode(VpnRouteMode.entries[index])
-                showRouteModeDialog = false
-            },
-            onDismiss = { showRouteModeDialog = false }
-        )
-    }
-
-    if (showRouteCidrsDialog) {
-        InputDialog(
-            title = stringResource(R.string.tun_settings_route_cidrs),
-            initialValue = settings.vpnRouteIncludeCidrs,
-            placeholder = "e.g.\n0.0.0.0/0\n10.0.0.0/8",
-            singleLine = false,
-            minLines = 4,
-            maxLines = 8,
-            onConfirm = {
-                settingsViewModel.setVpnRouteIncludeCidrs(it)
-                showRouteCidrsDialog = false
-            },
-            onDismiss = { showRouteCidrsDialog = false }
-        )
-    }
-
-    if (showAppModeDialog) {
-        val options = VpnAppMode.entries.map { stringResource(it.displayNameRes) }
-        SingleSelectDialog(
-            title = stringResource(R.string.tun_settings_app_mode),
-            options = options,
-            selectedIndex = VpnAppMode.entries.indexOf(settings.vpnAppMode).coerceAtLeast(0),
-            onSelect = { index ->
-                settingsViewModel.setVpnAppMode(VpnAppMode.entries[index])
-                showAppModeDialog = false
-            },
-            onDismiss = { showAppModeDialog = false }
-        )
-    }
-
-    if (showAllowlistDialog) {
-        val selected = settings.vpnAllowlist
-            .split("\n", "\r", ",", ";", " ", "\t")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-
-        AppMultiSelectDialog(
-            title = stringResource(R.string.tun_settings_select_allowlist_apps),
-            selectedPackages = selected,
-            enableQuickSelectCommonApps = true,
-            onConfirm = { packages ->
-                settingsViewModel.setVpnAllowlist(packages.joinToString("\n"))
-                showAllowlistDialog = false
-            },
-            onDismiss = { showAllowlistDialog = false }
-        )
-    }
-
-    if (showBlocklistDialog) {
-        val selected = settings.vpnBlocklist
-            .split("\n", "\r", ",", ";", " ", "\t")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-
-        AppMultiSelectDialog(
-            title = stringResource(R.string.tun_settings_select_blocklist_apps),
-            selectedPackages = selected,
-            enableQuickSelectCommonApps = true,
-            quickSelectExcludeCommonApps = true,
-            onConfirm = { packages ->
-                settingsViewModel.setVpnBlocklist(packages.joinToString("\n"))
-                showBlocklistDialog = false
-            },
-            onDismiss = { showBlocklistDialog = false }
-        )
-    }
-
     FloatingPageLayout(
         title = stringResource(R.string.tun_settings_title),
         onBack = { navController.popBackStack() }
@@ -236,16 +144,10 @@ fun TunSettingsScreen(
                 // restart toast.
                 val captureMode = settings.resolvedTrafficCaptureMode()
                 val isVpnMode = captureMode == TrafficCaptureMode.VPN
-                val appListSupported = captureMode != TrafficCaptureMode.PROXY_ONLY
                 val vpnOnlySubtitle = if (isVpnMode) {
                     null
                 } else {
                     stringResource(R.string.settings_mode_vpn_only_subtitle)
-                }
-                val appListUnsupportedSubtitle = if (appListSupported) {
-                    null
-                } else {
-                    stringResource(R.string.settings_mode_app_list_unsupported_subtitle)
                 }
                 StandardCard {
                     SettingItem(
@@ -319,59 +221,23 @@ fun TunSettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val cidrCount = settings.vpnRouteIncludeCidrs
-                    .split("\n", "\r", ",", ";", " ", "\t")
-                    .map { it.trim() }
-                    .count { it.isNotEmpty() }
-
-                StandardCard {
-                    SettingItem(
-                        title = stringResource(R.string.tun_settings_route_mode),
-                        subtitle = vpnOnlySubtitle,
-                        value = stringResource(settings.vpnRouteMode.displayNameRes),
-                        enabled = isVpnMode,
-                        onClick = { showRouteModeDialog = true }
-                    )
-                    SettingItem(
-                        title = stringResource(R.string.tun_settings_route_cidrs),
-                        subtitle = vpnOnlySubtitle,
-                        value = if (settings.vpnRouteMode == VpnRouteMode.CUSTOM) {
-                            pluralStringResource(R.plurals.tun_settings_route_cidrs_configured, cidrCount, cidrCount)
-                        } else {
-                            "-"
-                        },
-                        enabled = isVpnMode && settings.vpnRouteMode == VpnRouteMode.CUSTOM,
-                        onClick = { if (settings.vpnRouteMode == VpnRouteMode.CUSTOM) showRouteCidrsDialog = true }
-                    )
-                    SettingItem(
-                        title = stringResource(R.string.tun_settings_app_mode),
-                        subtitle = appListUnsupportedSubtitle,
-                        value = stringResource(settings.vpnAppMode.displayNameRes),
-                        enabled = appListSupported && !perAppApplying,
-                        onClick = { showAppModeDialog = true }
-                    )
-                    when (settings.vpnAppMode) {
-                        VpnAppMode.ALL -> SettingItem(
-                            title = stringResource(R.string.tun_settings_effective_scope),
-                            subtitle = appListUnsupportedSubtitle,
-                            value = stringResource(R.string.tun_settings_all_apps_captured),
-                            enabled = appListSupported
-                        )
-                        // 新安装应用开关只保留在应用分流列表页，避免重复。
-                        VpnAppMode.ALLOWLIST, VpnAppMode.BLOCKLIST -> Unit
-                    }
-                    when (perAppApplyState) {
-                        is PerAppPolicyApplyState.Applying -> SettingItem(
+                // 自动判定：接管模式/接管网段/分应用模式入口已去除，
+                // 后台固定全局接管+排除列表（勾直连排除、未勾代理）。
+                when (perAppApplyState) {
+                    is PerAppPolicyApplyState.Applying -> StandardCard {
+                        SettingItem(
                             title = stringResource(R.string.tun_settings_effective_scope),
                             value = stringResource(R.string.tun_settings_policy_applying)
                         )
-                        is PerAppPolicyApplyState.Failed -> SettingItem(
+                    }
+                    is PerAppPolicyApplyState.Failed -> StandardCard {
+                        SettingItem(
                             title = stringResource(R.string.tun_settings_effective_scope),
                             value = stringResource(R.string.tun_settings_policy_apply_failed),
                             onClick = settingsViewModel::retryPerAppPolicyApply
                         )
-                        PerAppPolicyApplyState.Idle -> Unit
                     }
+                    PerAppPolicyApplyState.Idle -> Unit
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

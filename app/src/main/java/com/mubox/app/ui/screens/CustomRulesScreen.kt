@@ -82,6 +82,8 @@ fun CustomRulesScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showDomainAddDialog by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
+    val (excludeSystemApps, toggleExcludeSystem) = rememberExcludeSystemApps()
+    val installedApps by installedAppsViewModel.appItems.collectAsStateWithLifecycle()
 
     if (showAddDialog) {
         CustomRuleEditorDialog(
@@ -119,6 +121,14 @@ fun CustomRulesScreen(
                 CustomRulesTab.DOMAIN -> true
                 // 应用分流名单逐行直连/代理/指定出口已覆盖，＋ 入口冗余去除
                 CustomRulesTab.APP -> false
+            }
+            if (selectedTab == CustomRulesTab.APP) {
+                // ＋ 位置换成排除系统应用：点一次屏蔽、再点恢复
+                ExcludeSystemAppsButton(
+                    excludeSystemApps = excludeSystemApps,
+                    hiddenSystemCount = installedApps.count { it.isSystemApp },
+                    onToggle = toggleExcludeSystem
+                )
             }
             if (showAddButton) {
                 IconButton(onClick = {
@@ -232,6 +242,7 @@ fun CustomRulesScreen(
                             installedAppsViewModel = installedAppsViewModel,
                             showAddDialog = false,
                             onAddDialogChange = {},
+                            excludeSystemApps = excludeSystemApps,
                             contentTopPadding = 0.dp,
                             modifier = Modifier
                                 .weight(1f)

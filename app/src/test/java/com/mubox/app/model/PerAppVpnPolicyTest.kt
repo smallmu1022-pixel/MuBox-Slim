@@ -15,7 +15,7 @@ class PerAppVpnPolicyTest {
     )
 
     @Test
-    fun allModeCapturesEveryInstalledAppExceptSelf() {
+    fun storedAllModeAutoJudgesAsBlocklistCapturingUnchecked() {
         val scope = PerAppVpnScopeResolver.resolve(
             PerAppVpnPolicy.from(AppSettings(vpnAppMode = VpnAppMode.ALL)),
             apps,
@@ -27,16 +27,18 @@ class PerAppVpnPolicyTest {
     }
 
     @Test
-    fun allowlistExpandsEveryPackageSharingSelectedUid() {
+    fun storedAllowlistAutoJudgesAsBlocklistPreservingDirectList() {
         val settings = AppSettings(
             vpnAppMode = VpnAppMode.ALLOWLIST,
-            vpnAllowlist = "com.shared.a"
+            vpnAllowlist = "com.one",
+            vpnBlocklist = "com.shared.a"
         )
 
         val scope = PerAppVpnScopeResolver.resolve(PerAppVpnPolicy.from(settings), apps, "com.mubox.app")
 
-        assertEquals(setOf("com.shared.a", "com.shared.b"), scope.capturedPackages)
-        assertEquals(setOf("com.shared.a"), scope.builderAllowedPackages)
+        // 自动判定：勾直连(com.shared.a 及同 UID)排除，未勾代理
+        assertEquals(setOf("com.one", "com.three"), scope.capturedPackages)
+        assertEquals(setOf("com.shared.a", "com.mubox.app"), scope.builderDisallowedPackages)
     }
 
     @Test
@@ -54,15 +56,15 @@ class PerAppVpnPolicyTest {
     }
 
     @Test
-    fun digestIsOrderIndependentAndChangesWithMode() {
+    fun digestIsOrderIndependentAndChangesWithDirectList() {
         val first = PerAppVpnPolicy.from(
-            AppSettings(vpnAppMode = VpnAppMode.ALLOWLIST, vpnAllowlist = "com.b\ncom.a")
+            AppSettings(vpnAppMode = VpnAppMode.ALL, vpnBlocklist = "com.b\ncom.a")
         )
         val reordered = PerAppVpnPolicy.from(
-            AppSettings(vpnAppMode = VpnAppMode.ALLOWLIST, vpnAllowlist = "com.a\ncom.b")
+            AppSettings(vpnAppMode = VpnAppMode.ALLOWLIST, vpnBlocklist = "com.a\ncom.b")
         )
         val differentMode = PerAppVpnPolicy.from(
-            AppSettings(vpnAppMode = VpnAppMode.BLOCKLIST, vpnBlocklist = "com.a\ncom.b")
+            AppSettings(vpnAppMode = VpnAppMode.BLOCKLIST, vpnBlocklist = "com.a\ncom.c")
         )
 
         assertEquals(first.digest(), reordered.digest())
@@ -70,23 +72,34 @@ class PerAppVpnPolicyTest {
     }
 
     @Test
-    fun inactiveDraftListDoesNotChangeAppliedDigest() {
+    fun storedModeDoesNotChangeAppliedDigest() {
         val first = PerAppVpnPolicy.from(
             AppSettings(
-                vpnAppMode = VpnAppMode.ALLOWLIST,
-                vpnAllowlist = "com.active",
-                vpnBlocklist = "com.old-draft"
+                vpnAppMode = VpnAppMode.ALL,
+                vpnBlocklist = "com.direct"
             )
         )
         val changedDraft = PerAppVpnPolicy.from(
             AppSettings(
-                vpnAppMode = VpnAppMode.ALLOWLIST,
-                vpnAllowlist = "com.active",
-                vpnBlocklist = "com.new-draft"
+                vpnAppMode = VpnAppMode.BLOCKLIST,
+                vpnBlocklist = "com.direct"
             )
         )
 
         assertEquals(first.digest(), changedDraft.digest())
+    }
+
+    @Test
+    fun normalizedForcesGlobalBlocklistPreservingDirectList() {
+        val migrated = AppSettings(
+            vpnRouteMode = VpnRouteMode.CUSTOM,
+            vpnRouteIncludeCidrs = "10.0.0.0/8",
+            vpnAppMode = VpnAppMode.ALL,
+            vpnBlocklist = "com.direct"
+        ).normalized()
+        assertEquals(VpnRouteMode.GLOBAL, migrated.vpnRouteMode)
+        assertEquals(VpnAppMode.BLOCKLIST, migrated.vpnAppMode)
+        assertEquals("com.direct", migrated.vpnBlocklist)
     }
 
     @Test

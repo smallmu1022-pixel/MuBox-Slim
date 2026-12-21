@@ -164,7 +164,8 @@ class VpnTunManager(
             settings: AppSettings?,
             tunPlan: VpnTunAddressPlan = VpnTunAddressPlanner.build(settings?.ipVersionMode ?: IpVersionMode.DUAL_STACK)
         ): List<Pair<String, Int>> {
-            val routeMode = settings?.vpnRouteMode ?: VpnRouteMode.GLOBAL
+            // 自动判定：接管固定全局，旧 CUSTOM 网段字段保留但不再生效。
+            val routeMode = VpnRouteMode.GLOBAL
             val customRouteInputs = settings?.vpnRouteIncludeCidrs.orEmpty()
                 .split("\n", "\r", ",", ";", " ", "\t")
                 .map(String::trim)
@@ -189,7 +190,7 @@ class VpnTunManager(
             tunPlan: VpnTunAddressPlan,
             routes: List<Pair<String, Int>>
         ): Set<Pair<String, Int>> {
-            return if (settings?.vpnRouteMode == VpnRouteMode.CUSTOM) {
+            return if (false) {
                 routes.toSet()
             } else {
                 tunPlan.globalRoutes.toSet()
@@ -295,7 +296,7 @@ class VpnTunManager(
         }
 
         internal fun hasUsablePerAppAllowlist(settings: AppSettings?, addedAllowedCount: Int): Boolean {
-            return settings?.vpnAppMode != VpnAppMode.ALLOWLIST || addedAllowedCount > 0
+            return true // 自动判定固定排除列表，无 allowlist 空名单问题
         }
 
         internal data class AppliedPerAppVpnPlan(

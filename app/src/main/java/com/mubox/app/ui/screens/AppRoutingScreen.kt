@@ -45,6 +45,39 @@ import com.mubox.app.ui.theme.liquidGlassTopAppBarContainerColor
 import com.mubox.app.utils.LocalNetworkPermission
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+
+/** 排除系统应用顶栏按钮（原 ＋ 位置）：点一次屏蔽、再点恢复，只隐藏显示。 */
+@Composable
+fun ExcludeSystemAppsButton(excludeSystemApps: Boolean, hiddenSystemCount: Int, onToggle: () -> Unit) {
+    if (excludeSystemApps) {
+        Button(onClick = onToggle) {
+            Text(text = stringResource(R.string.app_merged_exclude_system_on, hiddenSystemCount))
+        }
+    } else {
+        OutlinedButton(onClick = onToggle) {
+            Text(text = stringResource(R.string.app_merged_exclude_system))
+        }
+    }
+}
+
+/** 排除系统应用状态：持久化，顶栏按钮与名单共用同一份。 */
+@Composable
+fun rememberExcludeSystemApps(): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("app_routing_ui", android.content.Context.MODE_PRIVATE)
+    }
+    var excludeSystemApps by remember {
+        mutableStateOf(uiPrefs.getBoolean("exclude_system_apps", false))
+    }
+    val toggleExcludeSystem = {
+        val next = !excludeSystemApps
+        excludeSystemApps = next
+        uiPrefs.edit().putBoolean("exclude_system_apps", next).apply()
+    }
+    return excludeSystemApps to toggleExcludeSystem
+}
+
 @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -55,9 +88,18 @@ fun AppRoutingScreen(
     profilesViewModel: ProfilesViewModel = viewModel(),
     installedAppsViewModel: InstalledAppsViewModel = viewModel()
 ) {
+    val (excludeSystemApps, toggleExcludeSystem) = rememberExcludeSystemApps()
+    val installedApps by installedAppsViewModel.appItems.collectAsStateWithLifecycle()
     FloatingPageLayout(
         title = stringResource(R.string.app_rules_title),
-        onBack = { navController.popBackStack() }
+        onBack = { navController.popBackStack() },
+        actions = {
+            ExcludeSystemAppsButton(
+                excludeSystemApps = excludeSystemApps,
+                hiddenSystemCount = installedApps.count { it.isSystemApp },
+                onToggle = toggleExcludeSystem
+            )
+        }
     ) { contentTopPadding ->
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -70,6 +112,7 @@ fun AppRoutingScreen(
                 installedAppsViewModel = installedAppsViewModel,
                 showAddDialog = false,
                 onAddDialogChange = {},
+                excludeSystemApps = excludeSystemApps,
                 contentTopPadding = contentTopPadding,
                 modifier = Modifier
                     .fillMaxSize()
@@ -103,6 +146,7 @@ fun AppRoutingContent(
     installedAppsViewModel: InstalledAppsViewModel = viewModel(),
     showAddDialog: Boolean,
     onAddDialogChange: (Boolean) -> Unit,
+    excludeSystemApps: Boolean,
     contentTopPadding: Dp,
     modifier: Modifier = Modifier
 ) {
@@ -114,14 +158,6 @@ fun AppRoutingContent(
     // 合并名单：搜索/筛选/指定出口对话框状态。
     var mergedQuery by remember { mutableStateOf("") }
     var mergedFilter by remember { mutableStateOf("all") }
-    // 排除系统应用：只影响名单显示，不触碰 appGroups/vpnBlocklist/
-    // appRules 存储与直连/指定计数口径；开关状态持久化，下次进入保留。
-    val uiPrefs = remember(context) {
-        context.getSharedPreferences("app_routing_ui", android.content.Context.MODE_PRIVATE)
-    }
-    var excludeSystemApps by remember {
-        mutableStateOf(uiPrefs.getBoolean("exclude_system_apps", false))
-    }
     var specifyingApp by remember { mutableStateOf<InstalledAppUi?>(null) }
 
     val allNodes by nodesViewModel.allNodes.collectAsStateWithLifecycle()
@@ -206,7 +242,6 @@ fun AppRoutingContent(
         .map { it.trim() }.filter { it.isNotEmpty() }
         .toCollection(linkedSetOf())
     val blocklistPackages = parsePackages(settings.vpnBlocklist)
-    val allowlistPackages = parsePackages(settings.vpnAllowlist)
     // 存储层 normalizeExclusiveAppAssignments 保证一个包最多在一个分组
     // （重复时后写者胜），这里同样后写覆盖，与归一化结果一致；停用
     // 分组也保留映射，用于「原<分组名>（已停用）」标签与摘出动作，
@@ -221,37 +256,21 @@ fun AppRoutingContent(
     val ruleByPackage = remember(settings.appRules) {
         settings.appRules.associateBy { it.packageName }
     }
+    // 自动判定：勾直连进排除列表（不进 VPN），未勾代理（进 VPN）。
     fun ensureCaptured(packageName: String) {
-        when (settings.vpnAppMode) {
-            VpnAppMode.BLOCKLIST -> if (packageName in blocklistPackages) {
-                settingsViewModel.setVpnBlocklist(
-                    (blocklistPackages - packageName).joinToString("\n")
-                )
-            }
-            VpnAppMode.ALLOWLIST -> if (packageName !in allowlistPackages) {
-                settingsViewModel.setVpnAllowlist(
-                    (allowlistPackages + packageName).joinToString("\n")
-                )
-            }
-            VpnAppMode.ALL -> Unit
+        if (packageName in blocklistPackages) {
+            settingsViewModel.setVpnBlocklist(
+                (blocklistPackages - packageName).joinToString("
+")
+            )
         }
     }
     fun setDirect(packageName: String) {
-        when (settings.vpnAppMode) {
-            VpnAppMode.BLOCKLIST -> if (packageName !in blocklistPackages) {
-                settingsViewModel.setVpnBlocklist(
-                    (blocklistPackages + packageName).joinToString("\n")
-                )
-            }
-            VpnAppMode.ALLOWLIST -> if (packageName in allowlistPackages) {
-                settingsViewModel.setVpnAllowlist(
-                    (allowlistPackages - packageName).joinToString("\n")
-                )
-            }
-            VpnAppMode.ALL -> {
-                settingsViewModel.setVpnBlocklist(packageName)
-                settingsViewModel.setVpnAppMode(VpnAppMode.BLOCKLIST)
-            }
+        if (packageName !in blocklistPackages) {
+            settingsViewModel.setVpnBlocklist(
+                (blocklistPackages + packageName).joinToString("
+")
+            )
         }
     }
     // 只摘出这一个应用：单应用分组整组删除（即该应用的指定出口）；
@@ -301,11 +320,6 @@ fun AppRoutingContent(
         }
     }
     val directCount = exitByPackage.values.count { it.category.isDirect }
-    // isSystemApp 由 repository 按 FLAG_SYSTEM 判定；更新过的系统应用
-    // 同时带 FLAG_UPDATED_SYSTEM_APP 且保留 FLAG_SYSTEM，仍算系统应用。
-    val hiddenSystemCount = remember(installedApps) {
-        installedApps.count { it.isSystemApp }
-    }
     val mergedApps = remember(
         installedApps, mergedQuery, mergedFilter, exitByPackage, groupByPackage,
         excludeSystemApps
@@ -531,41 +545,6 @@ fun AppRoutingContent(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                // 排除系统应用胶囊按钮（刘确认不要开关）：点一下屏蔽
-                // 系统应用，再点恢复；只隐藏显示，原直连/指定设置保留
-                // 不丢失，计数口径不变，状态持久化。
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val toggleExcludeSystem = {
-                        val next = !excludeSystemApps
-                        excludeSystemApps = next
-                        uiPrefs.edit()
-                            .putBoolean("exclude_system_apps", next)
-                            .apply()
-                    }
-                    if (excludeSystemApps) {
-                        Button(onClick = toggleExcludeSystem) {
-                            Text(
-                                text = stringResource(
-                                    R.string.app_merged_exclude_system_on,
-                                    hiddenSystemCount
-                                )
-                            )
-                        }
-                    } else {
-                        OutlinedButton(onClick = toggleExcludeSystem) {
-                            Text(
-                                text = stringResource(
-                                    R.string.app_merged_exclude_system
-                                )
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
                 // 新安装应用跟随规则：与 TUN 设置里同一开关同一存储，
                 // 副标题按当前接管模式说明新应用实际落点。
                 Row(
@@ -578,26 +557,15 @@ fun AppRoutingContent(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = stringResource(
-                                when (settings.vpnAppMode) {
-                                    VpnAppMode.ALLOWLIST ->
-                                        R.string.tun_settings_follow_allowlist_subtitle
-                                    VpnAppMode.BLOCKLIST ->
-                                        R.string.tun_settings_follow_blocklist_subtitle
-                                    VpnAppMode.ALL ->
-                                        R.string.tun_settings_all_apps_captured
-                                }
-                            ),
+                            text = stringResource(R.string.tun_settings_follow_blocklist_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (settings.vpnAppMode != VpnAppMode.ALL) {
-                        Switch(
-                            checked = settings.autoIncludeNewAppsInPerAppRules,
-                            onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
-                        )
-                    }
+                    Switch(
+                        checked = settings.autoIncludeNewAppsInPerAppRules,
+                        onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
+                    )
                 }
                 if (settings.routingMode == RoutingMode.GLOBAL_PROXY) {
                     Spacer(modifier = Modifier.height(4.dp))
