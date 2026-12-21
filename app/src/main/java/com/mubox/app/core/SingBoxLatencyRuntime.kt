@@ -226,7 +226,6 @@ private suspend fun SingBoxCore.runLatencyBatchService(
     } finally {
         trafficRecorder?.stopAndRecord()
         runCatching { commandServer?.closeService() }
-        runCatching { commandServer?.goClose() }
         runCatching { commandServer?.close() }
         batchTestDbPath?.let { path ->
             runCatching { File(path).delete() }

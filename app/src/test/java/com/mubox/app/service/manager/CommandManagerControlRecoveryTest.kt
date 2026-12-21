@@ -166,6 +166,42 @@ class CommandManagerControlRecoveryTest {
         assertFalse(startup.contains("if (stillOwnsStartup)"))
     }
 
+
+    @Test
+    fun logReadinessAcceptsConnectedOrFirstLogBatchAndServerClosesOnce() {
+        val runtime = File("src/main/java/com/mubox/app/service/manager/runtime/CommandManagerRuntime.kt")
+            .readText(Charsets.UTF_8)
+        val logHandler = runtime.substringAfter("internal fun CommandManager.createLogClientHandler(")
+            .substringBefore("internal fun CommandManager.acceptsCommandLogCallback(")
+        // connected() 先到即就绪，不必等首批 writeLogs 回放。
+        assertTrue(logHandler.contains("override fun connected()"))
+        assertTrue(
+            logHandler.substringAfter("override fun connected()")
+                .substringBefore("override fun disconnected(")
+                .contains("signals.ready.complete(Unit)")
+        )
+        // 首批 writeLogs 先到同样就绪（原路径保留）。
+        assertTrue(
+            logHandler.substringAfter("override fun writeLogs(")
+                .contains("signals.ready.complete(Unit)")
+        )
+        // sing-ffi 句柄 close() 已含 Go 侧关闭，禁止再 goClose() 双关
+        // 关坏运行时（连接中切换订阅后新 CommandServer 起不来）。
+        val serverOwners = listOf(
+            "src/main/java/com/mubox/app/core/SingBoxCore.kt",
+            "src/main/java/com/mubox/app/core/SingBoxLatencyRuntime.kt",
+            "src/main/java/com/mubox/app/service/ProxyOnlyService.kt",
+            "src/main/java/com/mubox/app/service/SingBoxService.kt",
+            "src/main/java/com/mubox/app/service/manager/CommandManager.kt",
+            "src/main/java/com/mubox/app/service/manager/CoreManager.kt",
+            "src/main/java/com/mubox/app/service/proxy/ProxyCoreRuntime.kt",
+            "src/main/java/com/mubox/app/service/root/MuBoxRootService.kt"
+        )
+        for (path in serverOwners) {
+            assertFalse(path, File(path).readText(Charsets.UTF_8).contains("goClose"))
+        }
+    }
+
     private fun managerSource(): String = File("src/main/java/com/mubox/app/service/manager/CommandManager.kt")
         .readText(Charsets.UTF_8)
 }

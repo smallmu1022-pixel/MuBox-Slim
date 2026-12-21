@@ -354,7 +354,6 @@ class CoreManager(
                     if (!isStartTokenCurrent(startToken)) {
                         Log.i(TAG, "Libbox start invalidated while native start was running")
                         runCatching { server.closeService() }
-                        runCatching { server.goClose() }
                         runCatching { server.close() }
                         if (commandServer === server) commandServer = null
                         BoxWrapperManager.release()

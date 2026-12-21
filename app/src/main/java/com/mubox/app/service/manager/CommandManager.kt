@@ -605,7 +605,6 @@ class CommandManager(
 
         runCatching { staleServer.closeService() }
             .onFailure { Log.d(TAG, "Stale CommandServer service was already closed: ${it.message}") }
-        runCatching { staleServer.goClose() }
         staleServer.close()
         Log.w(TAG, "Cleared stale CommandServer before startup")
         true
@@ -624,7 +623,6 @@ class CommandManager(
         }
         if (staleServer != null) {
             runCatching { staleServer.closeService() }
-            runCatching { staleServer.goClose() }
             runCatching { staleServer.close() }
             Log.w(TAG, "Replaced stale CommandServer during adoption")
         }
@@ -818,7 +816,6 @@ class CommandManager(
         }
         Log.i(TAG, "CommandServer service closed in ${SystemClock.elapsedRealtime() - closeStart}ms")
 
-        runCatching { capturedHandle?.server?.goClose() }
         capturedHandle?.server?.close()
 
         if (!preserveNotifications) {
@@ -881,7 +878,6 @@ class CommandManager(
         if (closeServer) {
             runCatching { capturedHandle?.server?.closeService() }
                 .onFailure { Log.w(TAG, "CommandServer.closeService failed: ${it.message}") }
-            runCatching { capturedHandle?.server?.goClose() }
         capturedHandle?.server?.close()
         }
         Log.i(TAG, "Command Server/Client stopped")

@@ -846,7 +846,6 @@ class ProxyOnlyService : Service() {
 
         runCatching {
             serverToClose?.closeService()
-            runCatching { serverToClose?.goClose() }
             serverToClose?.close()
         }.onFailure { e ->
             Log.w(TAG, "Failed to close proxy-only CommandServer on destroy", e)

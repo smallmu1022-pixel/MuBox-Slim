@@ -827,7 +827,6 @@ class MuBoxRootService : RootService() {
                 }
             val closeServerStartedAt = SystemClock.elapsedRealtime()
             Log.i(TAG, "[ROOT_NATIVE] op=$operationId stage=command_server_close_begin")
-            runCatching { server.goClose() }
             runCatching { server.close() }
                 .onSuccess {
                     Log.i(

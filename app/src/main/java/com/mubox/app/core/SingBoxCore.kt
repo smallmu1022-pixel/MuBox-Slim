@@ -589,7 +589,6 @@ class SingBoxCore private constructor(context: Context) {
                 trafficRecorder?.stopAndRecord()
                 try {
                     runCatching { commandServer?.closeService() }
-                    runCatching { commandServer?.goClose() }
                     commandServer?.close()
                 } catch (e: Exception) { Log.w(TAG, "Failed to close command server", e) }
 

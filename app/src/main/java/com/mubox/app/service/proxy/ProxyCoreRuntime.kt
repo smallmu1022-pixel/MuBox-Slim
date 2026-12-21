@@ -626,7 +626,6 @@ internal fun ProxyOnlyService.stopCore(
                 val closeStart = SystemClock.elapsedRealtime()
                 try {
                     serverToClose.closeService()
-                    runCatching { serverToClose.goClose() }
                     serverToClose.close()
 
                     if (proxyPort > 0) {

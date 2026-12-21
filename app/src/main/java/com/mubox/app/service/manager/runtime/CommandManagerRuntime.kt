@@ -103,10 +103,17 @@ internal fun CommandManager.createLogClientHandler(
     token: Long,
     signals: CommandManager.CommandLogAttemptSignals
 ): CommandClientHandler = object : CommandClientHandler by delegate {
-    // beta.4 已无 clearLogs / setDefaultLogLevel 回调：首批 writeLogs 即
-    // 内核订阅时回放的缓存日志，兼作就绪信号；回放批不通知 observer
-    // （旧日志不能触发健康恢复），并先清 UI 日志仓再回填，避免重复行。
+    // beta.4 日志就绪信号：connected() 回调与首批 writeLogs 任一到达
+    // 即就绪。beta.4 订阅后不保证回放缓存日志，只等首批 writeLogs
+    // 会在无新日志时 5 秒超时，连接中跨订阅切换的 pending 重启因此
+    // 回滚；connected 是连接建立的确定信号。首批 writeLogs 仍兼作
+    // 回放批处理：不通知 observer（旧日志不能触发健康恢复），并先
+    // 清 UI 日志仓再回填，避免重复行。
     private val firstBatchPending = AtomicBoolean(true)
+
+    override fun connected() {
+        if (acceptsCommandLogCallback(generation, token)) signals.ready.complete(Unit)
+    }
 
     override fun disconnected(message: String) {
         Log.w(
