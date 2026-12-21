@@ -513,9 +513,9 @@ fun AppRoutingContent(
             if (installedApps.isEmpty()) {
                 item {
                     Text(
-                        text = when (inventoryState) {
+                        text = when (val inventory = inventoryState) {
                             is InstalledAppsRepository.LoadingState.Error ->
-                                inventoryState.message
+                                inventory.message
                             else -> stringResource(R.string.app_merged_loading_apps)
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -561,7 +561,7 @@ fun AppRoutingContent(
                 }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppIconSmall(icon = rememberAppIcon(app.packageName, loadAppIcon))
+                        AppIconSmall(icon = rememberRoutingAppIcon(app.packageName, loadAppIcon))
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(

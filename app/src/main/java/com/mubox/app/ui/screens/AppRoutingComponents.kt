@@ -52,7 +52,7 @@ private const val APP_INFO_SEPARATOR = "\t"
 private const val INITIAL_ICON_BATCH_SIZE = 32
 
 @Composable
-internal fun rememberAppIcon(
+internal fun rememberRoutingAppIcon(
     packageName: String,
     loadIcon: suspend (String) -> Bitmap?
 ): Bitmap? {
@@ -217,7 +217,7 @@ fun SelectableAppItem(
     onClick: () -> Unit
 ) {
     val onDemandIcon = if (preloadedIcon == null && loadOnDemand) {
-        rememberAppIcon(app.packageName, loadIcon)
+        rememberRoutingAppIcon(app.packageName, loadIcon)
     } else {
         null
     }

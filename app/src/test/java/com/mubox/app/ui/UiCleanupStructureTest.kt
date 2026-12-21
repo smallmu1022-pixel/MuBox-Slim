@@ -466,7 +466,7 @@ class UiCleanupStructureTest {
         assertFalse(dialog.contains("installedAppsViewModel.refreshApps()"))
 
         val routingComponents = mainSource("ui/screens/AppRoutingComponents.kt").readNormalizedText()
-        val rememberAppIcon = routingComponents.extractFunctionBody("rememberAppIcon")
+        val rememberAppIcon = routingComponents.extractFunctionBody("rememberRoutingAppIcon")
         assertTrue(rememberAppIcon.contains("remember(packageName)"))
         assertTrue(rememberAppIcon.contains("LaunchedEffect(packageName, loadIcon)"))
         assertTrue(rememberAppIcon.contains("icon = loadIcon(packageName)"))
