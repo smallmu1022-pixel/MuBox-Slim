@@ -55,21 +55,9 @@ fun AppRoutingScreen(
     profilesViewModel: ProfilesViewModel = viewModel(),
     installedAppsViewModel: InstalledAppsViewModel = viewModel()
 ) {
-    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
-    val appRoutingSupported = settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.PROXY_ONLY
-
-    var showAddGroupDialog by remember { mutableStateOf(false) }
-
     FloatingPageLayout(
         title = stringResource(R.string.app_rules_title),
-        onBack = { navController.popBackStack() },
-        actions = {
-            if (appRoutingSupported) {
-                IconButton(onClick = { showAddGroupDialog = true }) {
-                    Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.onBackground)
-                }
-            }
-        }
+        onBack = { navController.popBackStack() }
     ) { contentTopPadding ->
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -80,8 +68,8 @@ fun AppRoutingScreen(
                 nodesViewModel = nodesViewModel,
                 profilesViewModel = profilesViewModel,
                 installedAppsViewModel = installedAppsViewModel,
-                showAddDialog = showAddGroupDialog,
-                onAddDialogChange = { showAddGroupDialog = it },
+                showAddDialog = false,
+                onAddDialogChange = {},
                 contentTopPadding = contentTopPadding,
                 modifier = Modifier
                     .fillMaxSize()
@@ -740,14 +728,6 @@ fun AppRoutingContent(
                         }
                     }
                 }
-            }
-            item {
-                Text(
-                    text = stringResource(R.string.app_merged_system_component_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }

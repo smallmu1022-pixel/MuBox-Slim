@@ -582,6 +582,14 @@ class UiCleanupStructureTest {
         assertTrue(!routing.contains("app_merged_exclude_system_off"))
         assertTrue(!routing.contains("app_merged_exclude_system_restore_hint"))
         assertTrue(routing.contains("app_merged_exclude_system"))
+        // 应用分流 ＋ 新增入口冗余去除（逐行直连/代理/指定出口已覆盖），
+        // 全部/域名标签的 ＋ 保留；底部系统组件提示去除
+        assertTrue(!routing.contains("Icons.Rounded.Add"))
+        assertTrue(!routing.contains("app_merged_system_component_note"))
+        val custom = mainSource("ui/screens/CustomRulesScreen.kt").readNormalizedText()
+        assertTrue(custom.contains("CustomRulesTab.APP -> false"))
+        assertTrue(custom.contains("CustomRulesTab.DOMAIN -> true"))
+        assertTrue(custom.contains("CustomRulesTab.ALL -> true"))
     }
 
     @Test

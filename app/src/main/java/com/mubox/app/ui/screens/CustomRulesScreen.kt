@@ -81,11 +81,7 @@ fun CustomRulesScreen(
     val selectedTab = CustomRulesTab.from(selectedTabArg)
     var showAddDialog by remember { mutableStateOf(false) }
     var showDomainAddDialog by remember { mutableStateOf(false) }
-    var showAppAddDialog by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
-
-    // 应用分流只在非 PROXY_ONLY 模式下可用（与 AppRoutingScreen 原逻辑一致）
-    val appRoutingSupported = settings.resolvedTrafficCaptureMode() != TrafficCaptureMode.PROXY_ONLY
 
     if (showAddDialog) {
         CustomRuleEditorDialog(
@@ -121,14 +117,15 @@ fun CustomRulesScreen(
             val showAddButton = when (selectedTab) {
                 CustomRulesTab.ALL -> true
                 CustomRulesTab.DOMAIN -> true
-                CustomRulesTab.APP -> appRoutingSupported
+                // 应用分流名单逐行直连/代理/指定出口已覆盖，＋ 入口冗余去除
+                CustomRulesTab.APP -> false
             }
             if (showAddButton) {
                 IconButton(onClick = {
                     when (selectedTab) {
                         CustomRulesTab.ALL -> showAddDialog = true
                         CustomRulesTab.DOMAIN -> showDomainAddDialog = true
-                        CustomRulesTab.APP -> showAppAddDialog = true
+                        CustomRulesTab.APP -> Unit
                     }
                 }) {
                     Icon(
@@ -233,8 +230,8 @@ fun CustomRulesScreen(
                             nodesViewModel = nodesViewModel,
                             profilesViewModel = profilesViewModel,
                             installedAppsViewModel = installedAppsViewModel,
-                            showAddDialog = showAppAddDialog,
-                            onAddDialogChange = { showAppAddDialog = it },
+                            showAddDialog = false,
+                            onAddDialogChange = {},
                             contentTopPadding = 0.dp,
                             modifier = Modifier
                                 .weight(1f)
