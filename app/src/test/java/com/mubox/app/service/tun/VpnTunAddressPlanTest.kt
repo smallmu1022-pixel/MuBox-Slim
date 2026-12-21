@@ -188,6 +188,7 @@ class VpnTunAddressPlanTest {
     @org.junit.Test
     fun legacyCustomRouteInputIsIgnoredAndDoesNotBlockGlobalRouting() {
         val settings = AppSettings(
+            ipVersionMode = IpVersionMode.DUAL_STACK,
             vpnRouteMode = VpnRouteMode.CUSTOM,
             vpnRouteIncludeCidrs = "example.com/24,8.8.8.8/33,fd00::/129,999.1.1.1/24"
         )
@@ -284,6 +285,7 @@ class VpnTunAddressPlanTest {
     @org.junit.Test
     fun vpnDnsResolverRejectsTunLocalAddressFromLibbox() {
         val settings = AppSettings(
+            ipVersionMode = IpVersionMode.DUAL_STACK,
             localDns = "https://dns.alidns.com/dns-query",
             remoteDns = "https://1.1.1.1/dns-query"
         )
@@ -429,11 +431,18 @@ class VpnTunAddressPlanTest {
     }
 
     @org.junit.Test
-    fun emptyAllowlistCannotSilentlyBecomeAllAppsMode() {
-        val settings = AppSettings(vpnAppMode = com.mubox.app.model.VpnAppMode.ALLOWLIST)
+    fun legacyAllowlistAutoJudgesAsDirectExclusionBlocklist() {
+        // 自动判定：旧 ALLOWLIST 不再是接管名单，勾直连的进排除列表、
+        // 未勾的代理；空名单 = 全部代理（不是静默直连），不阻止启动。
+        val settings = AppSettings(
+            vpnAppMode = com.mubox.app.model.VpnAppMode.ALLOWLIST,
+            vpnBlocklist = "com.direct"
+        )
 
-        assertEquals(false, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 0))
-        assertEquals(true, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 1))
+        assertEquals(true, VpnTunManager.hasUsablePerAppAllowlist(settings, addedAllowedCount = 0))
+        val plan = VpnTunManager.resolvePerAppVpnPlan(settings, "com.mubox.app")
+        assertEquals(emptyList<String>(), plan.allowedPackages)
+        assertEquals(listOf("com.direct"), plan.disallowedPackages)
     }
 
     @org.junit.Test

@@ -555,8 +555,9 @@ class UiCleanupStructureTest {
         assertTrue(screen.contains("getBoolean(\"exclude_system_apps\", false)"))
         assertTrue(screen.contains("putBoolean(\"exclude_system_apps\", next)"))
         assertTrue(screen.contains("val toggleExcludeSystem"))
-        assertTrue(screen.contains("OutlinedButton(onClick = toggleExcludeSystem)"))
-        assertTrue(screen.contains("Button(onClick = toggleExcludeSystem)"))
+        assertTrue(screen.contains("OutlinedButton(onClick = onToggle)"))
+        assertTrue(screen.contains("Button(onClick = onToggle)"))
+        assertTrue(screen.contains("onToggle = toggleExcludeSystem"))
         assertTrue(!screen.contains("checked = excludeSystemApps"))
         val repository = mainSource("repository/InstalledAppsRepository.kt").readNormalizedText()
         assertTrue(
