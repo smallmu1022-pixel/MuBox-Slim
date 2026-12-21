@@ -2,7 +2,6 @@ package com.mubox.app.ui.screens
 
 import com.mubox.app.R
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,7 +46,7 @@ import com.mubox.app.utils.LocalNetworkPermission
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AppRoutingScreen(
     navController: NavController,
@@ -530,9 +529,10 @@ fun AppRoutingContent(
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     listOf(
                         "all" to stringResource(R.string.app_merged_filter_all),

@@ -365,26 +365,8 @@ fun TunSettingsScreen(
                             value = stringResource(R.string.tun_settings_all_apps_captured),
                             enabled = appListSupported
                         )
-                        VpnAppMode.ALLOWLIST -> {
-                            SettingSwitchItem(
-                                title = stringResource(R.string.tun_settings_follow_new_apps),
-                                subtitle = appListUnsupportedSubtitle
-                                    ?: stringResource(R.string.tun_settings_follow_allowlist_subtitle),
-                                checked = settings.autoIncludeNewAppsInPerAppRules,
-                                enabled = appListSupported && !perAppApplying,
-                                onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
-                            )
-                        }
-                        VpnAppMode.BLOCKLIST -> {
-                            SettingSwitchItem(
-                                title = stringResource(R.string.tun_settings_follow_new_apps),
-                                subtitle = appListUnsupportedSubtitle
-                                    ?: stringResource(R.string.tun_settings_follow_blocklist_subtitle),
-                                checked = settings.autoIncludeNewAppsInPerAppRules,
-                                enabled = appListSupported && !perAppApplying,
-                                onCheckedChange = settingsViewModel::setAutoIncludeNewAppsInPerAppRules
-                            )
-                        }
+                        // 新安装应用开关只保留在应用分流列表页，避免重复。
+                        VpnAppMode.ALLOWLIST, VpnAppMode.BLOCKLIST -> Unit
                     }
                     when (perAppApplyState) {
                         is PerAppPolicyApplyState.Applying -> SettingItem(

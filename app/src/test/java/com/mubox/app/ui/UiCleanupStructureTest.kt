@@ -566,6 +566,16 @@ class UiCleanupStructureTest {
     }
 
     @Test
+    fun followNewAppsSwitchOnlyInAppRoutingAndFilterWraps() {
+        val routing = mainSource("ui/screens/AppRoutingScreen.kt").readNormalizedText()
+        val tun = mainSource("ui/screens/TunSettingsScreen.kt").readNormalizedText()
+        assertEquals(1, routing.countOccurrences("R.string.tun_settings_follow_new_apps"))
+        assertTrue(!tun.contains("R.string.tun_settings_follow_new_apps"))
+        assertTrue(routing.contains("FlowRow("))
+        assertTrue(!routing.contains("horizontalScroll"))
+    }
+
+    @Test
     fun connectionLogsAndTrafficUseSingleEfficientPipelines() {
         val connectionViewModel = mainSource("viewmodel/ConnectionInfoViewModel.kt").readNormalizedText()
         val connectionScreen = mainSource("ui/screens/ConnectionInfoScreen.kt").readNormalizedText()
