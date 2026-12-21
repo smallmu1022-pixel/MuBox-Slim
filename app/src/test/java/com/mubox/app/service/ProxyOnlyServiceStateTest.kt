@@ -244,7 +244,13 @@ class ProxyOnlyServiceStateTest {
         val notificationSource = File("src/main/java/com/mubox/app/service/ProxyOnlyNotification.kt")
             .readText(Charsets.UTF_8)
 
-        assertTrue(healthSource.contains("commands = listOf(CommandStatus)"))
+        // sing-ffi: status stream is subscribed in the combined immutable
+        // options list; exact list fails if CommandStatus is dropped.
+        assertTrue(
+            healthSource.contains(
+                "commands = listOf(CommandStatus, CommandGroup, CommandConnections, CommandLog)"
+            )
+        )
         assertTrue(healthSource.contains("trafficMonitor.updateTotals("))
         assertTrue(serviceSource.contains("it.showNotificationSpeed"))
         assertTrue(notificationSource.contains("R.string.notification_speed_format"))
