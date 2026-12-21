@@ -8,7 +8,6 @@
 [![本版下载](https://badgen.net/github/assets-dl/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%AC%E7%89%88%E4%B8%8B%E8%BD%BD)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![Android](https://img.shields.io/badge/Android-16%2B-3DDC84?logo=android&logoColor=white)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![内核](https://img.shields.io/badge/%E5%86%85%E6%A0%B8-sing--box%201.15.0--beta.4-blue)](https://github.com/SagerNet/sing-box)
-[![最近更新](https://badgen.net/github/last-commit/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E8%BF%91%E6%9B%B4%E6%96%B0)](https://github.com/smallmu1022-pixel/MuBox-Slim/commits/main)
 
 </div>
 
