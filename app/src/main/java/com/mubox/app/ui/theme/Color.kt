@@ -122,6 +122,7 @@ private val GradientSurfaces: Map<AppGradientTheme, Pair<GradientSurfacePalette,
             Color(0xFF5B7A8C), Color(0xFFBCD8E4), Color(0xFFD8E9F0)
         )
         )
+)
 
 private fun rawGradientSurfacePalette(
     theme: AppGradientTheme,
