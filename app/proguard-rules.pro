@@ -15,10 +15,6 @@
 # Native Libraries (JNI/Gomobile)
 # ====================================================================
 
-# Go (Gomobile) - gomobile 生成的 Go-Java 绑定代码
-# 必须保留所有成员,因为 Go 代码通过反射调用
--keep class go.** { *; }
--dontwarn go.**
 
 # sing-box (libbox) - 核心 VPN 库
 # 必须保留所有成员,JNI 调用需要完整的类/方法签名

@@ -37,6 +37,9 @@ class ScreenStateManager(
         val isRunning: Boolean
 
         fun notifyRemoteStateUpdate(force: Boolean)
+
+        /** 亮屏/解锁/回前台/Doze 退出：预热前置域名，默认无动作。 */
+        fun onWake(reason: String) {}
     }
 
     private var callbacks: Callbacks? = null
@@ -98,6 +101,7 @@ class ScreenStateManager(
                     isScreenOn = true
 
                     powerManager?.onScreenOn()
+                    if (callbacks?.isRunning == true) callbacks?.onWake("screen_on")
                 }
 
                 private fun handleScreenOff() {
@@ -108,6 +112,7 @@ class ScreenStateManager(
 
                 private fun handleUserPresent() {
                     Log.i(TAG, "[Unlock] User unlocked device")
+                    if (callbacks?.isRunning == true) callbacks?.onWake("user_present")
                 }
 
                 private fun handleDeviceIdleModeChanged(ctx: Context) {
@@ -166,6 +171,9 @@ class ScreenStateManager(
                         isAppInForeground = isForegroundFromStartedActivityCount(startedActivityCount)
                         Log.i(TAG, "App returned to FOREGROUND (${activity.localClassName})")
                         callbacks?.notifyRemoteStateUpdate(true)
+                        if (callbacks?.isRunning == true) {
+                            callbacks?.onWake("app_foreground")
+                        }
                     }
                 }
 
@@ -220,6 +228,7 @@ class ScreenStateManager(
         Log.i(TAG, "[Doze] Device wake, waking core")
         BoxWrapperManager.wake()
         callbacks?.notifyRemoteStateUpdate(true)
+        callbacks?.onWake("doze_exit")
     }
 
     fun cleanup() {

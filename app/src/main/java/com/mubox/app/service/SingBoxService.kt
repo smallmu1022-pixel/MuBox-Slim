@@ -774,9 +774,24 @@ class SingBoxService : VpnService() {
             val memberTags: List<String>,
             val failedTag: String
         ) {
-            /** 下一个可尝试前置：第一个非失败成员；无则 null。 */
-            fun targetTag(): String? = memberTags.firstOrNull { member ->
-                UrlTestTagMatcher.normalizeTag(member) !=
+            /**
+             * 下一个可尝试前置：第一个既非失败成员、也非当前成员者。
+             * 失败 tag 是 detour-auto 组本身时（前置域名解析失败的日志
+             * 形态 outbound/urltest[detour-auto-...]），failedTag 不是
+             * 成员，只排除它会选回当前前置造成假切换；必须同时排除
+             * currentTag 才是真切换。无则 null。
+             */
+            fun targetTag(currentTag: String? = null): String? =
+                memberTags.firstOrNull { member ->
+                    val normalized = UrlTestTagMatcher.normalizeTag(member)
+                    normalized != UrlTestTagMatcher.normalizeTag(failedTag) &&
+                        (currentTag.isNullOrBlank() ||
+                            normalized != UrlTestTagMatcher.normalizeTag(currentTag))
+                }
+
+            /** 失败 tag 是否为组本身（而非某个成员）。 */
+            fun isGroupFailure(): Boolean = memberTags.none { member ->
+                UrlTestTagMatcher.normalizeTag(member) ==
                     UrlTestTagMatcher.normalizeTag(failedTag)
             }
         }

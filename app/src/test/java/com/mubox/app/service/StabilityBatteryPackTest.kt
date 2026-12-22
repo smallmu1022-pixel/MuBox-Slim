@@ -105,6 +105,14 @@ class StabilityBatteryPackTest {
         assertEquals("front-b", plan?.targetTag())
         assertNull(SingBoxService.resolveDetourSwitchPlan("other-node", "exit", config))
         assertEquals("5m", DETOUR_AUTO_TEST_INTERVAL)
+        // 组本身失败（前置域名解析超时）：当前前置是故障前置，
+        // 目标必须排除当前成员真切换，不能选回自己。
+        val groupPlan =
+            SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", "exit", config)
+        assertTrue(groupPlan!!.isGroupFailure())
+        assertEquals("front-b", groupPlan.targetTag(currentTag = "front-a"))
+        assertEquals("front-a", groupPlan.targetTag(currentTag = "front-b"))
+        assertFalse(plan!!.isGroupFailure())
     }
 
     @Test

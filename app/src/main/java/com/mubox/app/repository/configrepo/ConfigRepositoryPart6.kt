@@ -96,7 +96,8 @@ internal suspend fun ConfigRepository.preResolveDomainsForProfile(
 internal fun ConfigRepository.applyDnsResolveToOutbound(profileId: String, outbound: Outbound): Outbound {
     val server = outbound.server ?: return outbound
     if (DnsResolver.isIpAddress(server)) return outbound
-    return dnsResolveStore.getIp(profileId, server)?.let { outbound.copy(server = it) } ?: outbound
+    return dnsResolveStore.getIpWithStaleFallback(profileId, server)
+        ?.let { outbound.copy(server = it) } ?: outbound
 }
 
 internal fun ConfigRepository.detectValidRuleSetFileFormat(file: File, tag: String): String? {

@@ -100,6 +100,7 @@
     <string name="settings_data_management">数据管理</string>
     <string name="settings_about">关于</string>
     <string name="settings_app_theme">应用主题</string>
+    <string name="glass_theme">玻璃</string>
     <string name="settings_app_language">应用语言</string>
     <string name="settings_connection_startup">连接与启动</string>
     <string name="settings_connection_startup_subtitle">自动连接、断线重连</string>
@@ -745,26 +746,6 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">亮色模式</string>
     <string name="theme_dark">暗色模式</string>
-    <string name="gradient_theme_ocean">海洋蓝</string>
-    <string name="gradient_theme_violet">梦幻紫</string>
-    <string name="gradient_theme_teal">薄荷青</string>
-    <string name="gradient_theme_rose">樱花粉</string>
-    <string name="gradient_theme_sunset">落日橙</string>
-    <string name="gradient_theme_forest">翡翠绿</string>
-    <string name="gradient_theme_indigo">星空靛</string>
-    <string name="gradient_theme_amber">琥珀金</string>
-    <string name="gradient_theme_aurora">极光</string>
-    <string name="gradient_theme_sunset_glow">晚霞</string>
-    <string name="gradient_theme_island">海岛</string>
-    <string name="gradient_theme_candy">糖果</string>
-    <string name="gradient_theme_neon_night">霓虹夜</string>
-    <string name="gradient_theme_mist_forest">晨雾森</string>
-    <string name="gradient_theme_sunrise">日出</string>
-    <string name="gradient_theme_glacier">冰川</string>
-    <string name="gradient_theme_peach_soda">蜜桃汽水</string>
-    <string name="gradient_theme_lime_mint">青柠薄荷</string>
-    <string name="gradient_theme_desert_gold">沙漠金</string>
-    <string name="gradient_theme_rainbow_candy">彩虹糖</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">跟随系统</string>
     <string name="language_chinese">简体中文</string>

@@ -404,7 +404,9 @@ internal fun ConfigRepository.Companion.buildBootstrapDnsServer(
         buildDnsServer(
             address = numericLocalAddress,
             tag = tag,
-            domainStrategy = domainStrategy
+            domainStrategy = domainStrategy,
+            // 前置域名解析快速失败：2s 上限，不让单次 DoH 超时拖 5-10s。
+            connectTimeout = "2s"
         ).copy(detour = null, domainResolver = null)
     } else {
         DnsServer(tag = tag, type = "local", domainStrategy = domainStrategy)

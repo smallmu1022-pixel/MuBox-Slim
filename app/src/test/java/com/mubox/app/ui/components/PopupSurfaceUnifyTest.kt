@@ -29,10 +29,11 @@ class PopupSurfaceUnifyTest {
                 "internal fun richPopupStopColor(stop: Color, isDark: Boolean, accent: Color): Color {"
             )
         )
-        // One opacity/richness standard, unchanged: dark x1.8
-        // saturation at 96% opacity, light x1.6 at 95%.
-        assertTrue(color.contains("saturation = (saturation * 1.8f).coerceAtMost(0.95f)"))
-        assertTrue(color.contains("saturation = (saturation * 1.6f).coerceAtMost(0.95f)"))
+        // Neutral frosted standard: no hue/saturation boost (the
+        // old rainbow menu gradient), 96% dark / 95% light opacity.
+        assertFalse(color.contains("saturation * 1.8f"))
+        assertFalse(color.contains("saturation * 1.6f"))
+        assertTrue(color.contains("Neutral frosted glass"))
         assertTrue(color.contains("rich.copy(alpha = if (isDark) 0.96f else 0.95f)"))
         // Exactly one definition of the standard across both files:
         // a second copy anywhere breaks the single-standard rule.
@@ -40,8 +41,8 @@ class PopupSurfaceUnifyTest {
             1,
             occurrences(theme + color, "rich.copy(alpha = if (isDark) 0.96f else 0.95f)")
         )
-        assertEquals(1, occurrences(theme + color, "saturation * 1.6f"))
-        assertEquals(1, occurrences(theme + color, "saturation * 1.8f"))
+        assertEquals(0, occurrences(theme + color, "saturation * 1.6f"))
+        assertEquals(0, occurrences(theme + color, "saturation * 1.8f"))
         // Contrast backgrounds must read the same shared stop, not a
         // re-derived approximation of the popup surface.
         assertTrue(color.contains("richPopupStopColor(stop, isDark, accent).compositedOver(stop)"))

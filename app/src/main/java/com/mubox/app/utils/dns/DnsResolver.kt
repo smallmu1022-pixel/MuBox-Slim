@@ -7,6 +7,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.selects.select
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.MediaType.Companion.toMediaType
@@ -173,6 +175,46 @@ class DnsResolver(
     }
 
     /**
+     * 并行竞速解析：系统 DNS + 阿里 DoH + Cloudflare DoH 同时尝试，
+     * 先成功者胜，其余取消；总上限 [timeoutMs]（默认 2.5s），避免
+     * 单一解析器（如后台唤醒时直连阿里 DoH 超时 5-10s）卡住前置
+     * 建连。全部失败返回最后一个失败结果，不抛异常。
+     */
+    suspend fun resolveRace(
+        domain: String,
+        timeoutMs: Long = 2_500L
+    ): DnsResolveResult = withContext(Dispatchers.IO) {
+        if (isIpAddress(domain)) {
+            return@withContext DnsResolveResult(domain, "direct")
+        }
+        val attempts = listOf(
+            async { resolveViaSystem(domain) },
+            async { resolveViaDoHAsync(domain, DOH_ALIDNS, DNS_TYPE_A) },
+            async { resolveViaDoHAsync(domain, DOH_CLOUDFLARE, DNS_TYPE_A) }
+        )
+        try {
+            val winner = withTimeoutOrNull(timeoutMs) {
+                var remaining = attempts.toMutableList()
+                var lastFailure: DnsResolveResult? = null
+                while (remaining.isNotEmpty()) {
+                    val (done, result) = select<Pair<kotlinx.coroutines.Deferred<DnsResolveResult>, DnsResolveResult>> {
+                        remaining.forEach { deferred ->
+                            deferred.onAwait { deferred to it }
+                        }
+                    }
+                    remaining.remove(done)
+                    if (result.isSuccess) return@withTimeoutOrNull result
+                    lastFailure = result
+                }
+                lastFailure
+            }
+            winner ?: DnsResolveResult(null, "race", "timeout ${timeoutMs}ms")
+        } finally {
+            attempts.forEach { it.cancel() }
+        }
+    }
+
+    /**
      */
     suspend fun resolveBatch(
         domains: List<String>,
@@ -190,7 +232,7 @@ class DnsResolver(
         val results = uniqueDomains.map { domain ->
             async {
                 semaphore.withPermit {
-                    domain to resolve(domain, dohServer)
+                    domain to resolveRace(domain)
                 }
             }
         }.awaitAll()

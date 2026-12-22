@@ -175,7 +175,9 @@ internal fun ConfigRepository.buildRunDns(
         detour = remoteDetour,
         domainStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode),
         domainResolver = remoteResolver,
-        connectTimeout = dnsTimeout
+        connectTimeout = ConfigRepository.remoteDnsConnectTimeoutString(
+            settings.dnsQueryTimeoutSec
+        )
     )
     dnsServers.add(remoteServer)
     val remoteStrategy = resolveDnsStrategy(settings.remoteDnsStrategy, settings.ipVersionMode)
@@ -185,7 +187,9 @@ internal fun ConfigRepository.buildRunDns(
         remoteDnsAddr = remoteDnsAddr,
         remoteStrategy = remoteStrategy,
         remoteResolver = remoteResolver,
-        connectTimeout = dnsTimeout
+        connectTimeout = ConfigRepository.remoteDnsConnectTimeoutString(
+            settings.dnsQueryTimeoutSec
+        )
     )
     val bootstrapDnsAddresses = listOf(localDnsAddr, remoteDnsAddr)
 

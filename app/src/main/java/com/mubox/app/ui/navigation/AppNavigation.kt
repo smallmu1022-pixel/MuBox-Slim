@@ -91,7 +91,8 @@ sealed class Screen(val route: String) {
     object BackupRestore : Screen("backup_restore")
 }
 
-const val NAV_ANIMATION_DURATION = 280
+// 250ms fade + 1/8 slide only; no blur animation (power saving).
+const val NAV_ANIMATION_DURATION = 250
 
 private fun tabIndex(route: String?): Int {
     val tab = getTabForRoute(route)

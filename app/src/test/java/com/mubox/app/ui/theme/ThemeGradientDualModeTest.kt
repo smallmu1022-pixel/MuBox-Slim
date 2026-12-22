@@ -82,12 +82,9 @@ class ThemeGradientDualModeTest {
                 AppSettings(appGradientTheme = theme).normalized().appGradientTheme
             )
         }
-        assertEquals(AppGradientTheme.OCEAN, AppSettings().appGradientTheme)
-        assertEquals(20, AppGradientTheme.entries.size)
-        // 旧存量选择不丢不错位：原 8 种顺序不变，新预设只追加。
-        assertEquals(AppGradientTheme.INDIGO, AppGradientTheme.entries[6])
-        assertEquals(AppGradientTheme.AMBER, AppGradientTheme.entries[7])
-        assertEquals(AppGradientTheme.OCEAN, AppGradientTheme.entries.first())
+        assertEquals(AppGradientTheme.GLASS, AppSettings().appGradientTheme)
+        assertEquals(1, AppGradientTheme.entries.size)
+        assertEquals(AppGradientTheme.GLASS, AppGradientTheme.entries.first())
     }
 
     @Test
@@ -98,20 +95,19 @@ class ThemeGradientDualModeTest {
     }
 
     @Test
-    fun gradientStopsMixMultipleHues() {
-        // Real multi-colour gradient: stops must not be one hue
-        // lightened/darkened. Channel dominance must change across
-        // the stop list for every theme and mode.
+    fun gradientStopsAreNeutralGlass() {
+        // Default glass theme only: background and popup stops stay
+        // in one neutral blue-grey family (low channel spread), no
+        // aurora/rainbow multi-hue gradient in either mode.
         for (theme in AppGradientTheme.entries) {
             for (isDark in listOf(true, false)) {
-                val colors = backgroundGradientColors(theme, isDark)
-                assertEquals("$theme stops distinct", colors.size, colors.toSet().size)
-                val dominants = colors.map { c ->
-                    when (maxOf(c.red, c.green, c.blue)) {
-                        c.red -> "r"; c.green -> "g"; else -> "b"
-                    }
-                }.toSet()
-                assertTrue("$theme dark=$isDark single hue $dominants", dominants.size >= 2)
+                val colors = backgroundGradientColors(theme, isDark) +
+                    popupBackgroundColors(theme, isDark)
+                for (c in colors) {
+                    val spread = maxOf(c.red, c.green, c.blue) -
+                        minOf(c.red, c.green, c.blue)
+                    assertTrue("$theme dark=$isDark spread $spread", spread < 0.10f)
+                }
             }
         }
     }
@@ -175,7 +171,7 @@ class ThemeGradientDualModeTest {
         // report: secondary text, container text and the primary
         // accent must clear WCAG 4.5:1 against the worst gradient
         // stop and the translucent surfaces composited over it, in
-        // all 20 themes and both modes. (Popup-gradient and
+        // glass theme both modes. (Popup-gradient and
         // default-content-colour coverage is enforced in Color.kt /
         // Theme.kt; this checks the public palette surface.)
         fun ratio(foreground: Color, background: Color): Float {

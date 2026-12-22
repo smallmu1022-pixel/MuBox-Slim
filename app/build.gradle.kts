@@ -264,7 +264,6 @@ configure<ApplicationExtension> {
         minSdk = 36
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
         // Dynamic versioning
         val envVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
         val gitCommitCount = gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()
@@ -363,6 +362,8 @@ configure<ApplicationExtension> {
             excludes += "**/META-INF/*.version"
             excludes += "DebugProbesKt.bin"
             excludes += "**/*.kotlin_module"
+            excludes += "META-INF/*.kotlin_module"
+            excludes += "META-INF/version-control-info.textproto"
             excludes += "META-INF/proguard/*"
         }
         // 优化 JNI 库打包方式
@@ -417,12 +418,10 @@ dependencies {
     }
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-    implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation(platform("androidx.compose:compose-bom:$composeBomVersion"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.navigation:navigation-compose:2.9.8")
 
@@ -434,7 +433,10 @@ dependencies {
     implementation("com.google.code.gson:gson:2.14.0")
     implementation("org.yaml:snakeyaml:2.6")
     implementation("com.tencent:mmkv:2.4.0")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") {
+        // QrScannerActivity is a ComponentActivity; AppCompat is otherwise unused.
+        exclude(group = "androidx.appcompat")
+    }
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
     implementation("com.github.topjohnwu.libsu:service:6.0.0")

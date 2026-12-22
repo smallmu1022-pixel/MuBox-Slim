@@ -17,7 +17,6 @@ import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.model.GhProxyMirror
 import com.mubox.app.model.IpVersionMode
-import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.AppLanguage
@@ -148,11 +147,6 @@ class SettingsRepository(context: Context) {
         settingsStore.updateSettingsAndWait { it.copy(appTheme = value) }
     }
 
-    suspend fun setAppGradientTheme(value: AppGradientTheme) {
-        // UI-only setting: no restart notification, the settings flow
-        // recomposes the theme (background gradient + accent) live.
-        settingsStore.updateSettingsAndWait { it.copy(appGradientTheme = value) }
-    }
 
     suspend fun setAppLanguage(value: AppLanguage) {
         if (settingsStore.updateSettingsAndWait { it.copy(appLanguage = value) }) {

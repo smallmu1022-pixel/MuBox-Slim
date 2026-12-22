@@ -3,6 +3,8 @@ package com.mubox.app.ui.theme
 import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
@@ -12,6 +14,7 @@ import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -24,8 +27,8 @@ import androidx.core.view.WindowCompat
 import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeStyle
 
-/** Gradient theme chosen in the drawer; light/dark per follow-system switch. */
-val LocalAppGradientTheme = staticCompositionLocalOf { AppGradientTheme.OCEAN }
+/** Default glass theme; light/dark per follow-system switch. */
+val LocalAppGradientTheme = staticCompositionLocalOf { AppGradientTheme.GLASS }
 
 private val DarkColorScheme = darkColorScheme(
     primary = BrandBlueLight,
@@ -99,7 +102,7 @@ fun appBackgroundBrush(): Brush {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SingBoxTheme(
-    gradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
+    gradientTheme: AppGradientTheme = AppGradientTheme.GLASS,
     // 主题“跟随系统”开关：开 = 深/浅随系统；关 = 默认亮色，
     // 系统切暗色也不变。无手动暗色选项。
     followSystemTheme: Boolean = true,
@@ -150,6 +153,22 @@ fun SingBoxTheme(
         outline = surfaces.outline,
         outlineVariant = surfaces.outlineVariant
     )
+    // Smooth one-shot 250ms colour transition on light/dark switch.
+    // Static frosted surfaces, no continuous blur animation: the
+    // animation runs once per switch and then stops (power saving).
+    val glassSpec = tween<Color>(durationMillis = 250)
+    val animatedPrimary by animateColorAsState(colorScheme.primary, glassSpec, label = "glassPrimary")
+    val animatedBackground by animateColorAsState(colorScheme.background, glassSpec, label = "glassBackground")
+    val animatedSurface by animateColorAsState(colorScheme.surface, glassSpec, label = "glassSurface")
+    val animatedColorScheme = colorScheme.copy(
+        primary = animatedPrimary,
+        tertiary = animatedPrimary,
+        background = animatedBackground,
+        surface = animatedSurface,
+        surfaceContainerLowest = animatedSurface,
+        surfaceContainerLow = animatedSurface
+    )
+
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -188,7 +207,7 @@ fun SingBoxTheme(
         }
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = animatedColorScheme,
             typography = Typography,
             content = content
         )

@@ -33,6 +33,8 @@ import com.mubox.app.service.manager.toProbeDiagnosticFields
 import com.mubox.app.service.network.TrafficMonitor
 import com.mubox.app.service.notification.VpnNotificationManager
 import com.mubox.app.utils.L
+import com.mubox.app.utils.dns.DnsResolveStore
+import com.mubox.app.utils.dns.DnsResolver
 import com.mubox.app.utils.NetworkClient
 import com.mubox.app.utils.perf.BackgroundResourceGuard
 import com.mubox.app.utils.perf.ResourceGuardRegistration
@@ -486,7 +488,10 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
     failureCount: Int
 ) {
     val currentFront = commandManager.getSelectedOutbound(plan.groupTag)
-    if (!currentFront.isNullOrBlank() &&
+    // 组本身失败（前置域名解析超时）时当前前置正是故障前置，不能以
+    // already_switched 跳过；只有失败的是具体成员且当前已是另一成员
+    // 才说明内核 urltest 已真切换。
+    if (!plan.isGroupFailure() && !currentFront.isNullOrBlank() &&
         UrlTestTagMatcher.normalizeTag(currentFront) !=
         UrlTestTagMatcher.normalizeTag(plan.failedTag) &&
         plan.memberTags.any { member ->
@@ -501,7 +506,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         )
         return
     }
-    val target = plan.targetTag()
+    val target = plan.targetTag(currentFront)
     val cooldownKey = "detour-switch:${plan.groupTag}"
     val now = SystemClock.elapsedRealtime()
     if (target == null ||
@@ -990,4 +995,79 @@ internal fun SingBoxService.resumeRemoteDnsSwitchBackIfNeeded() {
         canSwitchNow = { remoteDnsCanSwitchNow() },
         onSwitchRequested = { target -> executeRemoteDnsSwitch(target) }
     )
+}
+
+private val lastFrontWarmupAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+/**
+ * 亮屏/解锁/回前台/Doze 退出时预热前置域名：并行竞速解析（系统 DNS +
+ * 阿里 DoH + Cloudflare DoH，先成功者胜，2.5s 上限），结果写入
+ * DnsResolveStore 供下次配置生成直接用 IP；当前前置解析失败而其它
+ * 成员成功时真切换到成功成员。60s 去抖、最多 8 个域名、只在唤醒
+ * 事件触发，不常驻轮询，省电。任何异常只记日志，绝不崩溃/断连。
+ */
+internal fun SingBoxService.scheduleFrontDomainWarmup(reason: String) {
+    if (!SingBoxService.isRunning || SingBoxService.isStarting) return
+    val now = SystemClock.elapsedRealtime()
+    val last = lastFrontWarmupAtMs.get()
+    if (now - last < 60_000L) return
+    if (!lastFrontWarmupAtMs.compareAndSet(last, now)) return
+    serviceScope.launch {
+        runCatching {
+            val config = loadLastRunningConfig() ?: return@launch
+            val outbounds = config.outbounds.orEmpty()
+            val byTag = outbounds.associateBy { it.tag }
+            // 主出口 detour 链上的组及其成员；无组时退化为全部带 detour
+            // 的出口所指成员。未知/为空时不做任何事（不误切）。
+            val groups = outbounds.filter {
+                it.type.equals("urltest", ignoreCase = true) ||
+                    it.type.equals("url-test", ignoreCase = true)
+            }
+            val memberTags = groups.flatMap { it.outbounds.orEmpty() }
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val domainsByTag = memberTags.mapNotNull { tag ->
+                val server = byTag[tag]?.server?.trim().orEmpty()
+                if (server.isBlank() || DnsResolver.isIpAddress(server)) null
+                else tag to server
+            }.take(8)
+            if (domainsByTag.isEmpty()) return@launch
+            val resolver = DnsResolver()
+            val results = domainsByTag.map { (tag, domain) ->
+                async { tag to (domain to resolver.resolveRace(domain)) }
+            }.awaitAll()
+            val profileId = VpnStateStore.getSelectedProfileId().ifBlank { "runtime" }
+            DnsResolveStore.getInstance().saveBatch(
+                profileId,
+                results.associate { (_, pair) -> pair.first to pair.second }
+            )
+            val okTags = results.filter { it.second.second.isSuccess }.map { it.first }
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO recovery front_warmup reason=$reason " +
+                    "domains=${domainsByTag.size} ok=${okTags.size}"
+            )
+            // 当前前置解析失败、其它成员成功：真切换，不等连接逐个超时。
+            for (group in groups) {
+                val members = group.outbounds.orEmpty()
+                    .map { it.trim() }.filter { it.isNotBlank() }
+                if (members.size < 2) continue
+                val current = commandManager.getSelectedOutbound(group.tag)
+                    ?.takeIf { it.isNotBlank() } ?: continue
+                val currentResult = results.firstOrNull { it.first == current }
+                    ?.second?.second ?: continue
+                if (currentResult.isSuccess) continue
+                val target = members.firstOrNull { it != current && it in okTags }
+                    ?: continue
+                LogRepository.getInstance().addAlwaysLog(
+                    "WARN recovery front_warmup_switch group=${group.tag} " +
+                        "failed=$current target=$target reason=$reason"
+                )
+                attemptDetourFrontSwitch(
+                    SingBoxService.Companion.DetourSwitchPlan(group.tag, members, current),
+                    failureCount = 1
+                )
+            }
+        }.onFailure { e ->
+            Log.w(SingBoxService.TAG, "front warmup failed reason=$reason", e)
+        }
+    }
 }
