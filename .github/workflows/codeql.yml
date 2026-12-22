@@ -41,12 +41,6 @@ jobs:
           ndk-version: r28
           add-to-path: true
 
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
-        with:
-          languages: java-kotlin
-          build-mode: manual
-
       - name: Checkout sing-box v1.15.0-beta.4 (libbox.aar compile scaffold)
         uses: actions/checkout@v4
         with:
@@ -81,11 +75,17 @@ jobs:
         run: |
           # sing-ffi (upstream Makefile: go tool sing-ffi build experimental/libbox/ffi.json)
           # Keep MuBox slim tags instead of upstream ffi.json full feature tags.
-          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
+          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "with_low_memory", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
           mv /tmp/ffi.json experimental/libbox/ffi.json
           make lib_android TARGET=android/arm64 OUT=.
           mkdir -p ../app/libs
           cp libbox.aar ../app/libs/libbox.aar
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
 
       - name: Build app (manual CodeQL build, debug APK scaffold)
         env:
