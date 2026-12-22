@@ -54,21 +54,6 @@ jobs:
           ref: v1.15.0-beta.4
           path: sing-box
 
-      # sing-ffi build below; gomobile is not used.
-      - name: Build libbox.aar (sing-ffi, arm64 only, scaffold)
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-          CGO_ENABLED: "1"
-        working-directory: sing-box
-        run: |
-          # sing-ffi (upstream Makefile: go tool sing-ffi build experimental/libbox/ffi.json)
-          # Keep MuBox slim tags instead of upstream ffi.json full feature tags.
-          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
-          mv /tmp/ffi.json experimental/libbox/ffi.json
-          make lib_android TARGET=android/arm64 OUT=.
-          mkdir -p ../app/libs
-          cp libbox.aar ../app/libs/libbox.aar
-
       - name: Install MuBox kernel overlay (XHTTP client transport)
         run: |
           set -euo pipefail
@@ -86,6 +71,21 @@ jobs:
           cd sing-box
           git apply ../slim/kernel-slim.patch
           git -c core.fileMode=false diff --stat
+
+      # sing-ffi build below; gomobile is not used.
+      - name: Build libbox.aar (sing-ffi, arm64 only, scaffold)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_ENABLED: "1"
+        working-directory: sing-box
+        run: |
+          # sing-ffi (upstream Makefile: go tool sing-ffi build experimental/libbox/ffi.json)
+          # Keep MuBox slim tags instead of upstream ffi.json full feature tags.
+          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
+          mv /tmp/ffi.json experimental/libbox/ffi.json
+          make lib_android TARGET=android/arm64 OUT=.
+          mkdir -p ../app/libs
+          cp libbox.aar ../app/libs/libbox.aar
 
       - name: Build app (manual CodeQL build, debug APK scaffold)
         env:
