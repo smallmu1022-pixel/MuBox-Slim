@@ -12,7 +12,7 @@ class LiquidGlassRefractionStructureTest {
         val navigation = source("ui/navigation/AppNavigation.kt")
         val appNavigation = navigation.extractFunctionBody("AppNavigation")
 
-        assertTrue(navigation.contains("const val NAV_ANIMATION_DURATION = 280"))
+        assertTrue(navigation.contains("const val NAV_ANIMATION_DURATION = 250"))
         assertFalse(navigation.contains("TAB_NAV_ANIMATION_DURATION"))
         assertFalse(navigation.contains("TAB_NAV_SLIDE_DISTANCE_DIVISOR"))
         assertFalse(appNavigation.contains("tabSlideSpec"))

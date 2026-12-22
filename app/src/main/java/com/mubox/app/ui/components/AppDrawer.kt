@@ -61,7 +61,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
-import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
@@ -92,7 +91,6 @@ fun AppDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -106,20 +104,6 @@ fun AppDrawer(
     }
 
     val restartNeededMessage = stringResource(R.string.settings_restart_needed)
-
-    // 应用主题入口保留：选的是渐变颜色。深/浅由下方“跟随系统”
-    // 开关决定：开随系统，关默认亮色；不提供手动暗色选项。
-    if (showThemeDialog) {
-        GradientThemeSelectDialog(
-            title = stringResource(R.string.settings_app_theme),
-            selectedTheme = settings.appGradientTheme,
-            onSelect = { theme ->
-                viewModel.setAppGradientTheme(theme)
-                showThemeDialog = false
-            },
-            onDismiss = { showThemeDialog = false }
-        )
-    }
 
     if (showLanguageDialog) {
         SingleSelectDialog(
@@ -161,16 +145,6 @@ fun AppDrawer(
     )
 
     val settingsEntries = buildList {
-        add(
-            DrawerEntry(
-                route = "",
-                label = stringResource(R.string.settings_app_theme),
-                icon = Icons.Rounded.Brightness6,
-                topLevel = false,
-                value = stringResource(settings.appGradientTheme.displayNameRes),
-                action = { showThemeDialog = true }
-            )
-        )
         add(
             DrawerEntry(
                 route = "",

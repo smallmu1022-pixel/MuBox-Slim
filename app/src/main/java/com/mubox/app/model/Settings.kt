@@ -19,12 +19,10 @@ data class AppSettings(
     @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
-    // Gradient colour theme picked in the drawer 应用主题 entry. Light
-    // vs dark is decided by appTheme above; each gradient carries a
-    // light and a dark palette and the system mode picks which one
-    // renders. Missing in old records/backups: Gson reads it as null,
-    // normalized() restores OCEAN.
-    @SerializedName("appGradientTheme") val appGradientTheme: AppGradientTheme = AppGradientTheme.OCEAN,
+    // Default glass theme only; legacy gradient values read as GLASS
+    // via alternate serialized names. Missing in old records/backups:
+    // Gson reads it as null, normalized() restores GLASS.
+    @SerializedName("appGradientTheme") val appGradientTheme: AppGradientTheme = AppGradientTheme.GLASS,
     @SerializedName("appLanguage") val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     @SerializedName("showNotificationSpeed") val showNotificationSpeed: Boolean = true,
     // 主界面出口 IP 眼睛开关：true = 隐藏（遮后两段），持久化，随设置保存。
@@ -197,7 +195,7 @@ data class AppSettings(
                 AppThemeMode.SYSTEM
             },
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
-            appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.OCEAN,
+            appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.GLASS,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
             trafficCaptureMode = resolvedMode,
             tunEnabled = resolvedMode == TrafficCaptureMode.VPN,
@@ -458,26 +456,11 @@ enum class AppThemeMode(@StringRes val displayNameRes: Int) {
 }
 
 enum class AppGradientTheme(@StringRes val displayNameRes: Int) {
-    @SerializedName("OCEAN") OCEAN(R.string.gradient_theme_ocean),
-    @SerializedName("VIOLET") VIOLET(R.string.gradient_theme_violet),
-    @SerializedName("TEAL") TEAL(R.string.gradient_theme_teal),
-    @SerializedName("ROSE") ROSE(R.string.gradient_theme_rose),
-    @SerializedName("SUNSET") SUNSET(R.string.gradient_theme_sunset),
-    @SerializedName("FOREST") FOREST(R.string.gradient_theme_forest),
-    @SerializedName("INDIGO") INDIGO(R.string.gradient_theme_indigo),
-    @SerializedName("AMBER") AMBER(R.string.gradient_theme_amber),
-    @SerializedName("AURORA") AURORA(R.string.gradient_theme_aurora),
-    @SerializedName("SUNSET_GLOW") SUNSET_GLOW(R.string.gradient_theme_sunset_glow),
-    @SerializedName("ISLAND") ISLAND(R.string.gradient_theme_island),
-    @SerializedName("CANDY") CANDY(R.string.gradient_theme_candy),
-    @SerializedName("NEON_NIGHT") NEON_NIGHT(R.string.gradient_theme_neon_night),
-    @SerializedName("MIST_FOREST") MIST_FOREST(R.string.gradient_theme_mist_forest),
-    @SerializedName("SUNRISE") SUNRISE(R.string.gradient_theme_sunrise),
-    @SerializedName("GLACIER") GLACIER(R.string.gradient_theme_glacier),
-    @SerializedName("PEACH_SODA") PEACH_SODA(R.string.gradient_theme_peach_soda),
-    @SerializedName("LIME_MINT") LIME_MINT(R.string.gradient_theme_lime_mint),
-    @SerializedName("DESERT_GOLD") DESERT_GOLD(R.string.gradient_theme_desert_gold),
-    @SerializedName("RAINBOW_CANDY") RAINBOW_CANDY(R.string.gradient_theme_rainbow_candy);
+    // Only the default glass theme remains. Alternate names keep old
+    // stored settings/backups (any of the removed gradient themes)
+    // readable: they all normalize to GLASS, no data loss.
+    @SerializedName(value = "GLASS", alternate = ["OCEAN", "VIOLET", "TEAL", "ROSE", "SUNSET", "FOREST", "INDIGO", "AMBER", "AURORA", "SUNSET_GLOW", "ISLAND", "CANDY", "NEON_NIGHT", "MIST_FOREST", "SUNRISE", "GLACIER", "PEACH_SODA", "LIME_MINT", "DESERT_GOLD", "RAINBOW_CANDY"])
+    GLASS(R.string.glass_theme);
 
     companion object {
     }

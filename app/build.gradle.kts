@@ -264,9 +264,6 @@ configure<ApplicationExtension> {
         minSdk = 36
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Compression preview: app ships zh/en only; strip library locales.
-        resConfigs("zh", "en")
-
         // Dynamic versioning
         val envVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
         val gitCommitCount = gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()

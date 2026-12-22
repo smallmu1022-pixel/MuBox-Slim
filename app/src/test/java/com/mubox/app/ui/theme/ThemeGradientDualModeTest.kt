@@ -82,12 +82,9 @@ class ThemeGradientDualModeTest {
                 AppSettings(appGradientTheme = theme).normalized().appGradientTheme
             )
         }
-        assertEquals(AppGradientTheme.OCEAN, AppSettings().appGradientTheme)
-        assertEquals(20, AppGradientTheme.entries.size)
-        // 旧存量选择不丢不错位：原 8 种顺序不变，新预设只追加。
-        assertEquals(AppGradientTheme.INDIGO, AppGradientTheme.entries[6])
-        assertEquals(AppGradientTheme.AMBER, AppGradientTheme.entries[7])
-        assertEquals(AppGradientTheme.OCEAN, AppGradientTheme.entries.first())
+        assertEquals(AppGradientTheme.GLASS, AppSettings().appGradientTheme)
+        assertEquals(1, AppGradientTheme.entries.size)
+        assertEquals(AppGradientTheme.GLASS, AppGradientTheme.entries.first())
     }
 
     @Test
@@ -175,7 +172,7 @@ class ThemeGradientDualModeTest {
         // report: secondary text, container text and the primary
         // accent must clear WCAG 4.5:1 against the worst gradient
         // stop and the translucent surfaces composited over it, in
-        // all 20 themes and both modes. (Popup-gradient and
+        // glass theme both modes. (Popup-gradient and
         // default-content-colour coverage is enforced in Color.kt /
         // Theme.kt; this checks the public palette surface.)
         fun ratio(foreground: Color, background: Color): Float {

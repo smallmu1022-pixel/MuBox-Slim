@@ -99,6 +99,7 @@
     <string name="settings_data_management">Data Management</string>
     <string name="settings_about">About</string>
     <string name="settings_app_theme">App Theme</string>
+    <string name="glass_theme">Glass</string>
     <string name="settings_app_language">Language</string>
     <string name="settings_connection_startup">Connection &amp; Startup</string>
     <string name="settings_connection_startup_subtitle">Auto connect, reconnect</string>
@@ -751,26 +752,6 @@
     <string name="theme_system">Follow System</string>
     <string name="theme_light">Light Mode</string>
     <string name="theme_dark">Dark Mode</string>
-    <string name="gradient_theme_ocean">Ocean Blue</string>
-    <string name="gradient_theme_violet">Dream Violet</string>
-    <string name="gradient_theme_teal">Mint Teal</string>
-    <string name="gradient_theme_rose">Sakura Rose</string>
-    <string name="gradient_theme_sunset">Sunset Orange</string>
-    <string name="gradient_theme_forest">Emerald Forest</string>
-    <string name="gradient_theme_indigo">Starry Indigo</string>
-    <string name="gradient_theme_amber">Amber Gold</string>
-    <string name="gradient_theme_aurora">Aurora</string>
-    <string name="gradient_theme_sunset_glow">Sunset Glow</string>
-    <string name="gradient_theme_island">Island</string>
-    <string name="gradient_theme_candy">Candy</string>
-    <string name="gradient_theme_neon_night">Neon Night</string>
-    <string name="gradient_theme_mist_forest">Mist Forest</string>
-    <string name="gradient_theme_sunrise">Sunrise</string>
-    <string name="gradient_theme_glacier">Glacier</string>
-    <string name="gradient_theme_peach_soda">Peach Soda</string>
-    <string name="gradient_theme_lime_mint">Lime Mint</string>
-    <string name="gradient_theme_desert_gold">Desert Gold</string>
-    <string name="gradient_theme_rainbow_candy">Rainbow Candy</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">Follow System</string>
     <string name="language_chinese">简体中文</string>
