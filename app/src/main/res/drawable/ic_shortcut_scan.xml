@@ -4,7 +4,7 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24"
-    android:tint="?attr/colorControlNormal">
+    android:tint="?android:attr/textColorPrimary">
     <!-- MuBox Slim sleeping-cat silhouette: solid cat head, closed-eye slits cut out (evenOdd). -->
     <path
         android:fillColor="#FFFFFF"
