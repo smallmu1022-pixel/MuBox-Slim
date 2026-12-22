@@ -3,7 +3,9 @@ package com.mubox.app.repository
 import com.mubox.app.model.AppSettings
 import com.mubox.app.model.DnsConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -51,6 +53,44 @@ class ConfigRepositoryDnsTimeoutTest {
         val settings = AppSettings().copy(dnsQueryTimeoutSec = 7)
 
         assertEquals("7s", ConfigRepository.dnsTimeoutString(settings.dnsQueryTimeoutSec))
+    }
+
+    @Test
+    fun remoteDnsConnectTimeoutFastFailsAtThreeSeconds() {
+        assertEquals("3s", ConfigRepository.remoteDnsConnectTimeoutString(10))
+        assertEquals("3s", ConfigRepository.remoteDnsConnectTimeoutString(0))
+        assertEquals("3s", ConfigRepository.remoteDnsConnectTimeoutString(5))
+    }
+
+    @Test
+    fun outboundDomainResolverRewritesTtlForFrontIpCache() {
+        val outbounds = ConfigRepository.applyDefaultOutboundDomainResolver(
+            listOf(
+                com.mubox.app.model.Outbound(
+                    type = "vless",
+                    tag = "front-a",
+                    server = "front.example.com",
+                    serverPort = 443
+                )
+            ),
+            defaultResolverTag = "dns-bootstrap"
+        )
+        assertEquals(1800L, outbounds.single().domainResolver?.rewriteTtl)
+        val rules = ConfigRepository.buildOutboundDomainResolverDnsRules(outbounds)
+        assertEquals(1800L, rules.single().rewriteTtl)
+        assertEquals("dns-bootstrap", rules.single().server)
+    }
+
+    @Test
+    fun staleFrontIpUsableWithin24HoursOnly() {
+        val now = 100_000_000_000L
+        val fresh = com.mubox.app.utils.dns.DnsResolveStore.ResolvedEntry(
+            ip = "1.2.3.4", resolvedAt = now - 5 * 60 * 60 * 1000L
+        )
+        val tooOld = fresh.copy(resolvedAt = now - 25 * 60 * 60 * 1000L)
+        assertTrue(fresh.isExpired())
+        assertTrue(fresh.isStaleUsable(now))
+        assertFalse(tooOld.isStaleUsable(now))
     }
 
     @Test

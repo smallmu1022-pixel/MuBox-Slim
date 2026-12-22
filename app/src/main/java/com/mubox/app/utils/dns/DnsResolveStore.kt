@@ -14,6 +14,9 @@ class DnsResolveStore private constructor() {
         // 节点域名 IP 变化频率低，四小时 TTL 可减少重复解析
         const val DEFAULT_TTL_SECONDS = 14400
 
+        /** 过期 IP 兜底窗口：24 小时。 */
+        const val STALE_FALLBACK_MS = 24L * 60 * 60 * 1000
+
         @Volatile
         private var instance: DnsResolveStore? = null
 
@@ -38,6 +41,11 @@ class DnsResolveStore private constructor() {
             return System.currentTimeMillis() - resolvedAt > ttlSeconds * 1000L
         }
 
+        /** 过期但仍可作兜底：24h 内最后一次成功 IP，后台假死时先用它建连。 */
+        fun isStaleUsable(nowMs: Long = System.currentTimeMillis()): Boolean {
+            return nowMs - resolvedAt <= STALE_FALLBACK_MS
+        }
+
         fun remainingSeconds(): Long {
             val elapsed = (System.currentTimeMillis() - resolvedAt) / 1000
             return maxOf(0, ttlSeconds - elapsed)
@@ -54,6 +62,23 @@ class DnsResolveStore private constructor() {
         return try {
             gson.fromJson(json, ResolvedEntry::class.java)
                 ?.takeUnless(ResolvedEntry::isExpired)
+                ?.ip
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse entry for $domain", e)
+            null
+        }
+    }
+
+    /**
+     * 前置 IP 缓存兜底：未过期优先；过期但在 24h 内仍返回最后成功 IP，
+     * 避免后台挂久后每次新连接都依赖即时解析。超过 24h 返回 null，
+     * 回到域名解析，不长期使用陈旧地址。
+     */
+    fun getIpWithStaleFallback(profileId: String, domain: String): String? {
+        val json = mmkv.decodeString(makeKey(profileId, domain), null) ?: return null
+        return try {
+            gson.fromJson(json, ResolvedEntry::class.java)
+                ?.takeIf { it.isStaleUsable() }
                 ?.ip
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse entry for $domain", e)

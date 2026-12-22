@@ -828,6 +828,13 @@ internal fun ConfigRepository.Companion.shouldUseParsedDnsHost(scheme: String?):
 internal fun ConfigRepository.Companion.dnsTimeoutString(seconds: Int): String =
     "${(if (seconds <= 0) 10 else seconds).coerceIn(3, 10)}s"
 
+/**
+ * 远程 DNS 连接快速失败：连接超时封顶 3s（查询总超时仍按用户设置），
+ * 链路未恢复时不让每个 App 等满 10s 才失败重试。
+ */
+internal fun ConfigRepository.Companion.remoteDnsConnectTimeoutString(seconds: Int): String =
+    "${(if (seconds <= 0) 3 else seconds).coerceIn(3, 3)}s"
+
 internal fun ConfigRepository.Companion.buildDnsServer(
     address: String,
     tag: String,

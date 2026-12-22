@@ -200,6 +200,10 @@ internal fun SingBoxService.initSecondaryManagers() {
         override fun notifyRemoteStateUpdate(force: Boolean) {
             this@initSecondaryManagers.requestRemoteStateUpdate(force)
         }
+
+        override fun onWake(reason: String) {
+            this@initSecondaryManagers.scheduleFrontDomainWarmup(reason)
+        }
     })
     Log.i(SingBoxService.TAG, "ScreenStateManager initialized")
 

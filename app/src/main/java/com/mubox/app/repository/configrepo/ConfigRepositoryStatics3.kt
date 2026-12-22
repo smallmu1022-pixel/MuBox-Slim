@@ -10,6 +10,9 @@ import com.mubox.app.repository.config.InboundBuilder
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
+/** 节点/前置域名在内核 DNS 缓存中的重写 TTL（秒）：防后台过期假死。 */
+internal const val OUTBOUND_DOMAIN_REWRITE_TTL_SECONDS = 1800L
+
 internal data class RootLaneRuntimeBinding(
     val lane: RootAppRouteLane,
     val inboundTags: List<String>,
@@ -801,7 +804,9 @@ internal fun ConfigRepository.Companion.buildOutboundDomainResolverDnsRules(outb
             action = "route",
             server = resolver.server,
             disableCache = resolver.disableCache,
-            rewriteTtl = resolver.rewriteTtl,
+            // 节点域名 TTL 常只有十几秒，后台挂久即过期、唤醒后解析
+            // 超时假死；重写为 1800s 让内核缓存前置 IP 半小时。
+            rewriteTtl = resolver.rewriteTtl ?: OUTBOUND_DOMAIN_REWRITE_TTL_SECONDS,
             clientSubnet = resolver.clientSubnet
         )
     }
@@ -821,7 +826,8 @@ internal fun ConfigRepository.Companion.applyDefaultOutboundDomainResolver(
         val resolver = resolverServer?.let {
             (existing ?: DomainResolveConfig()).copy(
                 server = it,
-                strategy = existing?.strategy ?: outbound.domainStrategy ?: defaultResolverStrategy
+                strategy = existing?.strategy ?: outbound.domainStrategy ?: defaultResolverStrategy,
+                rewriteTtl = existing?.rewriteTtl ?: OUTBOUND_DOMAIN_REWRITE_TTL_SECONDS
             )
         }
         outbound.copy(
