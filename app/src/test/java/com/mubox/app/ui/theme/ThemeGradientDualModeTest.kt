@@ -95,20 +95,19 @@ class ThemeGradientDualModeTest {
     }
 
     @Test
-    fun gradientStopsMixMultipleHues() {
-        // Real multi-colour gradient: stops must not be one hue
-        // lightened/darkened. Channel dominance must change across
-        // the stop list for every theme and mode.
+    fun gradientStopsAreNeutralGlass() {
+        // Default glass theme only: background and popup stops stay
+        // in one neutral blue-grey family (low channel spread), no
+        // aurora/rainbow multi-hue gradient in either mode.
         for (theme in AppGradientTheme.entries) {
             for (isDark in listOf(true, false)) {
-                val colors = backgroundGradientColors(theme, isDark)
-                assertEquals("$theme stops distinct", colors.size, colors.toSet().size)
-                val dominants = colors.map { c ->
-                    when (maxOf(c.red, c.green, c.blue)) {
-                        c.red -> "r"; c.green -> "g"; else -> "b"
-                    }
-                }.toSet()
-                assertTrue("$theme dark=$isDark single hue $dominants", dominants.size >= 2)
+                val colors = backgroundGradientColors(theme, isDark) +
+                    popupBackgroundColors(theme, isDark)
+                for (c in colors) {
+                    val spread = maxOf(c.red, c.green, c.blue) -
+                        minOf(c.red, c.green, c.blue)
+                    assertTrue("$theme dark=$isDark spread $spread", spread < 0.10f)
+                }
             }
         }
     }

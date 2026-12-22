@@ -41,11 +41,15 @@ val Destructive = Red500
 // several hues (not one colour lightened/darkened), so the background,
 // cards and drawer show a real multi-colour gradient. The gradient is
 // a static brush: no animation, no extra wakeups, no battery cost.
+// Neutral glass backdrop: one blue-grey family only, no aurora /
+// rainbow hues (Liu 2026-12-22: background and menu must not keep
+// the old multi-colour gradient). Subtle luminance steps keep the
+// frosted depth without any pink/green/purple wash.
 val DarkBackgroundGradientColors = listOf(
-    Color(0xFF04263F), Color(0xFF07456B), Color(0xFF0A6E5E), Color(0xFF1B2A6B)
+    Color(0xFF0B1219), Color(0xFF101A24), Color(0xFF0D1620), Color(0xFF131E29)
 )
 val LightBackgroundGradientColors = listOf(
-    Color(0xFFD6EEFF), Color(0xFFD9F6EC), Color(0xFFE3E7FF), Color(0xFFFFE9F4)
+    Color(0xFFF2F5F8), Color(0xFFEAF0F5), Color(0xFFF6F8FA), Color(0xFFE9EEF3)
 )
 
 // Static frosted-glass backdrop: one aurora wash under translucent
@@ -111,15 +115,15 @@ private fun lightSurfaces(
 private val GradientSurfaces: Map<AppGradientTheme, Pair<GradientSurfacePalette, GradientSurfacePalette>> = mapOf(
     AppGradientTheme.GLASS to (
         darkSurfaces(
-            Color(0xFF071522), Color(0xFF102A44), Color(0xFF14344F),
-            Color(0xFF173D60), Color(0xFFC8E4FF),
-            Color(0xFF9FC6D9), Color(0xFF1E3D4F), Color(0xFFD3EDF4),
-            Color(0xFFA9C4CB), Color(0xFF2D5A6E), Color(0xFF24455E)
+            Color(0xFF0D151E), Color(0xFF16222E), Color(0xFF1B2836),
+            Color(0xFF1D344C), Color(0xFFC8E4FF),
+            Color(0xFF9FB4C9), Color(0xFF263645), Color(0xFFD9E7F4),
+            Color(0xFFA9BACB), Color(0xFF3A4F63), Color(0xFF2A3D4F)
         ) to lightSurfaces(
-            Color(0xFFEDF6FF), Color(0xFFF4FAFF), Color(0xFFEAF6F2),
+            Color(0xFFF2F5F8), Color(0xFFFFFFFF), Color(0xFFEEF3F7),
             Color(0xFFD6ECFF), Color(0xFF155B95),
-            Color(0xFF4E7D8C), Color(0xFFDDF2EC), Color(0xFF234B57),
-            Color(0xFF5B7A8C), Color(0xFFBCD8E4), Color(0xFFD8E9F0)
+            Color(0xFF52687C), Color(0xFFE6EDF3), Color(0xFF2E4256),
+            Color(0xFF52687C), Color(0xFFC3D0DC), Color(0xFFDCE6EE)
         )
         )
 )
@@ -191,38 +195,16 @@ internal fun ensureTextContrast(
  * saturation/lightness rationale.
  */
 internal fun richPopupStopColor(stop: Color, isDark: Boolean, accent: Color): Color {
-    val r = stop.red
-    val g = stop.green
-    val b = stop.blue
-    val maxC = maxOf(r, g, b)
-    val minC = minOf(r, g, b)
-    val lightness = (maxC + minC) / 2f
-    val delta = maxC - minC
-    val saturation = when {
-        delta == 0f -> 0f
-        lightness > 0.5f -> delta / (2f - maxC - minC)
-        else -> delta / (maxC + minC)
-    }
-    val hue = when {
-        delta == 0f -> 0f
-        maxC == r -> 60f * (((g - b) / delta) % 6f)
-        maxC == g -> 60f * ((b - r) / delta + 2f)
-        else -> 60f * ((r - g) / delta + 4f)
-    }.let { if (it < 0f) it + 360f else it }
-    val boosted = if (isDark) {
-        Color.hsl(
-            hue = hue,
-            saturation = (saturation * 1.8f).coerceAtMost(0.95f),
-            lightness = (lightness + 0.02f).coerceAtMost(0.9f)
-        )
+    // Neutral frosted glass for every menu/dialog/popup: no hue
+    // boost, no rainbow gradient. The stop's luminance only picks
+    // a subtle step inside one blue-grey family, so the menu reads
+    // as frosted glass over the neutral backdrop in both modes.
+    val t = stop.luminance().coerceIn(0f, 1f)
+    val rich = if (isDark) {
+        lerp(Color(0xFF141F2A), Color(0xFF1E2C3B), t)
     } else {
-        Color.hsl(
-            hue = hue,
-            saturation = (saturation * 1.6f).coerceAtMost(0.95f),
-            lightness = (lightness - 0.04f).coerceAtLeast(0.05f)
-        )
+        lerp(Color(0xFFEFF4F8), Color(0xFFFFFFFF), t)
     }
-    val rich = if (isDark) boosted else lerp(boosted, accent, 0.05f)
     return rich.copy(alpha = if (isDark) 0.96f else 0.95f)
 }
 

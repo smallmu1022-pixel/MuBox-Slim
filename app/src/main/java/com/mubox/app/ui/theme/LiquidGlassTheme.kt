@@ -459,7 +459,7 @@ fun popupSurfaceColor(): Color {
 
 @Composable
 fun popupSurfaceBorderColor(): Color {
-    return MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    return MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
 }
 
 // AlertDialog containers only accept a colour, so they stay
