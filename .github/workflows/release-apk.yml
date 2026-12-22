@@ -102,7 +102,7 @@ jobs:
           set -euo pipefail
           # sing-ffi (upstream Makefile: go tool sing-ffi build experimental/libbox/ffi.json)
           # Keep MuBox slim tags instead of upstream ffi.json full feature tags.
-          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
+          jq '.build.tags = ["with_quic", "with_utls", "with_clash_api", "with_low_memory", "badlinkname", "tfogo_checklinkname0"]' experimental/libbox/ffi.json > /tmp/ffi.json
           mv /tmp/ffi.json experimental/libbox/ffi.json
           make lib_android TARGET=android/arm64 OUT=.
           mkdir -p ../app/libs
