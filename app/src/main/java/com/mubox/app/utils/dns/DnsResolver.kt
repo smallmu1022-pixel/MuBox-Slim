@@ -8,7 +8,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.selects.onAwait
 import kotlinx.coroutines.selects.select
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
