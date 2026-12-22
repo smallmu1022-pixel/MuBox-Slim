@@ -4,7 +4,7 @@
 
 **深度精简版：只留你真正用的协议，体积小三分之一。**
 
-[![最新版本](https://badgen.net/github/release/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
+[![最新版本](https://badgen.net/github/tag/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![本版下载](https://badgen.net/github/assets-dl/smallmu1022-pixel/MuBox-Slim?label=%E6%9C%AC%E7%89%88%E4%B8%8B%E8%BD%BD)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![Android](https://img.shields.io/badge/Android-16%2B-3DDC84?logo=android&logoColor=white)](https://github.com/smallmu1022-pixel/MuBox-Slim/releases)
 [![内核](https://img.shields.io/badge/%E5%86%85%E6%A0%B8-sing--box%201.15.0--beta.4-blue)](https://github.com/SagerNet/sing-box)
