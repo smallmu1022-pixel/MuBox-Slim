@@ -143,6 +143,11 @@ class StabilityBatteryPackTest {
         assertEquals("detour-sel-exit", plan?.groupTag)
         assertEquals("detour-auto-exit", plan?.autoTag)
         assertEquals("front-b", plan?.targetTag(currentTag = "front-a"))
+        // 出口自身失败信号也须映射到前置计划（v1.4.2 双记形态）。
+        val exitPlan = SingBoxService.resolveDetourSwitchPlan("exit", "exit", config)
+        assertEquals("detour-sel-exit", exitPlan?.groupTag)
+        assertTrue(exitPlan!!.isGroupFailure())
+        assertEquals("front-b", exitPlan.targetTag(currentTag = "front-a"))
     }
 
     @Test

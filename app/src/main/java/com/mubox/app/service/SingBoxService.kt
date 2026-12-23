@@ -872,8 +872,12 @@ class SingBoxService : VpnService() {
                     failedMember != null ->
                         DetourSwitchPlan(group.tag, members, failedMember, exitTag, autoGroup.tag)
                     UrlTestTagMatcher.normalizeTag(group.tag) == normalizedFailed ||
-                        UrlTestTagMatcher.normalizeTag(autoGroup.tag) == normalizedFailed ->
-                        DetourSwitchPlan(group.tag, members, failed, exitTag, autoGroup.tag)
+                        UrlTestTagMatcher.normalizeTag(autoGroup.tag) == normalizedFailed ||
+                        // v1.4.2 实测：同一故障一半信号记出口 tag、一半记
+                        // detour-auto 组 tag。出口自身失败若不映射到其前置
+                        // 计划，plan=null 静默不切。按组失败处理（排除当前前置）。
+                        UrlTestTagMatcher.normalizeTag(exitTag) == normalizedFailed ->
+                        DetourSwitchPlan(group.tag, members, autoGroup.tag, exitTag, autoGroup.tag)
                     else -> null
                 }
             }
