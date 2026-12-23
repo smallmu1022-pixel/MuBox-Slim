@@ -117,13 +117,17 @@ class ChainProxyDetourValidationTest {
         )
         val tags = expanded.map { it.tag }
         assertEquals(
-            listOf("PROXY", "detour-auto-exit", "exit", "node-a", "node-b", "direct"),
+            listOf("PROXY", "detour-auto-exit", "detour-sel-exit", "exit", "node-a", "node-b", "direct"),
             tags
         )
         val group = expanded.first { it.tag == "detour-auto-exit" }
         assertEquals("urltest", group.type)
         assertEquals(listOf("node-a", "node-b"), group.outbounds)
-        assertEquals("detour-auto-exit", expanded.first { it.tag == "exit" }.detour)
+        assertEquals("detour-sel-exit", expanded.first { it.tag == "exit" }.detour)
+        val selector = expanded.first { it.tag == "detour-sel-exit" }
+        assertEquals("selector", selector.type)
+        assertEquals(listOf("detour-auto-exit", "node-a", "node-b"), selector.outbounds)
+        assertEquals("detour-auto-exit", selector.default)
         assertNull(expanded.first { it.tag == "exit" }.detours)
     }
 
@@ -162,11 +166,11 @@ class ChainProxyDetourValidationTest {
             if (profileId == "profile-a") source else null
         }
         assertEquals(
-            listOf("node-a", "node-b", "detour-auto-exit", "exit"),
+            listOf("node-a", "node-b", "detour-auto-exit", "detour-sel-exit", "exit"),
             resolution.outbounds.map { it.tag }
         )
         assertEquals(
-            "detour-auto-exit",
+            "detour-sel-exit",
             resolution.outbounds.first { it.tag == "exit" }.detour
         )
         assertEquals(

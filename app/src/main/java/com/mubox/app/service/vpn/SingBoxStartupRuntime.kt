@@ -507,7 +507,11 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
     errorKinds: Set<TransportErrorKind> = emptySet()
 ) {
     val errorField = HealthSignalAggregator.formatErrorKinds(errorKinds)
-    val currentFront = commandManager.getSelectedOutbound(plan.groupTag)
+    val selectorSelected = commandManager.getSelectedOutbound(plan.groupTag)
+    val currentFront = if (plan.autoTag.isNotBlank() &&
+        UrlTestTagMatcher.normalizeTag(selectorSelected.orEmpty()) ==
+        UrlTestTagMatcher.normalizeTag(plan.autoTag)
+    ) commandManager.getSelectedOutbound(plan.autoTag) else selectorSelected
     // 组本身失败（前置域名解析超时）时当前前置正是故障前置，不能以
     // already_switched 跳过；只有失败的是具体成员且当前已是另一成员
     // 才说明内核 urltest 已真切换。
@@ -568,12 +572,28 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                     SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS
             )
             when (result) {
-                is SelectorManager.SwitchResult.Success ->
+                is SelectorManager.SwitchResult.Success -> {
                     LogRepository.getInstance().addAlwaysLog(
                         "INFO recovery detour_front_switched group=${plan.groupTag} " +
                             "failed=${plan.failedTag} target=$target failures=$failureCount " +
                             "error=$errorField note=existing_connections_keep_old_front"
                     )
+                    // 钉住好前置 10m 后回 urltest auto 重新优选，
+                    // 避免永久失去自动低延迟切换。
+                    if (plan.autoTag.isNotBlank()) {
+                        delay(10 * 60_000L)
+                        val back = SelectorManager.switchNode(
+                            plan.groupTag, plan.autoTag,
+                            listOf(plan.autoTag) + plan.memberTags,
+                            confirmationTimeoutMs =
+                                SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS
+                        )
+                        LogRepository.getInstance().addAlwaysLog(
+                            "INFO recovery detour_front_returned_auto group=${plan.groupTag} " +
+                                "auto=${plan.autoTag} result=${back.javaClass.simpleName}"
+                        )
+                    }
+                }
                 is SelectorManager.SwitchResult.NeedRestart -> {
                     // 失败回滚冷却到 10s：下一次失败信号即可重试，
                     // 不等内核 10m urltest（仍作兜底）。
@@ -1128,16 +1148,9 @@ internal fun SingBoxService.scheduleFrontDomainWarmup(reason: String) {
                     "WARN recovery front_warmup_switch group=${group.tag} " +
                         "failed=$current target=$target reason=$reason"
                 )
-                attemptDetourFrontSwitch(
-                    SingBoxService.Companion.DetourSwitchPlan(
-                        group.tag,
-                        members,
-                        current,
-                        exitTag = outbounds.firstOrNull { it.detour == group.tag }
-                            ?.tag.orEmpty()
-                    ),
-                    failureCount = 1
-                )
+                val plan = SingBoxService.resolveDetourSwitchPlan(current, null, config)
+                    ?: continue
+                attemptDetourFrontSwitch(plan, failureCount = 1)
             }
         }.onFailure { e ->
             Log.w(SingBoxService.TAG, "front warmup failed reason=$reason", e)

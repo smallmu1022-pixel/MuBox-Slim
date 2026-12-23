@@ -809,7 +809,8 @@ class SingBoxService : VpnService() {
             // 主出口 concrete tag：失败通知统一以出口为 key
             // （main:<exitTag>），出口失败与 detour-auto 组失败
             // 同一故障只通知一次，不再 failed=group/出口双通知。
-            val exitTag: String = ""
+            val exitTag: String = "",
+            val autoTag: String = ""
         ) {
             /**
              * 下一个可尝试前置：第一个既非失败成员、也非当前成员者。
@@ -849,8 +850,19 @@ class SingBoxService : VpnService() {
                     UrlTestTagMatcher.normalizeTag(it.tag) ==
                         UrlTestTagMatcher.normalizeTag(detourTag)
                 } ?: return null
-                if (group.type.trim().lowercase() !in setOf("urltest", "url-test")) return null
-                val members = group.outbounds.orEmpty()
+                val groupType = group.type.trim().lowercase()
+                // 新结构 selector(detour-auto urltest + members)：切
+                // selector；旧结构 urltest 直连仅兼容识别成员。
+                val autoGroup = if (groupType == "selector") {
+                    group.outbounds.orEmpty().firstNotNullOfOrNull { ref ->
+                        config.outbounds.orEmpty().firstOrNull {
+                            UrlTestTagMatcher.normalizeTag(it.tag) ==
+                                UrlTestTagMatcher.normalizeTag(ref) &&
+                                it.type.trim().lowercase() in setOf("urltest", "url-test")
+                        }
+                    } ?: return null
+                } else if (groupType in setOf("urltest", "url-test")) group else return null
+                val members = autoGroup.outbounds.orEmpty()
                     .map { it.trim() }.filter { it.isNotBlank() }.distinct()
                 if (members.size < 2) return null
                 val failedMember = members.firstOrNull { member ->
@@ -858,9 +870,10 @@ class SingBoxService : VpnService() {
                 }
                 return when {
                     failedMember != null ->
-                        DetourSwitchPlan(group.tag, members, failedMember, exitTag)
-                    UrlTestTagMatcher.normalizeTag(group.tag) == normalizedFailed ->
-                        DetourSwitchPlan(group.tag, members, failed, exitTag)
+                        DetourSwitchPlan(group.tag, members, failedMember, exitTag, autoGroup.tag)
+                    UrlTestTagMatcher.normalizeTag(group.tag) == normalizedFailed ||
+                        UrlTestTagMatcher.normalizeTag(autoGroup.tag) == normalizedFailed ->
+                        DetourSwitchPlan(group.tag, members, failed, exitTag, autoGroup.tag)
                     else -> null
                 }
             }
