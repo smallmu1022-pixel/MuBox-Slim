@@ -463,7 +463,7 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
     // detour-auto 前置失败：先尝试切到另一前置成员，不关连接、不
     // quarantine、不发单节点异常通知。selectOutbound 对 urltest 组未必
     // 被内核接受，以 GROUP 选中变化 ack 为准（switchNode 内部确认）；
-    // 切换失败/超时才落主节点失败通知（去抖），内核 5m urltest 兜底。
+    // 切换失败/超时才落主节点失败通知（去抖），内核 10m urltest 兜底。
     val detourPlan = SingBoxService.resolveDetourSwitchPlan(
         failureTag, currentProxyTag, runningConfig
     )
@@ -576,7 +576,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                     )
                 is SelectorManager.SwitchResult.NeedRestart -> {
                     // 失败回滚冷却到 10s：下一次失败信号即可重试，
-                    // 不等内核 5m urltest（仍作兜底）。
+                    // 不等内核 10m urltest（仍作兜底）。
                     synchronized(detourFrontSwitchNextAllowedAtMs) {
                         detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
                             SingBoxService.detourSwitchFailureNextAllowedAtMs(
@@ -588,7 +588,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                             "failed=${plan.failedTag} target=$target reason=${result.reason} " +
                             "error=$errorField " +
                             "retry_in_ms=${SingBoxService.DETOUR_FRONT_SWITCH_FAILURE_RETRY_MS} " +
-                            "fallback=kernel_urltest_5m"
+                            "fallback=kernel_urltest_10m"
                     )
                     // 通知 key 统一出口：与出口自身失败同 key 去抖，
                     // 同一故障不双通知（无 exitTag 的预热路径退回

@@ -580,7 +580,7 @@ class SingBoxService : VpnService() {
         internal const val SINGLE_NODE_ROUTE_FAILURE_NOTIFICATION_DEBOUNCE_MS = 60_000L
 
         // detour 前置切换尝试冷却（成功/尝试后）；失败回滚为短冷却，
-        // 不必等内核 5m urltest 才有下一次机会。
+        // 不必等内核 10m urltest 才有下一次机会。
         internal const val DETOUR_FRONT_SWITCH_COOLDOWN_MS = 60_000L
         internal const val DETOUR_FRONT_SWITCH_FAILURE_RETRY_MS = 10_000L
 
