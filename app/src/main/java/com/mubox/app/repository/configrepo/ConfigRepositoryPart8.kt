@@ -36,6 +36,15 @@ internal fun buildDetourAutoGroupTag(ownerTag: String, existingTags: Set<String>
     return "$base-$index"
 }
 
+/** detour selector tag：selectOutbound 只能切 selector，不能切 urltest。 */
+internal fun buildDetourSelectorTag(ownerTag: String, existingTags: Set<String>): String {
+    val base = "detour-sel-$ownerTag"
+    if (base !in existingTags) return base
+    var index = 2
+    while ("$base-$index" in existingTags) index++
+    return "$base-$index"
+}
+
 /**
  * 把多选前置代理展开为 detour-auto urltest 组，并把组插到 owner 之前。
  *
@@ -95,7 +104,12 @@ internal fun expandDetourAutoGroups(
             else -> {
                 val groupTag = buildDetourAutoGroupTag(outbound.tag, detourGroupTags)
                 detourGroupTags.add(groupTag)
-                // 组先于 owner 入列（拓扑序），见函数注释。
+                val selectorTag = buildDetourSelectorTag(outbound.tag, detourGroupTags)
+                detourGroupTags.add(selectorTag)
+                // 拓扑序：urltest -> selector -> owner。selector 默认指
+                // urltest 自动优选；故障时 App 用 selectOutbound 切
+                // selector 到具体好前置（urltest 本身不可 select，
+                // 内核报 outbound is not a selector），10m 后回 auto。
                 result.add(
                     Outbound(
                         type = "urltest",
@@ -104,12 +118,19 @@ internal fun expandDetourAutoGroups(
                         url = groupUrl(),
                         interval = DETOUR_AUTO_TEST_INTERVAL,
                         tolerance = ROUTE_GROUP_AUTO_TEST_TOLERANCE,
-                        // 存量连接不打断（与 Statics1 同口径）：切换只对新
-                        // 拨号生效，旧连接钉死旧前置直到自然关闭。
                         interruptExistConnections = false
                     )
                 )
-                result.add(outbound.copy(detour = groupTag, detours = null))
+                result.add(
+                    Outbound(
+                        type = "selector",
+                        tag = selectorTag,
+                        outbounds = listOf(groupTag) + memberTags,
+                        default = groupTag,
+                        interruptExistConnections = false
+                    )
+                )
+                result.add(outbound.copy(detour = selectorTag, detours = null))
             }
         }
     }

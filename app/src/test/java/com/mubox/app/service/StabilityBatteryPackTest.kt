@@ -132,6 +132,20 @@ class StabilityBatteryPackTest {
     }
 
     @Test
+    fun nestedSelectorPlanSwitchesSelectorNotUrltest() {
+        val base = chainConfig("detour-sel-exit")
+        val config = base.copy(outbounds = base.outbounds.orEmpty() + Outbound(
+            type = "selector", tag = "detour-sel-exit",
+            outbounds = listOf("detour-auto-exit", "front-a", "front-b"),
+            default = "detour-auto-exit"
+        ))
+        val plan = SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", "exit", config)
+        assertEquals("detour-sel-exit", plan?.groupTag)
+        assertEquals("detour-auto-exit", plan?.autoTag)
+        assertEquals("front-b", plan?.targetTag(currentTag = "front-a"))
+    }
+
+    @Test
     fun singleDetourFailureIsMainPathWithoutSwitchPlan() {
         val config = chainConfig("front-a")
         assertTrue(
