@@ -843,26 +843,52 @@ class SingBoxService : VpnService() {
             config: SingBoxConfig
         ): DetourSwitchPlan? {
             val failed = failureTag.trim().takeIf { it.isNotBlank() } ?: return null
-            val current = currentProxyTag?.trim()?.takeIf { it.isNotBlank() } ?: return null
-            val byTag = config.outbounds.orEmpty().associateBy { it.tag }
-            val exitTag = resolveConcreteOutboundTag(current, config) ?: return null
-            val detourTag = byTag[exitTag]?.detour?.trim()?.takeIf { it.isNotBlank() } ?: return null
-            val group = byTag[detourTag] ?: return null
-            if (group.type.trim().lowercase() !in setOf("urltest", "url-test")) return null
-            val members = group.outbounds.orEmpty()
-                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
-            if (members.size < 2) return null
             val normalizedFailed = UrlTestTagMatcher.normalizeTag(failed)
-            val failedMember = members.firstOrNull { member ->
-                UrlTestTagMatcher.normalizeTag(member) == normalizedFailed
+            fun planFor(exitTag: String, detourTag: String): DetourSwitchPlan? {
+                val group = config.outbounds.orEmpty().firstOrNull {
+                    UrlTestTagMatcher.normalizeTag(it.tag) ==
+                        UrlTestTagMatcher.normalizeTag(detourTag)
+                } ?: return null
+                if (group.type.trim().lowercase() !in setOf("urltest", "url-test")) return null
+                val members = group.outbounds.orEmpty()
+                    .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                if (members.size < 2) return null
+                val failedMember = members.firstOrNull { member ->
+                    UrlTestTagMatcher.normalizeTag(member) == normalizedFailed
+                }
+                return when {
+                    failedMember != null ->
+                        DetourSwitchPlan(group.tag, members, failedMember, exitTag)
+                    UrlTestTagMatcher.normalizeTag(group.tag) == normalizedFailed ->
+                        DetourSwitchPlan(group.tag, members, failed, exitTag)
+                    else -> null
+                }
             }
-            return when {
-                failedMember != null ->
-                    DetourSwitchPlan(detourTag, members, failedMember, exitTag)
-                UrlTestTagMatcher.normalizeTag(detourTag) == normalizedFailed ->
-                    DetourSwitchPlan(detourTag, members, failed, exitTag)
-                else -> null
+            // 主路径：当前选中出口的 detour 组。
+            val current = currentProxyTag?.trim()?.takeIf { it.isNotBlank() }
+            if (current != null) {
+                val exitTag = resolveConcreteOutboundTag(current, config)
+                val detourTag = config.outbounds.orEmpty().firstOrNull {
+                    UrlTestTagMatcher.normalizeTag(it.tag) ==
+                        UrlTestTagMatcher.normalizeTag(exitTag.orEmpty())
+                }?.detour?.trim()?.takeIf { it.isNotBlank() }
+                if (exitTag != null && detourTag != null) {
+                    planFor(exitTag, detourTag)?.let { return it }
+                }
             }
+            // 兜底（debug-588 实测）：GROUP 推送滞后/心跳重连清表后
+            // currentProxyTag 为空或仍是旧出口，旧实现直接 return null
+            // 且无日志，active_probe_failed 后从不切前置。失败 tag 本身
+            // 已能定位配置：组失败找 detour 指向该组的出口；成员失败只在
+            // 唯一 detour-auto 组包含它时采用，避免误切其它链。
+            val candidates = config.outbounds.orEmpty().mapNotNull { outbound ->
+                val detour = outbound.detour?.trim()?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                planFor(outbound.tag, detour)
+            }.distinctBy { UrlTestTagMatcher.normalizeTag(it.groupTag) }
+            val groupFailure = candidates.firstOrNull { it.isGroupFailure() }
+            if (groupFailure != null) return groupFailure
+            return candidates.singleOrNull()
         }
 
         /** 主路径全部 tag：出口 concrete + detour 链递归（组展开成员）。 */

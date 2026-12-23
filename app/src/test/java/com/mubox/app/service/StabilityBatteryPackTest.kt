@@ -117,6 +117,21 @@ class StabilityBatteryPackTest {
     }
 
     @Test
+    fun detourPlanFallsBackToConfigWhenCurrentSelectionStaleOrMissing() {
+        val config = chainConfig("detour-auto-exit")
+        // debug-588: GROUP 滞后/心跳重连清表后 current 为空或旧节点，
+        // 组失败仍须从配置推出计划并真切换（排除当前前置）。
+        val noCurrent = SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", null, config)
+        assertEquals("detour-auto-exit", noCurrent?.groupTag)
+        assertEquals("front-b", noCurrent?.targetTag(currentTag = "front-a"))
+        val stale = SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", "other-node", config)
+        assertEquals("exit", stale?.exitTag)
+        val member = SingBoxService.resolveDetourSwitchPlan("front-a", null, config)
+        assertEquals("front-b", member?.targetTag())
+        assertNull(SingBoxService.resolveDetourSwitchPlan("other-node", null, config))
+    }
+
+    @Test
     fun singleDetourFailureIsMainPathWithoutSwitchPlan() {
         val config = chainConfig("front-a")
         assertTrue(

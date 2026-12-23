@@ -125,6 +125,36 @@ class DashboardViewModelStateResolutionTest {
     }
 
     @Test
+    fun foregroundReturnWithPersistedActiveNeverShowsFakeIdle() {
+        // 10:14 实测：进程重建/IPC 未绑定 state 默认 STOPPED，
+        // persisted active 证明在跑 -> Connecting 校准，不假 Idle。
+        assertEquals(
+            ConnectionState.Connecting,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.STOPPED,
+                ipcBound = false,
+                persistedActive = true
+            )
+        )
+        assertEquals(
+            ConnectionState.Idle,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.STOPPED,
+                ipcBound = true,
+                persistedActive = true
+            )
+        )
+        assertEquals(
+            ConnectionState.Connecting,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.RUNNING,
+                ipcBound = false,
+                persistedActive = true
+            )
+        )
+    }
+
+    @Test
     fun onlyTrustedServiceStateCanShowRunningUi() {
         assertEquals(
             ConnectionState.Connecting,

@@ -436,6 +436,7 @@ internal fun SingBoxService.handleKernelLogForHealthSignal(message: String) {
 }
 
 internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
+  try {
     val failureTag = signal.outboundTag?.trim().orEmpty()
     val runningConfig = loadLastRunningConfig()
     val currentProxyTag = resolveCurrentProxyOutboundTag()
@@ -443,6 +444,11 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         SingBoxService.isDirectOutboundFailure(failureTag, it)
     } == true
     if (failureTag.isBlank() || runningConfig == null) {
+        LogRepository.getInstance().addAlwaysLog(
+            "WARN recovery detour_front_switch_skipped failed=$failureTag " +
+                "selected=${currentProxyTag.orEmpty()} failures=${signal.failureCount} " +
+                "reason=${if (failureTag.isBlank()) "blank_failure_tag" else "no_running_config"}"
+        )
         notifyMainNodeFailureIfNeeded(currentProxyTag ?: failureTag)
         return
     }
@@ -466,6 +472,11 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         return
     }
     if (SingBoxService.shouldRecoverMainOutboundFailure(failureTag, currentProxyTag, runningConfig)) {
+        LogRepository.getInstance().addAlwaysLog(
+            "WARN recovery detour_front_switch_skipped failed=$failureTag " +
+                "selected=${currentProxyTag.orEmpty()} failures=${signal.failureCount} " +
+                "reason=no_detour_plan"
+        )
         // 出口本身或单选前置（无组可切）失败：主路径处置，不关连接。
         notifyMainNodeFailureIfNeeded(currentProxyTag ?: failureTag)
         return
@@ -481,6 +492,13 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         "WARN recovery app_route_failure outbound=$failureTag selected=${currentProxyTag.orEmpty()} " +
             "guard=$guardTriggered scope=failed_outbound_only"
     )
+  } catch (error: Exception) {
+    // 入口异常绝不静默吞：日志是真机判定切换是否触发的唯一依据。
+    LogRepository.getInstance().addAlwaysLog(
+        "WARN recovery detour_front_switch_failed failed=${signal.outboundTag.orEmpty()} " +
+            "reason=exception:${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}"
+    )
+  }
 }
 
 internal fun SingBoxService.attemptDetourFrontSwitch(
