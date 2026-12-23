@@ -438,6 +438,9 @@ internal fun SingBoxService.handleKernelLogForHealthSignal(message: String) {
 internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
   try {
     val failureTag = signal.outboundTag?.trim().orEmpty()
+    LogRepository.getInstance().addAlwaysLog(
+        "INFO recovery detour_front_switch_entry failed=$failureTag failures=${signal.failureCount}"
+    )
     val runningConfig = loadLastRunningConfig()
     val currentProxyTag = resolveCurrentProxyOutboundTag()
     val isDirectOutboundFailure = runningConfig?.let {

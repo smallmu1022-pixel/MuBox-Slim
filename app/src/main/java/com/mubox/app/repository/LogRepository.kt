@@ -637,7 +637,10 @@ class LogRepository private constructor() {
                 line.contains(" resource_exhausted ") ||
                 line.contains(" recovery same_node ") ||
                 line.contains("diagnosis=remote_dns_timeout") ||
-                line.contains("diagnosis=active_probe_failed")
+                line.contains("diagnosis=active_probe_failed") ||
+                line.contains("detour_front_") ||
+                line.contains(" recovery app_route_failure") ||
+                line.contains(" recovery direct_outbound_failure")
         }
     }
 
