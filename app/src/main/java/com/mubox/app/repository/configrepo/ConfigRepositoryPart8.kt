@@ -66,20 +66,30 @@ internal fun expandDetourAutoGroups(
         }
         if (refs.size == 1) {
             val mappedDetourTag = nodeTagResolver(refs.single())
-            result.add(outbound.copy(detour = mappedDetourTag ?: refs.single(), detours = null))
+            // 失效前置引用（订阅更新后指纹变化等）不阻断整份配置：
+            // 清除该前置并记日志，节点本身仍可用；用户重选前置即可恢复链式。
+            if (mappedDetourTag == null) {
+                LogRepository.getInstance().addAlwaysLog(
+                    "WARN [CFG] stale_detour_ref_cleared outbound=${outbound.tag} ref=${refs.single().take(8)}"
+                )
+            }
+            result.add(outbound.copy(detour = mappedDetourTag, detours = null))
             continue
         }
         // 多选：全部引用必须可解析（订阅更新改名/删节点时明确报错，不静默丢弃），
         // 展开为 urltest 组自动优选最低延迟，出口 detour 指向该组。
-        val memberTags = refs.map { ref ->
-            nodeTagResolver(ref) ?: throw IllegalStateException(
-                "运行出站「${outbound.tag}」的前置代理「$ref」不存在，请重新选择前置代理"
-            )
+        val memberTags = refs.mapNotNull { ref ->
+            nodeTagResolver(ref).also { resolved ->
+                if (resolved == null) {
+                    LogRepository.getInstance().addAlwaysLog(
+                        "WARN [CFG] stale_detour_ref_cleared outbound=${outbound.tag} ref=${ref.take(8)}"
+                    )
+                }
+            }
         }.filter { it != outbound.tag }.distinct()
         when {
-            memberTags.isEmpty() -> throw IllegalStateException(
-                "运行出站「${outbound.tag}」的前置代理形成自引用，请重新选择前置代理"
-            )
+            memberTags.isEmpty() ->
+                result.add(outbound.copy(detour = null, detours = null))
             memberTags.size == 1 ->
                 result.add(outbound.copy(detour = memberTags.single(), detours = null))
             else -> {

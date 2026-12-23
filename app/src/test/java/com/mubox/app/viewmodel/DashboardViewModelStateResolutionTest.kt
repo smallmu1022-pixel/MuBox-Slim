@@ -125,6 +125,36 @@ class DashboardViewModelStateResolutionTest {
     }
 
     @Test
+    fun foregroundReturnWithPersistedActiveNeverShowsFakeIdle() {
+        // 10:14 实测：进程重建/IPC 未绑定 state 默认 STOPPED，
+        // persisted active 证明在跑 -> Connecting 校准，不假 Idle。
+        assertEquals(
+            ConnectionState.Connecting,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.STOPPED,
+                ipcBound = false,
+                persistedActive = true
+            )
+        )
+        assertEquals(
+            ConnectionState.Idle,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.STOPPED,
+                ipcBound = true,
+                persistedActive = true
+            )
+        )
+        assertEquals(
+            ConnectionState.Connecting,
+            resolveTrustedDashboardConnectionState(
+                serviceState = ServiceState.RUNNING,
+                ipcBound = false,
+                persistedActive = true
+            )
+        )
+    }
+
+    @Test
     fun onlyTrustedServiceStateCanShowRunningUi() {
         assertEquals(
             ConnectionState.Connecting,
@@ -543,5 +573,106 @@ class DashboardViewModelStateResolutionTest {
         val screen = File("src/main/java/com/mubox/app/ui/screens/DashboardScreen.kt")
             .readText(Charsets.UTF_8)
         assertTrue(screen.contains("isConnected && !isSpeedStale"))
+    }
+
+    @Test
+    fun runningAndStartingNeverMapToIdleAcrossMatrix() {
+        val readinessCases = listOf(
+            DataPlaneReadinessSnapshot.stopped(),
+            DataPlaneReadinessSnapshot(status = DataPlaneStatus.RECOVERING),
+            DataPlaneReadinessSnapshot(status = DataPlaneStatus.FAILED_BLOCKED),
+            DataPlaneReadinessSnapshot(status = DataPlaneStatus.FAILED_UNPROTECTED)
+        )
+        for (serviceState in listOf(ServiceState.STARTING, ServiceState.RUNNING)) {
+            for (ipcBound in listOf(false, true)) {
+                for (mode in VpnStateStore.CoreMode.values()) {
+                    for (readiness in readinessCases) {
+                        val resolved = resolveTrustedDashboardConnectionState(
+                            serviceState = serviceState,
+                            ipcBound = ipcBound,
+                            readiness = readiness,
+                            mode = mode,
+                            apiLevel = 36,
+                            nowElapsedMs = 1_000L
+                        )
+                        assertTrue(
+                            "$serviceState ipcBound=$ipcBound mode=$mode " +
+                                "status=${readiness.status} must not be Idle",
+                            resolved != ConnectionState.Idle
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun runningWithoutIpcBindingIsConnectingEvenWhenModeNotSynced() {
+        // 回归：RUNNING + IPC 未绑定 + mode=NONE（未同步）曾落到 Idle，主页假未连接。
+        for (mode in VpnStateStore.CoreMode.values()) {
+            assertEquals(
+                ConnectionState.Connecting,
+                resolveTrustedDashboardConnectionState(
+                    serviceState = ServiceState.RUNNING,
+                    ipcBound = false,
+                    mode = mode
+                )
+            )
+            assertEquals(
+                ConnectionState.Connecting,
+                resolveTrustedDashboardConnectionState(
+                    serviceState = ServiceState.STARTING,
+                    ipcBound = false,
+                    mode = mode
+                )
+            )
+        }
+    }
+
+    @Test
+    fun stoppedIsIdleAndStoppingIsDisconnectingOrErrorAcrossMatrix() {
+        for (ipcBound in listOf(false, true)) {
+            for (mode in VpnStateStore.CoreMode.values()) {
+                assertEquals(
+                    ConnectionState.Idle,
+                    resolveTrustedDashboardConnectionState(
+                        serviceState = ServiceState.STOPPED,
+                        ipcBound = ipcBound,
+                        mode = mode
+                    )
+                )
+                assertEquals(
+                    ConnectionState.Disconnecting,
+                    resolveTrustedDashboardConnectionState(
+                        serviceState = ServiceState.STOPPING,
+                        ipcBound = ipcBound,
+                        mode = mode
+                    )
+                )
+                assertEquals(
+                    ConnectionState.Error,
+                    resolveTrustedDashboardConnectionState(
+                        serviceState = ServiceState.STOPPING,
+                        ipcBound = ipcBound,
+                        readiness = DataPlaneReadinessSnapshot(
+                            status = DataPlaneStatus.FAILED_UNPROTECTED
+                        ),
+                        mode = mode
+                    )
+                )
+                // RUNNING + IPC 绑定 + 数据面失败仍是 Error，不被 Connecting 吞掉。
+                assertEquals(
+                    ConnectionState.Error,
+                    resolveTrustedDashboardConnectionState(
+                        serviceState = ServiceState.RUNNING,
+                        ipcBound = true,
+                        readiness = DataPlaneReadinessSnapshot(
+                            status = DataPlaneStatus.FAILED_BLOCKED
+                        ),
+                        mode = mode
+                    )
+                )
+            }
+        }
     }
 }

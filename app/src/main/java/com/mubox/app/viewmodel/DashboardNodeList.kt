@@ -17,28 +17,34 @@ internal fun resolveTrustedDashboardConnectionState(
     readiness: DataPlaneReadinessSnapshot = DataPlaneReadinessSnapshot.stopped(),
     mode: VpnStateStore.CoreMode = VpnStateStore.CoreMode.NONE,
     apiLevel: Int = 0,
-    nowElapsedMs: Long = 0L
+    nowElapsedMs: Long = 0L,
+    persistedActive: Boolean = false
 ): ConnectionState {
     return when {
+        // STARTING/RUNNING 绝不映射 Idle：IPC 未绑定（冷起/重连）时服务可能已在跑，
+        // mode 尚未同步（NONE）也不能据此显示未连接，否则主页假 Idle 而服务在跑。
         serviceState == ServiceState.STARTING -> ConnectionState.Connecting
         serviceState == ServiceState.STOPPING && (
             readiness.status == DataPlaneStatus.FAILED_BLOCKED ||
                 readiness.status == DataPlaneStatus.FAILED_UNPROTECTED
             ) -> ConnectionState.Error
         serviceState == ServiceState.STOPPING -> ConnectionState.Disconnecting
+        // 前台返回/进程重建校准：IPC 未绑定时 state 还是默认 STOPPED，
+        // 但 persisted active 证明服务在跑，显示 Connecting 等同步，
+        // 不假 Idle（10:14 实测 state=Idle requested=Connected）。
+        serviceState == ServiceState.STOPPED && !ipcBound && persistedActive ->
+            ConnectionState.Connecting
         serviceState == ServiceState.STOPPED -> ConnectionState.Idle
-        else -> when {
-            !ipcBound -> if (mode != VpnStateStore.CoreMode.NONE) {
-                ConnectionState.Connecting
-            } else {
-                ConnectionState.Idle
-            }
+        serviceState == ServiceState.RUNNING -> when {
+            !ipcBound -> ConnectionState.Connecting
             readiness.status == DataPlaneStatus.FAILED_BLOCKED ||
                 readiness.status == DataPlaneStatus.FAILED_UNPROTECTED -> ConnectionState.Error
             readiness.isReady(serviceState, mode, ipcBound, apiLevel, nowElapsedMs) ->
                 ConnectionState.Connected
             else -> ConnectionState.Connecting
         }
+        // 未知/新增状态：宁可显示连接中等待同步，也不假报 Idle。
+        else -> ConnectionState.Connecting
     }
 }
 

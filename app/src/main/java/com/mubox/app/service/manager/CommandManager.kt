@@ -355,6 +355,10 @@ class CommandManager(
                             activeBaseClientTokens[BaseCommandChannel.GROUP] = groupToken
                             activeBaseClientTokens[BaseCommandChannel.CONNECTIONS] = connectionsToken
                             appliedBaseClientPowerSavingMode = target
+                            // 与引用 swap 同一临界区绑定热切换 client，
+                            // 不留 commandClient 已换、SelectorManager
+                            // 仍指旧 client 的窗口。
+                            SelectorManager.updateCommandClient(statusClient, this)
                             // 给新 STATUS client 一个完整心跳窗口：旧心跳可能已
                             // 接近超时，而省电间隔下首推最长 10s 后才到。
                             baseCommandHeartbeatAtMs[BaseCommandChannel.STATUS] =
@@ -369,7 +373,6 @@ class CommandManager(
                         attemptTarget = null
                         continue
                     }
-                    SelectorManager.updateCommandClient(statusClient)
                     oldClients.forEach { client ->
                         runCatching { client.disconnect() }
                             .onFailure { Log.w(TAG, "Failed to disconnect replaced base client", it) }
@@ -703,7 +706,7 @@ class CommandManager(
         }
         synchronized(runtimeAccess) {
             check(generation == activeCommandSessionGeneration) { "Control runtime changed after recovery" }
-            SelectorManager.updateCommandClient(commandClient)
+            SelectorManager.updateCommandClient(commandClient, this)
         }
         Log.i(TAG, "Control clients reconnected without restarting CommandServer")
         Unit
@@ -757,6 +760,10 @@ class CommandManager(
                 )
                 appliedBaseClientPowerSavingMode = powerSaving
                 activeBaseClientTokens.clear()
+                // 初始路径此前从未绑定，热切换（含 detour 前置自动
+                // 切换）恒 command_client_missing；与三路 client 安装
+                // 同一临界区绑定，owner=this 供 detach 精确解绑。
+                SelectorManager.updateCommandClient(statusClient, this)
             }
             // 建连期间省电标志若已翻转，安装的间隔与目标不一致，补一轮热替换。
             if (isPowerSavingMode != powerSaving) scheduleBaseClientRebuildForPowerSaving()
@@ -1078,6 +1085,10 @@ class CommandManager(
             activeBaseClientTokens.clear()
             groupSelectedOutbounds.clear()
             chainLabel = ""
+            // 只解绑本 manager 绑定的 client；新 runtime 已重绑时
+            // owner 对不上，不误清。stale generation 上面已早退，
+            // 不会走到这里。
+            SelectorManager.clearCommandClient(this)
             DetachedCommandRuntime(handle, supervisor, logReady)
         }
 

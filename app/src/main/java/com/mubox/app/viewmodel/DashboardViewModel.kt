@@ -156,7 +156,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val displaySettings = NodeDisplaySettings.getInstance(application)
 
     // Connection state
-    internal val _connectionState = MutableStateFlow(ConnectionState.Idle)
+    internal val _connectionState = MutableStateFlow(
+        if (runCatching { VpnStateStore.getActive() }.getOrDefault(false)) {
+            ConnectionState.Connecting
+        } else {
+            ConnectionState.Idle
+        }
+    )
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
     val dataPlaneReadiness: StateFlow<com.mubox.app.ipc.DataPlaneReadinessSnapshot> = SingBoxRemote.readiness
 
@@ -423,7 +429,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     readiness = SingBoxRemote.readiness.value,
                     mode = VpnStateStore.getMode(),
                     apiLevel = Build.VERSION.SDK_INT,
-                    nowElapsedMs = SystemClock.elapsedRealtime()
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    persistedActive = VpnStateStore.getActive()
                 )
                 setConnectionState(trustedInitialState)
             }
@@ -612,7 +619,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             readiness = SingBoxRemote.readiness.value,
             mode = VpnStateStore.getMode(),
             apiLevel = Build.VERSION.SDK_INT,
-            nowElapsedMs = SystemClock.elapsedRealtime()
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            persistedActive = VpnStateStore.getActive()
         )
     }
 
@@ -793,8 +801,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 Log.i(TAG, "refreshState Phase 2: state=$state, bound=true, retries=$retries")
                 setConnectionState(resolveDashboardConnectionState(state))
             } else {
-                Log.w(TAG, "refreshState Phase 2: IPC not bound, showing idle until real service state arrives")
-                setConnectionState(ConnectionState.Idle)
+                Log.w(TAG, "refreshState Phase 2: IPC not bound, calibrating from persisted state")
+                // 未绑定不等于已停止：persisted active 时保持 Connecting
+                // 等 collector 同步，绝不翻假 Idle。
+                setConnectionState(
+                    resolveDashboardConnectionState(SingBoxRemote.state.value)
+                )
             }
         }
     }

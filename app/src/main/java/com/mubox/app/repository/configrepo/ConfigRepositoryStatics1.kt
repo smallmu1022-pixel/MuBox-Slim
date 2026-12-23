@@ -420,10 +420,10 @@ internal fun ConfigRepository.Companion.buildOutboundServerAddressStrategyLog(
 
 internal val ROUTE_GROUP_AUTO_TEST_INTERVAL = "30m"
 
-// detour-auto 前置组单独 5m：前置失败时内核 urltest 能在数分钟内自愈切换
+// detour-auto 前置组单独 10m（省电，刘 2026-12-23 定）：前置失败时内核 urltest 能自愈切换
 // （健康信号触发的主动切换是第一道，见 handleActiveOutboundFailure）；
 // 路由组仍 30m。Part8 与 Statics1 两条合成路径必须同用此常量。
-internal val DETOUR_AUTO_TEST_INTERVAL = "5m"
+internal val DETOUR_AUTO_TEST_INTERVAL = "10m"
 
 internal val ROUTE_GROUP_AUTO_TEST_TOLERANCE = 50
 

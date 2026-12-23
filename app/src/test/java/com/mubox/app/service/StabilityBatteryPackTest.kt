@@ -102,9 +102,10 @@ class StabilityBatteryPackTest {
         )
         val plan = SingBoxService.resolveDetourSwitchPlan("front-a", "exit", config)
         assertEquals("detour-auto-exit", plan?.groupTag)
+        assertEquals("exit", plan?.exitTag)
         assertEquals("front-b", plan?.targetTag())
         assertNull(SingBoxService.resolveDetourSwitchPlan("other-node", "exit", config))
-        assertEquals("5m", DETOUR_AUTO_TEST_INTERVAL)
+        assertEquals("10m", DETOUR_AUTO_TEST_INTERVAL)
         // 组本身失败（前置域名解析超时）：当前前置是故障前置，
         // 目标必须排除当前成员真切换，不能选回自己。
         val groupPlan =
@@ -116,12 +117,64 @@ class StabilityBatteryPackTest {
     }
 
     @Test
+    fun detourPlanFallsBackToConfigWhenCurrentSelectionStaleOrMissing() {
+        val config = chainConfig("detour-auto-exit")
+        // debug-588: GROUP 滞后/心跳重连清表后 current 为空或旧节点，
+        // 组失败仍须从配置推出计划并真切换（排除当前前置）。
+        val noCurrent = SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", null, config)
+        assertEquals("detour-auto-exit", noCurrent?.groupTag)
+        assertEquals("front-b", noCurrent?.targetTag(currentTag = "front-a"))
+        val stale = SingBoxService.resolveDetourSwitchPlan("detour-auto-exit", "other-node", config)
+        assertEquals("exit", stale?.exitTag)
+        val member = SingBoxService.resolveDetourSwitchPlan("front-a", null, config)
+        assertEquals("front-b", member?.targetTag())
+        assertNull(SingBoxService.resolveDetourSwitchPlan("other-node", null, config))
+    }
+
+    @Test
     fun singleDetourFailureIsMainPathWithoutSwitchPlan() {
         val config = chainConfig("front-a")
         assertTrue(
             SingBoxService.shouldRecoverMainOutboundFailure("front-a", "exit", config)
         )
         assertNull(SingBoxService.resolveDetourSwitchPlan("front-a", "exit", config))
+    }
+
+    @Test
+    fun detourSwitchCooldownAccountingAndFailureRollback() {
+        assertEquals(6_500L, SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS)
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(null, 1_000L))
+        val reserved = SingBoxService.detourSwitchAttemptNextAllowedAtMs(1_000L)
+        assertEquals(61_000L, reserved)
+        assertEquals(
+            30_000L,
+            SingBoxService.detourSwitchCooldownRemainingMs(reserved, 31_000L)
+        )
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(reserved, 61_000L))
+        // 失败回滚：10s 后可重试，不等 60s 冷却/10m urltest。
+        val rolledBack = SingBoxService.detourSwitchFailureNextAllowedAtMs(5_000L)
+        assertEquals(15_000L, rolledBack)
+        assertEquals(
+            10_000L,
+            SingBoxService.detourSwitchCooldownRemainingMs(rolledBack, 5_000L)
+        )
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(rolledBack, 15_000L))
+    }
+
+    @Test
+    fun detourSwitchUsesIndependentAccountingAndSplitSkipReasons() {
+        val startup = File(
+            "src/main/java/com/mubox/app/service/vpn/SingBoxStartupRuntime.kt"
+        ).readText()
+        val attempt = startup.substringAfter("internal fun SingBoxService.attemptDetourFrontSwitch(")
+            .substringBefore("internal fun SingBoxService.handleResourceExhaustionSignal")
+        assertTrue(attempt.contains("detourFrontSwitchNextAllowedAtMs"))
+        assertFalse(attempt.contains("singleNodeRouteFailureNotificationTimes"))
+        assertTrue(attempt.contains("reason=no_target"))
+        assertTrue(attempt.contains("reason=cooldown remaining_ms="))
+        assertTrue(attempt.contains("DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS"))
+        assertTrue(attempt.contains("error=\$errorField"))
+        assertTrue(attempt.contains("plan.exitTag.ifBlank { plan.failedTag }"))
     }
 
     // 3. 省电进入兜底

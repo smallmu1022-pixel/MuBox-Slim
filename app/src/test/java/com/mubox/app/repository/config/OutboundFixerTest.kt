@@ -51,6 +51,39 @@ class OutboundFixerTest {
     }
 
     @Test
+    fun runtimeJsonPreservesCustomHeaderAndUtlsFingerprint() {
+        // Item5：自定义 header + TLS 指纹必须穿过白名单重建进入运行时 JSON，
+        // 字段名与 sing-box 对齐：transport.headers / tls.utls.fingerprint。
+        val outbound = Outbound(
+            type = "vless",
+            tag = "headers-fp-node",
+            server = "example.com",
+            serverPort = 443,
+            uuid = "00000000-0000-0000-0000-000000000003",
+            tls = TlsConfig(
+                enabled = true,
+                serverName = "example.com",
+                utls = UtlsConfig(enabled = true, fingerprint = "firefox")
+            ),
+            transport = TransportConfig(
+                type = "ws",
+                path = "/ws",
+                headers = mapOf("X-Custom" to "custom-value")
+            )
+        )
+
+        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
+        assertNotNull(runtime)
+        val json = JsonParser.parseString(gson.toJson(runtime)).asJsonObject
+
+        val headers = json.getAsJsonObject("transport").getAsJsonObject("headers")
+        assertEquals("custom-value", headers.get("X-Custom").asString)
+        val utls = json.getAsJsonObject("tls").getAsJsonObject("utls")
+        assertTrue(utls.get("enabled").asBoolean)
+        assertEquals("firefox", utls.get("fingerprint").asString)
+    }
+
+    @Test
     fun testBuildForRuntimeRejectsRemovedNaiveWithH2Network() {
         val outbound = Outbound(
             type = "naive",

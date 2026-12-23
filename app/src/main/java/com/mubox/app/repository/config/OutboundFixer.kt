@@ -11,6 +11,7 @@ import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
 import com.mubox.app.model.V2RAY_XHTTP_TRANSPORT_TYPES
 import com.mubox.app.model.allHeaderValues
 import com.mubox.app.model.asHttpHeaderMap
+import com.mubox.app.repository.LogRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.utils.parser.NodeLinkParser
 
@@ -494,7 +495,7 @@ object OutboundFixer {
             Log.w(TAG, "Skipping outbound of removed protocol '${fixed.type}': ${fixed.tag}")
             return null
         }
-        return applyCommonDialFields(when (fixed.type) {
+        val runtime = applyCommonDialFields(when (fixed.type) {
             "selector" -> Outbound(
                 type = "selector",
                 tag = fixed.tag,
@@ -624,6 +625,25 @@ object OutboundFixer {
 
             else -> fixed
         }, fixed)
+        logCustomHeaderAndFingerprintMarker(runtime)
+        return runtime
+    }
+
+    /**
+     * Item5 核验标记：自定义 headers / TLS 指纹是否真进运行时配置，看这行。
+     * 只记 header 个数与 fp 值，绝不记 header 值（可能含 token）。
+     * ws 节点的个数含 fix() 补的 Host / User-Agent。
+     */
+    private fun logCustomHeaderAndFingerprintMarker(runtime: Outbound) {
+        val headerCount = runtime.transport?.headers?.size ?: runtime.headers?.size ?: 0
+        val fingerprint = runtime.tls?.utls?.fingerprint?.takeIf { it.isNotBlank() }
+        if (headerCount > 0 || fingerprint != null) {
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO [HeadersFp] tag=${runtime.tag} type=${runtime.type} " +
+                    "transport=${runtime.transport?.type ?: "(none)"} " +
+                    "headers=$headerCount fp=${fingerprint ?: "(none)"}"
+            )
+        }
     }
 
     internal fun buildRuntimeHysteriaOutbound(
