@@ -14,7 +14,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
 import java.net.Inet4Address
@@ -57,6 +56,12 @@ internal object LatencyProbe {
     // The core's per-proxy delay endpoint parses timeout as int16; stay below.
     const val MAX_CORE_TIMEOUT_MS = 30_000
 
+    private val CORE_DELAY_REGEX = Regex(""""delay"\s*:\s*(-?\d+)""")
+
+    /** Explicit `delay` field of a Clash API delay response; null when absent/invalid. */
+    internal fun parseCoreDelayMs(body: String): Long? =
+        CORE_DELAY_REGEX.find(body)?.groupValues?.get(1)?.toLongOrNull()
+
     private val baseClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
@@ -94,9 +99,10 @@ internal object LatencyProbe {
                 when {
                     response.isSuccessful -> {
                         // 200 但无合法 delay 是核心/API 协议问题，不是节点超时。
-                        val delay = body?.let {
-                            runCatching { JSONObject(it).optLong("delay", -1L) }.getOrNull()
-                        }
+                        // 不用 org.json：JVM 单测里它是 stub（optLong 恒返回 0，
+                        // 合法 delay 也会被误判超时）；且 {} 时 optLong 默认 -1
+                        // 会落入超时分支。正则只认显式 delay 字段，缺失即 unavailable。
+                        val delay = body?.let { parseCoreDelayMs(it) }
                         when {
                             delay == null -> {
                                 logWarn(
