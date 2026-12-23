@@ -626,6 +626,7 @@ class LogRepository private constructor() {
         internal fun isPreservedDiagnosticLine(line: String): Boolean {
             return line.contains(PRESERVED_DIAGNOSTIC_MARKER) ||
                 line.contains(LIFECYCLE_DIAGNOSTIC_MARKER) ||
+                line.contains("[HeadersFp]") ||
                 line.contains("[METERED_GUARD]") ||
                 line.contains("[CONNECTION_STORM]") ||
                 line.contains("[HOT_SWITCH]") ||

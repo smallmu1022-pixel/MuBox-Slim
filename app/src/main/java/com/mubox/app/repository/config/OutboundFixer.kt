@@ -639,7 +639,7 @@ object OutboundFixer {
         val fingerprint = runtime.tls?.utls?.fingerprint?.takeIf { it.isNotBlank() }
         if (headerCount > 0 || fingerprint != null) {
             LogRepository.getInstance().addAlwaysLog(
-                "[HeadersFp] tag=${runtime.tag} type=${runtime.type} " +
+                "INFO [HeadersFp] tag=${runtime.tag} type=${runtime.type} " +
                     "transport=${runtime.transport?.type ?: "(none)"} " +
                     "headers=$headerCount fp=${fingerprint ?: "(none)"}"
             )
