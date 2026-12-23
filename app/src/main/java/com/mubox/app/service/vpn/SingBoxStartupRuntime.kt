@@ -462,7 +462,7 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
         failureTag, currentProxyTag, runningConfig
     )
     if (detourPlan != null) {
-        attemptDetourFrontSwitch(detourPlan, signal.failureCount)
+        attemptDetourFrontSwitch(detourPlan, signal.failureCount, signal.errorKinds)
         return
     }
     if (SingBoxService.shouldRecoverMainOutboundFailure(failureTag, currentProxyTag, runningConfig)) {
@@ -485,8 +485,10 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
 
 internal fun SingBoxService.attemptDetourFrontSwitch(
     plan: SingBoxService.Companion.DetourSwitchPlan,
-    failureCount: Int
+    failureCount: Int,
+    errorKinds: Set<TransportErrorKind> = emptySet()
 ) {
+    val errorField = HealthSignalAggregator.formatErrorKinds(errorKinds)
     val currentFront = commandManager.getSelectedOutbound(plan.groupTag)
     // 组本身失败（前置域名解析超时）时当前前置正是故障前置，不能以
     // already_switched 跳过；只有失败的是具体成员且当前已是另一成员
@@ -502,43 +504,90 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         // 内核 urltest 已切到另一前置：不重复处置，等 GROUP 标签同步。
         LogRepository.getInstance().addAlwaysLog(
             "INFO recovery detour_front_already_switched group=${plan.groupTag} " +
-                "failed=${plan.failedTag} current=$currentFront failures=$failureCount"
+                "failed=${plan.failedTag} current=$currentFront failures=$failureCount " +
+                "error=$errorField"
         )
         return
     }
     val target = plan.targetTag(currentFront)
-    val cooldownKey = "detour-switch:${plan.groupTag}"
-    val now = SystemClock.elapsedRealtime()
-    if (target == null ||
-        !SingBoxService.shouldNotifySingleNodeRouteFailure(
-            cooldownKey,
-            singleNodeRouteFailureNotificationTimes[cooldownKey] ?: 0L,
-            now
-        )
-    ) {
+    if (target == null) {
         LogRepository.getInstance().addAlwaysLog(
             "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
-                "failed=${plan.failedTag} target=${target.orEmpty()} failures=$failureCount"
+                "failed=${plan.failedTag} target= failures=$failureCount " +
+                "error=$errorField reason=no_target"
         )
         return
     }
-    singleNodeRouteFailureNotificationTimes[cooldownKey] = now
+    // 独立记账表（不借通知去抖表）：检查+预留在同一临界区，
+    // 并发信号只放行一次尝试。预留完整冷却，失败再回滚短冷却。
+    val now = SystemClock.elapsedRealtime()
+    val remainingMs = synchronized(detourFrontSwitchNextAllowedAtMs) {
+        val remaining = SingBoxService.detourSwitchCooldownRemainingMs(
+            detourFrontSwitchNextAllowedAtMs[plan.groupTag],
+            now
+        )
+        if (remaining == 0L) {
+            detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
+                SingBoxService.detourSwitchAttemptNextAllowedAtMs(now)
+        }
+        remaining
+    }
+    if (remainingMs > 0L) {
+        LogRepository.getInstance().addAlwaysLog(
+            "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
+                "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                "error=$errorField reason=cooldown remaining_ms=$remainingMs"
+        )
+        return
+    }
     serviceScope.launch {
-        val result = SelectorManager.switchNode(plan.groupTag, target, plan.memberTags)
-        when (result) {
-            is SelectorManager.SwitchResult.Success -> LogRepository.getInstance().addAlwaysLog(
-                "INFO recovery detour_front_switched group=${plan.groupTag} " +
-                    "failed=${plan.failedTag} target=$target failures=$failureCount " +
-                    "note=existing_connections_keep_old_front"
+        try {
+            val result = SelectorManager.switchNode(
+                plan.groupTag,
+                target,
+                plan.memberTags,
+                confirmationTimeoutMs =
+                    SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS
             )
-            is SelectorManager.SwitchResult.NeedRestart -> {
-                LogRepository.getInstance().addAlwaysLog(
-                    "WARN recovery detour_front_switch_failed group=${plan.groupTag} " +
-                        "failed=${plan.failedTag} target=$target reason=${result.reason} " +
-                        "fallback=kernel_urltest_5m"
-                )
-                notifyMainNodeFailureIfNeeded(plan.failedTag)
+            when (result) {
+                is SelectorManager.SwitchResult.Success ->
+                    LogRepository.getInstance().addAlwaysLog(
+                        "INFO recovery detour_front_switched group=${plan.groupTag} " +
+                            "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                            "error=$errorField note=existing_connections_keep_old_front"
+                    )
+                is SelectorManager.SwitchResult.NeedRestart -> {
+                    // 失败回滚冷却到 10s：下一次失败信号即可重试，
+                    // 不等内核 5m urltest（仍作兜底）。
+                    synchronized(detourFrontSwitchNextAllowedAtMs) {
+                        detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
+                            SingBoxService.detourSwitchFailureNextAllowedAtMs(
+                                SystemClock.elapsedRealtime()
+                            )
+                    }
+                    LogRepository.getInstance().addAlwaysLog(
+                        "WARN recovery detour_front_switch_failed group=${plan.groupTag} " +
+                            "failed=${plan.failedTag} target=$target reason=${result.reason} " +
+                            "error=$errorField " +
+                            "retry_in_ms=${SingBoxService.DETOUR_FRONT_SWITCH_FAILURE_RETRY_MS} " +
+                            "fallback=kernel_urltest_5m"
+                    )
+                    // 通知 key 统一出口：与出口自身失败同 key 去抖，
+                    // 同一故障不双通知（无 exitTag 的预热路径退回
+                    // failedTag）。
+                    notifyMainNodeFailureIfNeeded(
+                        plan.exitTag.ifBlank { plan.failedTag }
+                    )
+                }
             }
+        } catch (error: CancellationException) {
+            synchronized(detourFrontSwitchNextAllowedAtMs) {
+                detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
+                    SingBoxService.detourSwitchFailureNextAllowedAtMs(
+                        SystemClock.elapsedRealtime()
+                    )
+            }
+            throw error
         }
     }
 }
@@ -1062,7 +1111,13 @@ internal fun SingBoxService.scheduleFrontDomainWarmup(reason: String) {
                         "failed=$current target=$target reason=$reason"
                 )
                 attemptDetourFrontSwitch(
-                    SingBoxService.Companion.DetourSwitchPlan(group.tag, members, current),
+                    SingBoxService.Companion.DetourSwitchPlan(
+                        group.tag,
+                        members,
+                        current,
+                        exitTag = outbounds.firstOrNull { it.detour == group.tag }
+                            ?.tag.orEmpty()
+                    ),
                     failureCount = 1
                 )
             }

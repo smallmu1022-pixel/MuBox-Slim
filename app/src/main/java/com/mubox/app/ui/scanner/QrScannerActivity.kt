@@ -201,6 +201,19 @@ class QrScannerActivity : ComponentActivity() {
         capture.onSaveInstanceState(outState)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // CaptureManager 在无相机权限时自行申请（如快捷方式入口未预申请）；
+        // 不转发结果的话，授权后预览不会启动，必须退出重进。转发后授权即开相机。
+        if (::capture.isInitialized) {
+            capture.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return barcodeScannerView.onKeyDown(keyCode, event) || super.onKeyDown(keyCode, event)
     }

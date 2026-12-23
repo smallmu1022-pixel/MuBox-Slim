@@ -1,6 +1,7 @@
 package com.mubox.app.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -301,5 +302,106 @@ class HealthSignalAggregatorTest {
 
         assertTrue(summary.contains("diagnosis=active_probe_failed"))
         assertTrue(summary.contains("failures=3"))
+    }
+
+    @Test
+    fun exitAndDetourAutoGroupFailuresMergeIntoOneBucket() {
+        val aggregator = HealthSignalAggregator(minTransportFailures = 3)
+        assertNull(
+            aggregator.observeKernelLog(
+                "ERROR [101 1s] outbound/socks[exit]: i/o timeout",
+                nowMs = 1_000L
+            )
+        )
+        assertNull(
+            aggregator.observeKernelLog(
+                "ERROR [102 1s] outbound/urltest[detour-auto-exit]: i/o timeout",
+                nowMs = 1_100L
+            )
+        )
+        val signal = aggregator.observeKernelLog(
+            "ERROR [103 1s] outbound/socks[exit]: connection refused",
+            nowMs = 1_200L
+        )
+        assertEquals(HealthSignalKind.ACTIVE_PROBE_FAILED, signal?.kind)
+        assertEquals(3, signal?.failureCount)
+        // 优先组 tag，下游才能生成 detour 前置切换计划。
+        assertEquals("detour-auto-exit", signal?.outboundTag)
+        assertEquals(
+            setOf(TransportErrorKind.TIMEOUT, TransportErrorKind.REFUSED),
+            signal?.errorKinds
+        )
+    }
+
+    @Test
+    fun sameConnectionExitAndGroupLinesCountOnce() {
+        val aggregator = HealthSignalAggregator(minTransportFailures = 3)
+        // 同一连接 101 的出口行 + 组行只计一次。
+        assertNull(
+            aggregator.observeKernelLog(
+                "ERROR [101 1s] outbound/socks[exit]: i/o timeout",
+                nowMs = 1_000L
+            )
+        )
+        assertNull(
+            aggregator.observeKernelLog(
+                "ERROR [101 1s] outbound/urltest[detour-auto-exit]: i/o timeout",
+                nowMs = 1_050L
+            )
+        )
+        assertNull(
+            aggregator.observeKernelLog(
+                "ERROR [102 1s] outbound/socks[exit]: i/o timeout",
+                nowMs = 1_100L
+            )
+        )
+        val signal = aggregator.observeKernelLog(
+            "ERROR [103 1s] outbound/socks[exit]: i/o timeout",
+            nowMs = 1_200L
+        )
+        assertEquals(3, signal?.failureCount)
+        // 去重升级：101 的组 tag 被保留，信号仍指向组。
+        assertEquals("detour-auto-exit", signal?.outboundTag)
+    }
+
+    @Test
+    fun errorKindsNormalizedAndSummaryLeaksNoDomainOrIp() {
+        val aggregator = HealthSignalAggregator(minTransportFailures = 3)
+        aggregator.observeKernelLog(
+            "ERROR [201 1s] outbound/vless[node-a]: dial secret.example.com " +
+                "203.0.113.7:443: connection reset by peer",
+            nowMs = 1_000L
+        )
+        aggregator.observeKernelLog(
+            "ERROR [202 1s] outbound/vless[node-a]: network is unreachable",
+            nowMs = 1_100L
+        )
+        val signal = aggregator.observeKernelLog(
+            "ERROR [203 1s] outbound/vless[node-a]: context deadline exceeded",
+            nowMs = 1_200L
+        )
+        assertEquals(
+            setOf(
+                TransportErrorKind.TIMEOUT,
+                TransportErrorKind.RESET,
+                TransportErrorKind.UNREACHABLE
+            ),
+            signal?.errorKinds
+        )
+        val summary = HealthSignalAggregator.buildSummary(signal!!)
+        assertTrue(summary.contains("error=timeout,reset,unreachable"))
+        assertFalse(summary.contains("secret.example.com"))
+        assertFalse(summary.contains("203.0.113.7"))
+    }
+
+    @Test
+    fun transportBucketKeyStripsDetourAutoPrefixOnly() {
+        assertEquals("exit", HealthSignalAggregator.transportBucketKey("detour-auto-exit"))
+        assertEquals("exit", HealthSignalAggregator.transportBucketKey("exit"))
+        assertEquals(
+            "detour-auto-",
+            HealthSignalAggregator.transportBucketKey("detour-auto-")
+        )
+        assertEquals("none", HealthSignalAggregator.formatErrorKinds(emptySet()))
     }
 }

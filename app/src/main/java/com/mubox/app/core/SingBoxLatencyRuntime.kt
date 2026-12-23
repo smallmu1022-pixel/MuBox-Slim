@@ -8,11 +8,13 @@ import com.mubox.app.model.DnsConfig
 import com.mubox.app.model.LatencyTestMethod
 import com.mubox.app.model.DomainResolveConfig
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.PingResultCode
 import com.mubox.app.model.SingBoxConfig
 import com.mubox.app.repository.*
 import com.mubox.app.repository.stripRuntimeInternalMetadata
 import com.mubox.app.repository.config.OutboundFixer
 import io.nekohasekai.libbox.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -27,6 +29,7 @@ import java.net.ServerSocket
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 非 WireGuard 走 OutboundFixer；WireGuard 保留逻辑 outbound 供路由 tag / endpoint 转换。 */
 internal fun SingBoxCore.prepareLatencyProbeTarget(outbound: Outbound): Outbound? {
@@ -108,9 +111,91 @@ private suspend fun SingBoxCore.testOutboundsLatencyBatchInternal(
         serviceTargets = urlTestTargets
     }
 
+    testServiceTargetsWithIsolation(
+        serviceTargets,
+        targetUrl,
+        timeoutMs,
+        settings,
+        dnsConfig,
+        prepared.dependencySources,
+        portReadyTimeoutMs,
+        trafficKind,
+        onResult
+    )
+}
+
+/**
+ * 批级基础设施失败（配置组装失败/端口分配失败/临时服务起不来）绝不整批写 -1：
+ * 一个坏节点（依赖缺失、WG 转换失败等）曾把同批 50 个可用节点全标 timeout。
+ * 失败时二分重试隔离坏节点；单节点仍失败只标该节点 UNAVAILABLE（非 timeout），
+ * 其余节点拿到真实结果。已交付过结果的批不再重试（见 runLatencyBatchService）。
+ */
+@Suppress("LongParameterList")
+private suspend fun SingBoxCore.testServiceTargetsWithIsolation(
+    serviceTargets: List<Outbound>,
+    targetUrl: String,
+    timeoutMs: Int,
+    settings: AppSettings,
+    dnsConfig: DnsConfig?,
+    dependencySources: List<Outbound>,
+    portReadyTimeoutMs: Long,
+    trafficKind: LatencyProbeTrafficKind,
+    onResult: (tag: String, latency: Long) -> Unit
+) {
+    if (serviceTargets.isEmpty()) return
+    val handled = runServiceBatchOnce(
+        serviceTargets,
+        targetUrl,
+        timeoutMs,
+        settings,
+        dnsConfig,
+        dependencySources,
+        portReadyTimeoutMs,
+        trafficKind,
+        onResult
+    )
+    if (handled) return
+    if (serviceTargets.size == 1) {
+        Log.w(
+            SingBoxCore.TAG,
+            "Latency batch isolated failure tag=${serviceTargets.single().tag}: marking unavailable"
+        )
+        onResult(serviceTargets.single().tag, PingResultCode.UNAVAILABLE)
+        return
+    }
+    val mid = serviceTargets.size / 2
+    Log.w(
+        SingBoxCore.TAG,
+        "Latency batch infra failure size=${serviceTargets.size}: bisecting to isolate bad node"
+    )
+    testServiceTargetsWithIsolation(
+        serviceTargets.subList(0, mid),
+        targetUrl, timeoutMs, settings, dnsConfig, dependencySources,
+        portReadyTimeoutMs, trafficKind, onResult
+    )
+    testServiceTargetsWithIsolation(
+        serviceTargets.subList(mid, serviceTargets.size),
+        targetUrl, timeoutMs, settings, dnsConfig, dependencySources,
+        portReadyTimeoutMs, trafficKind, onResult
+    )
+}
+
+/** @return true 已交付结果或已部分交付；false 基础设施失败且未交付任何结果，可二分重试。 */
+@Suppress("LongParameterList")
+private suspend fun SingBoxCore.runServiceBatchOnce(
+    serviceTargets: List<Outbound>,
+    targetUrl: String,
+    timeoutMs: Int,
+    settings: AppSettings,
+    dnsConfig: DnsConfig?,
+    dependencySources: List<Outbound>,
+    portReadyTimeoutMs: Long,
+    trafficKind: LatencyProbeTrafficKind,
+    onResult: (tag: String, latency: Long) -> Unit
+): Boolean {
     // One extra port hosts the temporary service's Clash API (core urltest entry point).
-    val ports = allocateLatencyBatchPorts(serviceTargets.size + 1, serviceTargets, onResult)
-        ?: return
+    val ports = allocateLatencyBatchPorts(serviceTargets.size + 1)
+        ?: return false
     val clashPort = ports.last()
     val probePorts = ports.dropLast(1)
     val clashSecret = UUID.randomUUID().toString()
@@ -121,15 +206,18 @@ private suspend fun SingBoxCore.testOutboundsLatencyBatchInternal(
         probePorts,
         settings,
         dnsConfig,
-        prepared.dependencySources,
+        dependencySources,
         clashPort,
         clashSecret
-    )
-    if (config == null) {
-        serviceTargets.forEach { onResult(it.tag, -1L) }
-        return
+    ) ?: run {
+        Log.w(
+            SingBoxCore.TAG,
+            "Latency batch config assembly failed size=${serviceTargets.size} " +
+                "tags=${serviceTargets.map { it.tag }}"
+        )
+        return false
     }
-    libboxMutex.withLock {
+    return libboxMutex.withLock {
         runLatencyBatchService(
             config = config,
             ports = probePorts,
@@ -160,7 +248,9 @@ private fun SingBoxCore.prepareLatencyBatchTargets(
     val fixedOutbounds = batchOutbounds.mapNotNull { outbound ->
         val fixed = prepareLatencyProbeTarget(outbound)
         if (fixed == null) {
-            onResult(outbound.tag, -1L)
+            // 节点配置本身无法组装：不可用，不是超时。
+            Log.w(SingBoxCore.TAG, "Latency target prepare failed tag=${outbound.tag}")
+            onResult(outbound.tag, PingResultCode.UNAVAILABLE)
         }
         fixed
     }
@@ -171,16 +261,12 @@ private fun SingBoxCore.prepareLatencyBatchTargets(
     return LatencyBatchPrepared(fixedOutbounds, fixedDependencySourceOutbounds)
 }
 
-private fun SingBoxCore.allocateLatencyBatchPorts(
-    count: Int,
-    batchOutbounds: List<Outbound>,
-    onResult: (tag: String, latency: Long) -> Unit
-): List<Int>? {
+private fun SingBoxCore.allocateLatencyBatchPorts(count: Int): List<Int>? {
     return try {
         allocateMultipleLocalPorts(count)
     } catch (e: Exception) {
+        // 基础设施失败：不写任何节点结果，交二分重试（更少端口可能成功）。
         Log.e(SingBoxCore.TAG, "Failed to allocate ports for batch test", e)
-        batchOutbounds.forEach { onResult(it.tag, -1L) }
         null
     }
 }
@@ -199,11 +285,12 @@ private suspend fun SingBoxCore.runLatencyBatchService(
     clashPort: Int,
     clashSecret: String,
     onResult: (tag: String, latency: Long) -> Unit
-) {
+): Boolean {
     val configJson = gson.toJson(stripLatencyRuntimeMetadata(config))
     val batchTestDbPath = config.experimental?.cacheFile?.path
     var commandServer: CommandServer? = null
     var trafficRecorder: TemporaryProbeTrafficRecorder? = null
+    val deliveredResults = AtomicInteger(0)
     try {
         SingBoxCore.ensureLibboxSetup(context)
         val platformInterface = TestPlatformInterface(context)
@@ -215,14 +302,25 @@ private suspend fun SingBoxCore.runLatencyBatchService(
         trafficRecorder = TemporaryProbeTrafficRecorder(context, trafficKind).also { it.start() }
         val portsReady = waitForPortsReady(ports + clashPort, portReadyTimeoutMs)
         if (!portsReady) {
-            Log.e(SingBoxCore.TAG, "Batch test: ports not ready")
-            batchOutbounds.forEach { onResult(it.tag, -1L) }
-            return
+            // 冷起/配置错误导致服务没起来：不整批写 -1，交二分隔离。
+            Log.e(
+                SingBoxCore.TAG,
+                "Batch test: ports not ready size=${batchOutbounds.size} " +
+                    "tags=${batchOutbounds.map { it.tag }}"
+            )
+            return false
         }
-        runCoreUrlTests(portToTagMap.values, clashPort, clashSecret, targetUrl, timeoutMs, settings, onResult)
+        runCoreUrlTests(portToTagMap.values, clashPort, clashSecret, targetUrl, timeoutMs, settings) { tag, latency ->
+            deliveredResults.incrementAndGet()
+            onResult(tag, latency)
+        }
+        return true
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
-        Log.e(SingBoxCore.TAG, "Batch test failed", e)
-        batchOutbounds.forEach { onResult(it.tag, -1L) }
+        Log.e(SingBoxCore.TAG, "Batch test failed delivered=${deliveredResults.get()}", e)
+        // 已交付部分结果时不再整批重试覆盖；未交付才二分隔离坏节点。
+        return deliveredResults.get() > 0
     } finally {
         trafficRecorder?.stopAndRecord()
         runCatching { commandServer?.closeService() }
@@ -314,9 +412,51 @@ internal fun SingBoxCore.assembleLatencyProbeParts(
     return SingBoxCore.buildLatencyProbeParts(
         targets = targets,
         resolveDependencies = { target ->
-            resolveDependencyOutbounds(target, dependencySourceOutbounds)
+            resolveLatencyDependencyClosure(target, dependencySourceOutbounds)
         }
     )
+}
+
+/**
+ * 延迟探测的递归依赖闭包。
+ *
+ * 旧的 resolveDependencyOutbounds 只跟 detour 链：目标是 selector/urltest 组、
+ * 或 detour 指向多选前置 urltest 组时，组成员（outbounds）不展开，临时配置
+ * 引用不存在的 tag，核心起不来，整批节点被写 timeout——节点本身明明可用。
+ * 这里递归展开 detour + outbounds 成员 + default，visited 防环，
+ * 未知引用跳过（由批级二分隔离兜底），目标自身不重复返回。
+ */
+internal fun resolveLatencyDependencyClosure(
+    target: Outbound,
+    dependencySourceOutbounds: List<Outbound>
+): List<Outbound> {
+    val byTag = LinkedHashMap<String, Outbound>()
+    for (source in dependencySourceOutbounds) {
+        if (source.tag.isNotBlank() && source.tag !in byTag) {
+            byTag[source.tag] = source
+        }
+    }
+    val visited = mutableSetOf(target.tag)
+    val dependencies = mutableListOf<Outbound>()
+    val queue = ArrayDeque<Outbound>()
+    queue.add(target)
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        val referencedTags = buildList {
+            current.detour?.takeIf { it.isNotBlank() }?.let { add(it) }
+            current.outbounds?.forEach { tag ->
+                if (tag.isNotBlank()) add(tag)
+            }
+            current.default?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        for (tag in referencedTags) {
+            if (!visited.add(tag)) continue
+            val dependency = byTag[tag] ?: continue
+            dependencies.add(dependency)
+            queue.add(dependency)
+        }
+    }
+    return dependencies
 }
 
 private suspend fun SingBoxCore.waitForPortsReady(

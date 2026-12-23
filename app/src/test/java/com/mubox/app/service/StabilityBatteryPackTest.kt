@@ -102,6 +102,7 @@ class StabilityBatteryPackTest {
         )
         val plan = SingBoxService.resolveDetourSwitchPlan("front-a", "exit", config)
         assertEquals("detour-auto-exit", plan?.groupTag)
+        assertEquals("exit", plan?.exitTag)
         assertEquals("front-b", plan?.targetTag())
         assertNull(SingBoxService.resolveDetourSwitchPlan("other-node", "exit", config))
         assertEquals("5m", DETOUR_AUTO_TEST_INTERVAL)
@@ -122,6 +123,43 @@ class StabilityBatteryPackTest {
             SingBoxService.shouldRecoverMainOutboundFailure("front-a", "exit", config)
         )
         assertNull(SingBoxService.resolveDetourSwitchPlan("front-a", "exit", config))
+    }
+
+    @Test
+    fun detourSwitchCooldownAccountingAndFailureRollback() {
+        assertEquals(6_500L, SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS)
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(null, 1_000L))
+        val reserved = SingBoxService.detourSwitchAttemptNextAllowedAtMs(1_000L)
+        assertEquals(61_000L, reserved)
+        assertEquals(
+            30_000L,
+            SingBoxService.detourSwitchCooldownRemainingMs(reserved, 31_000L)
+        )
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(reserved, 61_000L))
+        // 失败回滚：10s 后可重试，不等 60s 冷却/5m urltest。
+        val rolledBack = SingBoxService.detourSwitchFailureNextAllowedAtMs(5_000L)
+        assertEquals(15_000L, rolledBack)
+        assertEquals(
+            10_000L,
+            SingBoxService.detourSwitchCooldownRemainingMs(rolledBack, 5_000L)
+        )
+        assertEquals(0L, SingBoxService.detourSwitchCooldownRemainingMs(rolledBack, 15_000L))
+    }
+
+    @Test
+    fun detourSwitchUsesIndependentAccountingAndSplitSkipReasons() {
+        val startup = File(
+            "src/main/java/com/mubox/app/service/vpn/SingBoxStartupRuntime.kt"
+        ).readText()
+        val attempt = startup.substringAfter("internal fun SingBoxService.attemptDetourFrontSwitch(")
+            .substringBefore("internal fun SingBoxService.handleResourceExhaustionSignal")
+        assertTrue(attempt.contains("detourFrontSwitchNextAllowedAtMs"))
+        assertFalse(attempt.contains("singleNodeRouteFailureNotificationTimes"))
+        assertTrue(attempt.contains("reason=no_target"))
+        assertTrue(attempt.contains("reason=cooldown remaining_ms="))
+        assertTrue(attempt.contains("DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS"))
+        assertTrue(attempt.contains("error=\$errorField"))
+        assertTrue(attempt.contains("plan.exitTag.ifBlank { plan.failedTag }"))
     }
 
     // 3. 省电进入兜底

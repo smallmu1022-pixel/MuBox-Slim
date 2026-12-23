@@ -202,6 +202,26 @@ class CommandManagerControlRecoveryTest {
         }
     }
 
+    @Test
+    fun initialClientsBindSelectorAndDetachUnbindsByOwner() {
+        val source = managerSource()
+        val startup = source.substringAfter("internal fun startCommandClients(")
+            .substringBefore("suspend fun stopAndWaitPortRelease(")
+        // 初始路径与三路 client 安装同一临界区绑定热切换 client。
+        assertTrue(startup.contains("SelectorManager.updateCommandClient(statusClient, this)"))
+        val detach = source.substringAfter("internal fun detachCommandRuntime(")
+            .substringBefore("internal suspend fun awaitCommandLogReady(")
+        assertTrue(detach.contains("SelectorManager.clearCommandClient(this)"))
+        // stale generation 早退在解绑之前，不误清新 runtime 绑定。
+        assertTrue(
+            detach.indexOf("Skip stale command cleanup") <
+                detach.indexOf("SelectorManager.clearCommandClient(this)")
+        )
+        val rebuild = source.substringAfter("internal suspend fun rebuildBaseClientsForPowerSaving(")
+            .substringBefore("internal var appliedBaseClientPowerSavingMode")
+        assertTrue(rebuild.contains("SelectorManager.updateCommandClient(statusClient, this)"))
+    }
+
     private fun managerSource(): String = File("src/main/java/com/mubox/app/service/manager/CommandManager.kt")
         .readText(Charsets.UTF_8)
 }

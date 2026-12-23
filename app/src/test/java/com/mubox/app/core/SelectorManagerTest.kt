@@ -90,7 +90,10 @@ class SelectorManagerTest {
     fun missingClientRequestsReloadWithoutPublishingSelection() = runBlocking {
         val result = SelectorManager.switchNode("detour-node", 20L)
 
-        assertEquals(SelectorManager.SwitchResult.NeedRestart("CommandClient hot switch unavailable"), result)
+        assertEquals(
+            SelectorManager.SwitchResult.NeedRestart("command_client_missing"),
+            result
+        )
         assertNull(SelectorManager.getSelectedOutbound())
         assertFalse(SelectorManager.isSelectionPending())
     }
@@ -99,7 +102,12 @@ class SelectorManagerTest {
     fun nativeExceptionRequestsReloadAndClearsPendingState() = runBlocking {
         val result = switchWith("detour-node") { _, _ -> throw IllegalStateException("client disconnected") }
 
-        assertEquals(SelectorManager.SwitchResult.NeedRestart("CommandClient hot switch unavailable"), result)
+        assertEquals(
+            SelectorManager.SwitchResult.NeedRestart(
+                "select_outbound_exception:IllegalStateException:client disconnected"
+            ),
+            result
+        )
         assertNull(SelectorManager.getSelectedOutbound())
         assertFalse(SelectorManager.isSelectionPending())
     }
@@ -151,6 +159,35 @@ class SelectorManagerTest {
 
         assertFalse("Cancelled native call must not publish success or request reload", returned.isCompleted)
         assertFalse(SelectorManager.isSelectionPending())
+    }
+
+    @Test
+    fun onlyBindingOwnerCanClearCommandClient() {
+        val ownerA = Any()
+        val ownerB = Any()
+        SelectorManager.updateCommandClient(null, ownerA)
+        assertSame(ownerA, SelectorManager.currentCommandClientOwner())
+        // 旧 runtime detach 不能清掉新 runtime 的绑定。
+        assertFalse(SelectorManager.clearCommandClient(ownerB))
+        assertSame(ownerA, SelectorManager.currentCommandClientOwner())
+        assertTrue(SelectorManager.clearCommandClient(ownerA))
+        assertNull(SelectorManager.currentCommandClientOwner())
+        // 无 owner 的旧调用方绑定后，owner 清理同样不误清。
+        SelectorManager.updateCommandClient(null)
+        assertFalse(SelectorManager.clearCommandClient(ownerA))
+    }
+
+    @Test
+    fun selectOutboundExceptionReasonTruncatesAndCollapsesWhitespace() {
+        val reason = SelectorManager.selectOutboundExceptionReason(
+            IllegalStateException("a\n  b " + "x".repeat(200))
+        )
+        assertTrue(reason.startsWith("select_outbound_exception:IllegalStateException:a b "))
+        assertTrue(reason.length <= "select_outbound_exception:IllegalStateException:".length + 120)
+        assertEquals(
+            "select_outbound_exception:IllegalStateException",
+            SelectorManager.selectOutboundExceptionReason(IllegalStateException())
+        )
     }
 
     private suspend fun switchWith(

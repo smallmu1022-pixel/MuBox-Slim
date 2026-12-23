@@ -5,12 +5,17 @@ import android.net.ConnectivityManager
 import android.util.Log
 import com.mubox.app.model.PingResultCode
 import com.mubox.app.utils.DefaultNetworkListener
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.net.ConnectException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -18,7 +23,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Latency probes backing the two test methods since v1.0.1.
@@ -32,7 +40,7 @@ import java.util.concurrent.TimeUnit
  * TCP_PING: a TCP connect to the node's server endpoint, dialed on the
  * physical (non-VPN) network so a running tunnel can never capture the
  * probe and distort the number. The host is resolved on that same network
- * and every resolved address is tried in turn (IPv4 first); resolution
+ * and resolved addresses race concurrently (IPv4 first); resolution
  * time is not counted, only the connect handshake. Failures keep their
  * cause: [PingResultCode.DNS_FAILED] when the name does not resolve,
  * [PingResultCode.REFUSED] when the endpoint actively refuses, and
@@ -40,6 +48,11 @@ import java.util.concurrent.TimeUnit
  */
 internal object LatencyProbe {
     private const val TAG = "LatencyProbe"
+
+    // runCatching: JVM unit tests hit the android.util.Log stub.
+    private fun logWarn(message: String) {
+        runCatching { Log.w(TAG, message) }
+    }
 
     // The core's per-proxy delay endpoint parses timeout as int16; stay below.
     const val MAX_CORE_TIMEOUT_MS = 30_000
@@ -77,14 +90,69 @@ internal object LatencyProbe {
             .build()
         try {
             callClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext -1L
-                val body = response.body?.string() ?: return@withContext -1L
-                val delay = JSONObject(body).optLong("delay", -1L)
-                if (delay > 0 && delay <= boundedTimeout) delay else -1L
+                val body = response.body?.string()
+                when {
+                    response.isSuccessful -> {
+                        // 200 但无合法 delay 是核心/API 协议问题，不是节点超时。
+                        val delay = body?.let {
+                            runCatching { JSONObject(it).optLong("delay", -1L) }.getOrNull()
+                        }
+                        when {
+                            delay == null -> {
+                                logWarn(
+                                    "Core urltest unavailable for tag=$outboundTag: " +
+                                        "http=${response.code} body=${body?.take(120)}"
+                                )
+                                PingResultCode.UNAVAILABLE
+                            }
+                            delay in 1..boundedTimeout.toLong() -> delay
+                            else -> {
+                                logWarn(
+                                    "Core urltest timeout for tag=$outboundTag: " +
+                                        "delay=$delay timeoutMs=$boundedTimeout"
+                                )
+                                PingResultCode.FAILED_TIMEOUT
+                            }
+                        }
+                    }
+                    // Clash API 对节点 delay 失败（超时/不可达）返回 503：这是节点结果。
+                    response.code == 503 -> {
+                        logWarn(
+                            "Core urltest node-failed for tag=$outboundTag: " +
+                                "http=503 body=${body?.take(120)}"
+                        )
+                        PingResultCode.FAILED_TIMEOUT
+                    }
+                    // 400/401/404 等是请求/鉴权/tag 不存在等基础设施问题，
+                    // 不能写成节点超时，否则可用节点会被误报 timeout。
+                    else -> {
+                        logWarn(
+                            "Core urltest unavailable for tag=$outboundTag: " +
+                                "http=${response.code} body=${body?.take(120)}"
+                        )
+                        PingResultCode.UNAVAILABLE
+                    }
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            // 本地 API 读超时：已超出节点 timeout+5s，按节点超时计并留分类日志。
+            logWarn("Core urltest api-timeout for tag=$outboundTag: ${e.message}")
+            PingResultCode.FAILED_TIMEOUT
+        } catch (e: IOException) {
+            // 连不上本地 Clash API（核心未起/端口未就绪）是基础设施失败，不是节点超时。
+            logWarn(
+                "Core urltest api-unreachable for tag=$outboundTag: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            )
+            PingResultCode.UNAVAILABLE
         } catch (e: Exception) {
-            Log.w(TAG, "Core urltest failed for tag=$outboundTag: ${e.message}")
-            -1L
+            logWarn(
+                "Core urltest unavailable for tag=$outboundTag: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            )
+            PingResultCode.UNAVAILABLE
         }
     }
 
@@ -111,43 +179,98 @@ internal object LatencyProbe {
                     InetAddress.getAllByName(host)
                 }
                 resolved?.toList().orEmpty()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "TCPing resolution failed for $host: ${e.message}")
+                logWarn("TCPing resolution failed for $host: ${e.message}")
                 return@withContext PingResultCode.DNS_FAILED
             }
             if (addresses.isEmpty()) return@withContext PingResultCode.DNS_FAILED
 
-            // IPv4 first, matching the core's prefer_ipv4 caliber; the total
-            // time budget is shared across all address attempts.
+            // IPv4 first, matching the core's prefer_ipv4 caliber. Addresses
+            // race concurrently, each with the full timeout: previously they
+            // shared one serial budget, so a dead first address consumed the
+            // whole budget and a working later address never got tried.
             val ordered = addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
-            val deadlineNanos = System.nanoTime() + boundedTimeout.toLong() * 1_000_000L
-            var sawRefusal = false
-            for (address in ordered) {
-                val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).toInt()
-                if (remainingMs <= 0) break
-                try {
-                    Socket().use { socket ->
-                        if (network != null) {
-                            runCatching { network.bindSocket(socket) }
-                        }
-                        val started = System.nanoTime()
-                        socket.connect(InetSocketAddress(address, port), remainingMs)
-                        val elapsedMs = (System.nanoTime() - started) / 1_000_000
-                        return@withContext if (elapsedMs in 0..boundedTimeout) {
-                            elapsedMs.coerceAtLeast(1L)
-                        } else {
-                            PingResultCode.FAILED_TIMEOUT
-                        }
-                    }
-                } catch (e: SocketTimeoutException) {
-                    Log.w(TAG, "TCPing timeout for $host:$port via $address")
-                } catch (e: ConnectException) {
-                    sawRefusal = true
-                    Log.w(TAG, "TCPing refused for $host:$port via $address: ${e.message}")
-                } catch (e: Exception) {
-                    Log.w(TAG, "TCPing failed for $host:$port via $address: ${e.message}")
+            raceTcpConnect(ordered, port, boundedTimeout) { socket ->
+                if (network != null) {
+                    runCatching { network.bindSocket(socket) }
                 }
             }
-            if (sawRefusal) PingResultCode.REFUSED else PingResultCode.FAILED_TIMEOUT
         }
+
+    /** Cap on concurrently raced addresses; DNS answers beyond this are ignored. */
+    internal const val MAX_RACED_ADDRESSES = 8
+
+    /**
+     * Race TCP connects to [addresses]: first success wins and the losing
+     * sockets are closed (closing is what unblocks their blocking connect).
+     * Every attempt gets the full [timeoutMs]; worst case stays [timeoutMs].
+     * All-refused maps to [PingResultCode.REFUSED], anything else to
+     * [PingResultCode.FAILED_TIMEOUT] (previous classification precedence).
+     */
+    internal suspend fun raceTcpConnect(
+        addresses: List<InetAddress>,
+        port: Int,
+        timeoutMs: Int,
+        bindSocket: (Socket) -> Unit = {}
+    ): Long = coroutineScope {
+        val targets = addresses.take(MAX_RACED_ADDRESSES)
+        if (targets.isEmpty()) return@coroutineScope PingResultCode.DNS_FAILED
+        val winner = CompletableDeferred<Long>()
+        val sockets = ConcurrentLinkedQueue<Socket>()
+        val sawRefusal = AtomicBoolean(false)
+        val remaining = AtomicInteger(targets.size)
+        val jobs = targets.map { address ->
+            async(Dispatchers.IO) {
+                val socket = Socket()
+                sockets.add(socket)
+                try {
+                    bindSocket(socket)
+                    val started = System.nanoTime()
+                    socket.connect(InetSocketAddress(address, port), timeoutMs)
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                    if (elapsedMs in 0..timeoutMs.toLong()) {
+                        winner.complete(elapsedMs.coerceAtLeast(1L))
+                    }
+                } catch (e: ConnectException) {
+                    // A loser socket closed after a winner also lands here or
+                    // in the generic branch; only pre-winner refusals count.
+                    if (!winner.isCompleted) {
+                        sawRefusal.set(true)
+                        logWarn("TCPing refused via $address:$port: ${e.message}")
+                    }
+                } catch (e: SocketTimeoutException) {
+                    if (!winner.isCompleted) {
+                        logWarn("TCPing timeout via $address:$port")
+                    }
+                } catch (e: Exception) {
+                    if (!winner.isCompleted) {
+                        logWarn(
+                            "TCPing failed via $address:$port: " +
+                                "${e.javaClass.simpleName}: ${e.message}"
+                        )
+                    }
+                } finally {
+                    runCatching { socket.close() }
+                    if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                        winner.complete(
+                            if (sawRefusal.get()) {
+                                PingResultCode.REFUSED
+                            } else {
+                                PingResultCode.FAILED_TIMEOUT
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            winner.await()
+        } finally {
+            // Unblock and reap losers; also runs on caller cancellation.
+            sockets.forEach { runCatching { it.close() } }
+            jobs.forEach { it.cancel() }
+        }
+    }
 }

@@ -424,6 +424,11 @@ class SingBoxService : VpnService() {
     @Volatile internal var lastAutoFailoverNetworkEventAtMs: Long = 0L
     internal val singleNodeRouteFailureNotificationTimes = ConcurrentHashMap<String, Long>()
 
+    // detour 前置自动切换独立记账（key=groupTag，value=下次允许
+    // 尝试的 elapsedRealtime）：不与通知去抖共用一张表，通知发过
+    // 不再连带把切换冷却一起吃掉。失败时回滚到 10s 后可重试。
+    internal val detourFrontSwitchNextAllowedAtMs = ConcurrentHashMap<String, Long>()
+
     @Volatile internal var lastRuleSetCheckMs: Long = 0L
 
     internal val ruleSetCheckIntervalMs: Long = 6 * 60 * 60 * 1000L
@@ -573,6 +578,34 @@ class SingBoxService : VpnService() {
         internal const val SAME_NODE_DNS_PROBE_TIMEOUT_MS = 1_000L
 
         internal const val SINGLE_NODE_ROUTE_FAILURE_NOTIFICATION_DEBOUNCE_MS = 60_000L
+
+        // detour 前置切换尝试冷却（成功/尝试后）；失败回滚为短冷却，
+        // 不必等内核 5m urltest 才有下一次机会。
+        internal const val DETOUR_FRONT_SWITCH_COOLDOWN_MS = 60_000L
+        internal const val DETOUR_FRONT_SWITCH_FAILURE_RETRY_MS = 10_000L
+
+        // 省电 GROUP 推送间隔 5s：确认窗须盖住一个完整推送周期
+        // 加余量（默认 2.5s+0.5s 复查在省电下恒等不到 ack，
+        // 切换实际生效也会被判超时）。6.5s + 0.5s 复查 = 最长 7s。
+        internal const val DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS = 6_500L
+
+        /** 切换冷却剩余毫秒；无记录或已到期为 0。 */
+        internal fun detourSwitchCooldownRemainingMs(
+            nextAllowedAtMs: Long?,
+            nowMs: Long
+        ): Long = if (nextAllowedAtMs == null) {
+            0L
+        } else {
+            (nextAllowedAtMs - nowMs).coerceAtLeast(0L)
+        }
+
+        /** 尝试预留：下次允许时刻 = 现在 + 完整冷却。 */
+        internal fun detourSwitchAttemptNextAllowedAtMs(nowMs: Long): Long =
+            nowMs + DETOUR_FRONT_SWITCH_COOLDOWN_MS
+
+        /** 失败回滚：下次允许时刻 = 失败时刻 + 短重试冷却。 */
+        internal fun detourSwitchFailureNextAllowedAtMs(failedAtMs: Long): Long =
+            failedAtMs + DETOUR_FRONT_SWITCH_FAILURE_RETRY_MS
 
         internal val LATENCY_SKIPPED_OUTBOUND_TYPES = setOf(
             "direct",
@@ -772,7 +805,11 @@ class SingBoxService : VpnService() {
         internal data class DetourSwitchPlan(
             val groupTag: String,
             val memberTags: List<String>,
-            val failedTag: String
+            val failedTag: String,
+            // 主出口 concrete tag：失败通知统一以出口为 key
+            // （main:<exitTag>），出口失败与 detour-auto 组失败
+            // 同一故障只通知一次，不再 failed=group/出口双通知。
+            val exitTag: String = ""
         ) {
             /**
              * 下一个可尝试前置：第一个既非失败成员、也非当前成员者。
@@ -820,9 +857,10 @@ class SingBoxService : VpnService() {
                 UrlTestTagMatcher.normalizeTag(member) == normalizedFailed
             }
             return when {
-                failedMember != null -> DetourSwitchPlan(detourTag, members, failedMember)
+                failedMember != null ->
+                    DetourSwitchPlan(detourTag, members, failedMember, exitTag)
                 UrlTestTagMatcher.normalizeTag(detourTag) == normalizedFailed ->
-                    DetourSwitchPlan(detourTag, members, failed)
+                    DetourSwitchPlan(detourTag, members, failed, exitTag)
                 else -> null
             }
         }

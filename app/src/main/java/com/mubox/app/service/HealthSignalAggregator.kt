@@ -8,6 +8,18 @@ internal enum class HealthSignalKind {
     RESOURCE_EXHAUSTED
 }
 
+/**
+ * 传输失败归一化类型：只保留类别进信号/日志，绝不带原始行，
+ * 避免域名/IP 随 always log 泄漏。
+ */
+internal enum class TransportErrorKind(val logName: String) {
+    TIMEOUT("timeout"),
+    REFUSED("refused"),
+    RESET("reset"),
+    UNREACHABLE("unreachable"),
+    OTHER("other")
+}
+
 internal data class HealthSignal(
     val kind: HealthSignalKind,
     val dnsServerTag: String? = null,
@@ -15,7 +27,9 @@ internal data class HealthSignal(
     val domains: Set<String> = emptySet(),
     val failureCount: Int = 0,
     val firstAtMs: Long,
-    val lastAtMs: Long
+    val lastAtMs: Long,
+    // 末尾追加带默认值，不影响既有位置参数构造。
+    val errorKinds: Set<TransportErrorKind> = emptySet()
 )
 
 internal class HealthSignalAggregator(
@@ -39,7 +53,10 @@ internal class HealthSignalAggregator(
     )
 
     private data class TransportFailure(
-        val outboundTag: String?,
+        var outboundTag: String?,
+        val bucketKey: String?,
+        val connectionId: String?,
+        var errorKinds: Set<TransportErrorKind>,
         val atMs: Long
     )
 
@@ -71,14 +88,40 @@ internal class HealthSignalAggregator(
             resolveDnsSignal(nowMs)?.let { return it }
         }
 
-        if (!isTransportFailureLine(normalizedLine)) return null
+        val errorKind = classifyTransportError(normalizedLine) ?: return null
+        val outboundTag = OUTBOUND_TAG_REGEX.find(normalizedLine)?.groupValues?.getOrNull(1)
+        val bucketKey = outboundTag?.let { transportBucketKey(it) }
+        val connectionId = QUERY_ID_REGEX.find(normalizedLine)?.groupValues?.getOrNull(1)
+        trimTransportFailures(nowMs)
+        // 同一连接同一故障常打两行（出口 tag + detour-auto-<出口>
+        // 组 tag）：同 bucket 同 connection id 只计一次，否则一次
+        // 故障被双计、且两桶各凑不满阈值。去重时把 tag 升级为组
+        // tag（信号要能触发 detour 前置切换）并合并 errorKind。
+        val duplicate = if (connectionId == null) {
+            null
+        } else {
+            transportFailures.firstOrNull {
+                it.connectionId == connectionId && it.bucketKey == bucketKey
+            }
+        }
+        if (duplicate != null) {
+            if (outboundTag != null && isDetourAutoGroupTag(outboundTag) &&
+                duplicate.outboundTag?.let { isDetourAutoGroupTag(it) } != true
+            ) {
+                duplicate.outboundTag = outboundTag
+            }
+            duplicate.errorKinds = duplicate.errorKinds + errorKind
+            return resolveTransportSignal(nowMs)
+        }
         transportFailures.addLast(
             TransportFailure(
-                outboundTag = OUTBOUND_TAG_REGEX.find(normalizedLine)?.groupValues?.getOrNull(1),
+                outboundTag = outboundTag,
+                bucketKey = bucketKey,
+                connectionId = connectionId,
+                errorKinds = setOf(errorKind),
                 atMs = nowMs
             )
         )
-        trimTransportFailures(nowMs)
         return resolveTransportSignal(nowMs)
     }
 
@@ -160,25 +203,42 @@ internal class HealthSignalAggregator(
     }
 
     private fun resolveTransportSignal(nowMs: Long): HealthSignal? {
+        // 出口 tag 与 detour-auto-<出口> 组 tag 是同一故障的两面，
+        // 按 bucketKey 合并计数；信号 outboundTag 优先组 tag，
+        // 下游 resolveDetourSwitchPlan 才能给出前置切换计划。
         val group = transportFailures
-            .filter { !it.outboundTag.isNullOrBlank() }
-            .groupBy { it.outboundTag }
+            .filter { !it.bucketKey.isNullOrBlank() }
+            .groupBy { it.bucketKey }
             .values
             .firstOrNull { it.size >= minTransportFailures }
             ?: return null
         transportFailures.removeAll(group.toSet())
+        val signalTag = group.firstOrNull {
+            it.outboundTag?.let { tag -> isDetourAutoGroupTag(tag) } == true
+        }?.outboundTag ?: group.first().outboundTag
         return HealthSignal(
             kind = HealthSignalKind.ACTIVE_PROBE_FAILED,
-            outboundTag = group.first().outboundTag,
+            outboundTag = signalTag,
+            errorKinds = group.flatMap { it.errorKinds }.toSet(),
             failureCount = group.size,
             firstAtMs = group.minOf { it.atMs },
             lastAtMs = nowMs
         )
     }
 
-    private fun isTransportFailureLine(line: String): Boolean {
-        if (line.contains("dns:", ignoreCase = true)) return false
-        return line.contains("ERROR") && TRANSPORT_FAILURE_REGEX.containsMatchIn(line)
+    /** 传输失败行 -> 归一化 errorKind；非传输失败行返回 null。 */
+    private fun classifyTransportError(line: String): TransportErrorKind? {
+        if (line.contains("dns:", ignoreCase = true)) return null
+        if (!line.contains("ERROR")) return null
+        val matched = TRANSPORT_FAILURE_REGEX.find(line)?.value?.lowercase() ?: return null
+        return when {
+            "timeout" in matched || "deadline" in matched -> TransportErrorKind.TIMEOUT
+            "refused" in matched -> TransportErrorKind.REFUSED
+            "unreachable" in matched || "no route" in matched -> TransportErrorKind.UNREACHABLE
+            "reset" in matched || "broken pipe" in matched || "closed" in matched ->
+                TransportErrorKind.RESET
+            else -> TransportErrorKind.OTHER
+        }
     }
 
     private fun stripAnsi(line: String): String {
@@ -199,6 +259,30 @@ internal class HealthSignalAggregator(
         )
         private val OUTBOUND_TAG_REGEX = Regex("""outbound/[^\[]+\[([^]]+)]""", RegexOption.IGNORE_CASE)
 
+        private const val DETOUR_AUTO_GROUP_PREFIX = "detour-auto-"
+
+        internal fun isDetourAutoGroupTag(tag: String): Boolean =
+            tag.startsWith(DETOUR_AUTO_GROUP_PREFIX) &&
+                tag.length > DETOUR_AUTO_GROUP_PREFIX.length
+
+        /**
+         * 计数 bucket：detour-auto-<出口> 归到 <出口>，与出口自身
+         * 失败合并。带碰撞后缀（detour-auto-<出口>-2）归到
+         * <出口>-2 不合并，宁可不合并也不误并。
+         */
+        internal fun transportBucketKey(outboundTag: String): String =
+            if (isDetourAutoGroupTag(outboundTag)) {
+                outboundTag.removePrefix(DETOUR_AUTO_GROUP_PREFIX)
+            } else {
+                outboundTag
+            }
+
+        /** error= 字段格式：按枚举序逗号连接，空集为 none。 */
+        internal fun formatErrorKinds(errorKinds: Set<TransportErrorKind>): String =
+            errorKinds.sortedBy { it.ordinal }
+                .joinToString(separator = ",") { it.logName }
+                .ifBlank { "none" }
+
         fun buildSummary(signal: HealthSignal): String {
             val domains = signal.domains.joinToString(separator = ",").ifBlank { "(none)" }
             val dns = signal.dnsServerTag ?: "(unknown)"
@@ -211,6 +295,7 @@ internal class HealthSignalAggregator(
                 HealthSignalKind.ACTIVE_PROBE_FAILED ->
                     "WARN: Active transport failures detected " +
                         "outbound=${signal.outboundTag ?: "(unknown)"} " +
+                        "error=${formatErrorKinds(signal.errorKinds)} " +
                         "diagnosis=active_probe_failed failures=${signal.failureCount} " +
                         "window=${windowMs}ms"
                 HealthSignalKind.RESOURCE_EXHAUSTED ->

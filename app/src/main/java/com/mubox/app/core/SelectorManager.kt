@@ -87,6 +87,12 @@ object SelectorManager {
     @Volatile
     private var commandClient: CommandClient? = null
 
+    // 绑定者标识：只有绑定者本人 detach 时才解绑，避免旧 runtime
+    // 拆除时把新 runtime 刚绑定的 client 一并清掉（或反之留 stale）。
+    @Volatile
+    private var commandClientOwner: Any? = null
+    private val commandClientLock = Any()
+
     @Volatile
     private var pendingSelectionTarget: String? = null
 
@@ -102,8 +108,28 @@ object SelectorManager {
     }
 
     fun updateCommandClient(client: CommandClient?) {
-        commandClient = client
+        updateCommandClient(client, owner = null)
     }
+
+    fun updateCommandClient(client: CommandClient?, owner: Any?) {
+        synchronized(commandClientLock) {
+            commandClient = client
+            commandClientOwner = owner
+        }
+    }
+
+    /** 仅当当前绑定属于 [owner] 时解绑；返回是否真的解绑。 */
+    fun clearCommandClient(owner: Any): Boolean = synchronized(commandClientLock) {
+        if (commandClientOwner !== owner) {
+            false
+        } else {
+            commandClient = null
+            commandClientOwner = null
+            true
+        }
+    }
+
+    internal fun currentCommandClientOwner(): Any? = commandClientOwner
 
     fun recordSelectorSignature(outboundTags: List<String>) {
         currentOutboundTags = outboundTags.toList()
@@ -160,8 +186,11 @@ object SelectorManager {
             return@withLock SwitchResult.NeedRestart("Node not in current selector")
         }
 
-        val command = commandProvider()
-            ?: return@withLock SwitchResult.NeedRestart("CommandClient hot switch unavailable")
+        val command = commandProvider() ?: run {
+            Log.e(TAG, "Hot switch unavailable: reason=$REASON_COMMAND_CLIENT_MISSING " +
+                "group=$groupTag target=$nodeTag")
+            return@withLock SwitchResult.NeedRestart(REASON_COMMAND_CLIENT_MISSING)
+        }
         val beforeRevision = kernelSelectionTracker.currentRevision()
         pendingSelectionTarget = nodeTag
         try {
@@ -213,8 +242,10 @@ object SelectorManager {
         } catch (error: CancellationException) {
             throw error
         } catch (e: Exception) {
-            Log.e(TAG, "Hot switch via CommandClient failed: ${e.message}")
-            SwitchResult.NeedRestart("CommandClient hot switch unavailable")
+            val reason = selectOutboundExceptionReason(e)
+            Log.e(TAG, "Hot switch via CommandClient failed: reason=$reason " +
+                "group=$groupTag target=$nodeTag")
+            SwitchResult.NeedRestart(reason)
         } finally {
             pendingSelectionTarget = null
         }
@@ -233,7 +264,10 @@ object SelectorManager {
         currentOutboundTags = emptyList()
         _selectedOutbound.value = null
         _canHotSwitch.value = false
-        commandClient = null
+        synchronized(commandClientLock) {
+            commandClient = null
+            commandClientOwner = null
+        }
         pendingSelectionTarget = null
         kernelSelectionTracker.clear()
         Log.d(TAG, "Selector state cleared")
@@ -245,4 +279,19 @@ object SelectorManager {
 
     internal const val SELECTION_CONFIRMATION_TIMEOUT_MS = 2_500L
     internal const val CONFIRMATION_RECHECK_MS = 500L
+    internal const val REASON_COMMAND_CLIENT_MISSING = "command_client_missing"
+
+    /**
+     * selectOutbound 抛异常的归一化原因：类名 + 截断消息（空白折叠，
+     * 最长 120 字），与 command_client_missing 明确区分，便于 always
+     * log 直接判读是未绑定还是内核调用失败。
+     */
+    internal fun selectOutboundExceptionReason(error: Exception): String {
+        val detail = error.message.orEmpty()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(120)
+        val base = "select_outbound_exception:${error.javaClass.simpleName}"
+        return if (detail.isBlank()) base else "$base:$detail"
+    }
 }
