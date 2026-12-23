@@ -84,7 +84,6 @@ fun DashboardScreen(
     navController: NavController,
     viewModel: DashboardViewModel = viewModel(),
     settingsViewModel: SettingsViewModel = viewModel(),
-    nodesViewModel: NodesViewModel = viewModel(),
     bottomContentPadding: Dp = 0.dp,
     onMenuClick: (() -> Unit)? = null
 ) {
@@ -111,10 +110,6 @@ fun DashboardScreen(
     val runtimeNodeLabel by SingBoxRemote.activeLabel.collectAsStateWithLifecycle()
     // 链式代理当前前置节点显示名（空串=无链式）；自动换节点时服务层更新此流，小字行随之同步
     val chainLabel by SingBoxRemote.chainLabel.collectAsStateWithLifecycle()
-
-    val nodesForSelector by nodesViewModel.nodes.collectAsStateWithLifecycle()
-    val rawNodesForSelector by nodesViewModel.rawNodes.collectAsStateWithLifecycle()
-    val testingNodeIds by nodesViewModel.testingNodeIds.collectAsStateWithLifecycle()
 
     val activeProfileName by remember {
         derivedStateOf {
@@ -213,6 +208,14 @@ fun DashboardScreen(
     }
 
     if (showNodeDialog) {
+        // 节点选择器只在打开时才创建 NodesViewModel 并订阅节点流：
+        // 首页常驻订阅会与 DashboardViewModel.nodes 重复排序/过滤全部节点，
+        // 长时间后台后回前台（主进程可能已被省电策略杀掉重建）时与冷启动
+        // 叠加抢 CPU，是回前台卡顿的放大器。打开选择器时才付这份成本。
+        val nodesViewModel: NodesViewModel = viewModel()
+        val nodesForSelector by nodesViewModel.nodes.collectAsStateWithLifecycle()
+        val rawNodesForSelector by nodesViewModel.rawNodes.collectAsStateWithLifecycle()
+        val testingNodeIds by nodesViewModel.testingNodeIds.collectAsStateWithLifecycle()
         NodePickerPage(
             title = stringResource(R.string.dashboard_select_node),
             profiles = profiles,
