@@ -11,6 +11,7 @@ import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
 import com.mubox.app.model.V2RAY_XHTTP_TRANSPORT_TYPES
 import com.mubox.app.model.allHeaderValues
 import com.mubox.app.model.asHttpHeaderMap
+import com.mubox.app.repository.LogRepository
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.utils.parser.NodeLinkParser
 
@@ -637,8 +638,7 @@ object OutboundFixer {
         val headerCount = runtime.transport?.headers?.size ?: runtime.headers?.size ?: 0
         val fingerprint = runtime.tls?.utls?.fingerprint?.takeIf { it.isNotBlank() }
         if (headerCount > 0 || fingerprint != null) {
-            Log.i(
-                TAG,
+            LogRepository.getInstance().addAlwaysLog(
                 "[HeadersFp] tag=${runtime.tag} type=${runtime.type} " +
                     "transport=${runtime.transport?.type ?: "(none)"} " +
                     "headers=$headerCount fp=${fingerprint ?: "(none)"}"
