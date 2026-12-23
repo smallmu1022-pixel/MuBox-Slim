@@ -79,6 +79,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         private const val START_REBIND_INTERVAL_MS = 2_000L
         /** 首页今日代理流量在首页可见时的刷新间隔（和流量统计页的 30 秒落盘防抖同数量级）。 */
         internal const val TODAY_PROXY_REFRESH_INTERVAL_MS = 30_000L
+        internal const val FOREGROUND_STAGGER_MS = 600L
+        internal const val FOREGROUND_EXIT_IP_STAGGER_MS = 1_200L
 
         internal fun shouldReportStartError(currentError: String?): Boolean {
             return !currentError.isNullOrBlank()
@@ -294,6 +296,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 不 reload 就不新鲜；和 TrafficStatsViewModel.loadTrafficData 同一做法）。
      */
     val todayProxyTotal: StateFlow<Long> = flow {
+        // 回前台/冷启动首帧先让 UI 和输入恢复，再读磁盘流量快照；
+        // 这是非关键展示数据，错峰 600ms 不影响正确性，避免与
+        // 配置加载、IPC 绑定、出口 IP 拉取同一瞬间抢 IO/CPU。
+        delay(FOREGROUND_STAGGER_MS)
         while (true) {
             emit(loadTodayProxyTotal())
             delay(TODAY_PROXY_REFRESH_INTERVAL_MS)
@@ -508,6 +514,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             AppLifecycleObserver.isAppInForeground.collect { foreground ->
                 if (!foreground) return@collect
+                if (_connectionState.value != ConnectionState.Connected) return@collect
+                if (_exitIpState.value is ExitIpState.Available) return@collect
+                // 错峰：回前台瞬间已有 IPC 校准、流量采样恢复和
+                // :bg 前置预热/省电通道热替换，出口 IP 补拉延后
+                // 1.2s 再发，避免冷启动时网络与 CPU 峰值叠加。
+                // 延后期间若又切后台则放弃本次补拉，下次回前台再补。
+                delay(FOREGROUND_EXIT_IP_STAGGER_MS)
+                if (!AppLifecycleObserver.isAppInForeground.value) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
                 if (_exitIpState.value is ExitIpState.Available) return@collect
                 refreshExitIp(autoRetry = true)
