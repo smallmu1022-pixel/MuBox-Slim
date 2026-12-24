@@ -46,6 +46,10 @@
 
 订阅不一定非要放在公网上：放在家里 NAS、路由器或小主机上的订阅（`http://192.168.x.x:端口/...` 这类局域网地址）可直接导入与更新。该路径代码链路已核对，真机联网、认证、重定向与压缩响应等场景仍待回归。放行范围严格限定在局域网网段，公网明文（http）订阅仍然禁止。
 
+## 交流群
+
+Telegram 群组：[t.me/MuBox_Slim](https://t.me/MuBox_Slim)
+
 ## 来源与致谢
 
 MuBox Slim 是 MuBox 的精简版；MuBox 基于 [KunBox](https://github.com/roseforljh/KunBox) v2.24.3（原作者 **roseforljh**）独立维护，在此致谢。代理内核为 [sing-box](https://github.com/SagerNet/sing-box)（SagerNet），本项目使用自编裁剪版 1.15.0-beta.4。
