@@ -2,8 +2,11 @@ package com.mubox.app.core
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import com.mubox.app.model.PingResultCode
+import com.mubox.app.repository.LogRepository
+import com.mubox.app.utils.dns.DnsResolver
 import com.mubox.app.utils.DefaultNetworkListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,6 +25,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,8 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * TCP_PING: a TCP connect to the node's server endpoint, dialed on the
  * physical (non-VPN) network so a running tunnel can never capture the
- * probe and distort the number. The host is resolved on that same network
- * and resolved addresses race concurrently (IPv4 first); resolution
+ * probe and distort the number. The host is resolved by racing that
+ * network's system DNS against Ali / Cloudflare DoH bound to the same
+ * network (see [NodeDnsRace]); resolved addresses race concurrently
+ * (IPv4 first); resolution
  * time is not counted, only the connect handshake. Failures keep their
  * cause: [PingResultCode.DNS_FAILED] when the name does not resolve,
  * [PingResultCode.REFUSED] when the endpoint actively refuses, and
@@ -162,6 +168,13 @@ internal object LatencyProbe {
         }
     }
 
+    // Node-domain resolution state shared across batch tests: cache +
+    // same-domain single-flight + per-DoH-source circuit breaker.
+    private val nodeDnsCache = NodeDnsCache()
+    private val nodeDnsBreaker = NodeDnsCircuitBreaker()
+    private val nodeDnsResolver by lazy { DnsResolver() }
+    private val nodeDnsLogAtMs = ConcurrentHashMap<String, Long>()
+
     suspend fun tcpPing(context: Context, server: String?, serverPort: Int?, timeoutMs: Int): Long =
         withContext(Dispatchers.IO) {
             val host = server?.trim().orEmpty()
@@ -178,32 +191,150 @@ internal object LatencyProbe {
                 DefaultNetworkListener.selectBestPhysicalNetwork(it)
             }
 
-            val addresses = try {
-                val resolved = if (network != null) {
-                    network.getAllByName(host)
-                } else {
-                    InetAddress.getAllByName(host)
-                }
-                resolved?.toList().orEmpty()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logWarn("TCPing resolution failed for $host: ${e.message}")
-                return@withContext PingResultCode.DNS_FAILED
-            }
-            if (addresses.isEmpty()) return@withContext PingResultCode.DNS_FAILED
+            val first = tcpPingOnce(host, port, boundedTimeout, network, bypassDnsCache = false, retry = false)
+            if (first > 0 || first == PingResultCode.REFUSED) return@withContext first
+            // One retry for DNS failure / connect timeout, bypassing the
+            // resolution cache: a polluted or stale first answer (the
+            // 2026-12-25 解析失败 batch) gets a fresh multi-source race,
+            // matching the Windows two-pass caliber. REFUSED is an active
+            // answer from the endpoint and is not retried.
+            tcpPingOnce(host, port, boundedTimeout, network, bypassDnsCache = true, retry = true)
+        }
 
-            // IPv4 first, matching the core's prefer_ipv4 caliber. Addresses
-            // race concurrently, each with the full timeout: previously they
-            // shared one serial budget, so a dead first address consumed the
-            // whole budget and a working later address never got tried.
-            val ordered = addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
-            raceTcpConnect(ordered, port, boundedTimeout) { socket ->
-                if (network != null) {
-                    runCatching { network.bindSocket(socket) }
-                }
+    private suspend fun tcpPingOnce(
+        host: String,
+        port: Int,
+        timeoutMs: Int,
+        network: Network?,
+        bypassDnsCache: Boolean,
+        retry: Boolean
+    ): Long {
+        val outcome = resolveNodeHost(host, network, bypassDnsCache, retry)
+        if (!outcome.isSuccess) return PingResultCode.DNS_FAILED
+
+        // IPv4 first, matching the core's prefer_ipv4 caliber. Addresses
+        // race concurrently, each with the full timeout: previously they
+        // shared one serial budget, so a dead first address consumed the
+        // whole budget and a working later address never got tried.
+        val addresses = outcome.addresses
+            .mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
+        if (addresses.isEmpty()) return PingResultCode.DNS_FAILED
+        return raceTcpConnect(addresses, port, timeoutMs) { socket ->
+            if (network != null) {
+                runCatching { network.bindSocket(socket) }
             }
         }
+    }
+
+    /**
+     * Resolve a node server host by racing physical-network system DNS
+     * against Ali / Cloudflare DoH bound to the same physical network,
+     * so queries never enter the TUN or resolve through the exit. First
+     * valid answer wins inside [NODE_DNS_RACE_TIMEOUT_MS]; results are
+     * cached (positive 5 min, negative 30 s) with same-domain
+     * single-flight, and a dead DoH leg trips its circuit breaker
+     * instead of taxing every node in the batch.
+     */
+    private suspend fun resolveNodeHost(
+        host: String,
+        network: Network?,
+        bypassCache: Boolean,
+        retry: Boolean
+    ): NodeDnsOutcome {
+        if (DnsResolver.isIpAddress(host)) {
+            return NodeDnsOutcome(listOf(host), "direct", emptyList())
+        }
+        val startedAtMs = System.currentTimeMillis()
+        val outcome = nodeDnsCache.getOrResolve(
+            key = "$host|${network?.networkHandle ?: 0L}",
+            bypassCache = bypassCache
+        ) {
+            raceNodeDns(
+                sources = listOf(
+                    NODE_DNS_SOURCE_SYSTEM to {
+                        val addresses = if (network != null) {
+                            network.getAllByName(host)
+                        } else {
+                            InetAddress.getAllByName(host)
+                        }
+                        val ips = addresses.mapNotNull { it.hostAddress }
+                        if (ips.isEmpty()) {
+                            NodeDnsAttempt(NODE_DNS_SOURCE_SYSTEM, errorClass = "EmptyAnswer")
+                        } else {
+                            NodeDnsAttempt(NODE_DNS_SOURCE_SYSTEM, ips)
+                        }
+                    },
+                    NODE_DNS_SOURCE_ALI to {
+                        dohAttempt(host, DnsResolver.DOH_ALIDNS, network, NODE_DNS_SOURCE_ALI)
+                    },
+                    NODE_DNS_SOURCE_CLOUDFLARE to {
+                        dohAttempt(
+                            host,
+                            DnsResolver.DOH_CLOUDFLARE,
+                            network,
+                            NODE_DNS_SOURCE_CLOUDFLARE
+                        )
+                    }
+                ),
+                breaker = nodeDnsBreaker
+            )
+        }
+        logNodeDns(host, outcome, retry, System.currentTimeMillis() - startedAtMs)
+        return outcome
+    }
+
+    private suspend fun dohAttempt(
+        host: String,
+        dohServer: String,
+        network: Network?,
+        source: String
+    ): NodeDnsAttempt {
+        val result = nodeDnsResolver.resolveViaDoH(host, dohServer, network, source)
+        val ip = result.ip
+        return if (result.isSuccess && ip != null) {
+            NodeDnsAttempt(source, listOf(ip))
+        } else {
+            NodeDnsAttempt(source, errorClass = dnsErrorClass(result.error))
+        }
+    }
+
+    /** Error class only; raw messages never reach the log line. */
+    private fun dnsErrorClass(error: String?): String = when {
+        error == null -> "failed"
+        error.contains("No A/AAAA") -> "NoRecord"
+        error.startsWith("HTTP ") -> error.replace(" ", "_")
+        error.contains("timeout", ignoreCase = true) -> "Timeout"
+        error.contains("Unable to resolve host") -> "UnknownHost"
+        else -> error.take(40).replace(Regex("[^A-Za-z0-9_.-]"), "_")
+    }
+
+    /**
+     * Searchable evidence line: every resolution failure, plus successes
+     * a DoH leg rescued (source != system) or a retry recovered. Plain
+     * system-DNS successes stay silent so a 65-node batch does not flood
+     * the retained log; identical lines dedupe for 60 s. Host is the
+     * node server domain only — no credentials or UUIDs.
+     */
+    private fun logNodeDns(host: String, outcome: NodeDnsOutcome, retry: Boolean, elapsedMs: Long) {
+        val noteworthy = !outcome.isSuccess || retry ||
+            (outcome.source != null && outcome.source != NODE_DNS_SOURCE_SYSTEM)
+        if (!noteworthy) return
+        val result = if (outcome.isSuccess) "ok" else "dns_failed"
+        val dedupeKey = "$host|$result|${outcome.source}|$retry"
+        val nowMs = System.currentTimeMillis()
+        val lastAtMs = nodeDnsLogAtMs[dedupeKey] ?: 0L
+        if (nowMs - lastAtMs < 60_000L) return
+        nodeDnsLogAtMs[dedupeKey] = nowMs
+        if (nodeDnsLogAtMs.size > 512) nodeDnsLogAtMs.clear()
+        runCatching {
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO [NodeDns] host=$host result=$result source=${outcome.source ?: "none"} " +
+                    "attempts=${outcome.attemptsSummary()} retry=$retry " +
+                    "cache=${outcome.fromCache} ms=$elapsedMs"
+            )
+        }
+    }
 
     /** Cap on concurrently raced addresses; DNS answers beyond this are ignored. */
     internal const val MAX_RACED_ADDRESSES = 8
