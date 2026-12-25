@@ -1604,6 +1604,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                             ip, key.nodeKey, key.anchorMs
                         )
                     }
+                    }
                     } finally {
                         VpnStateStore.clearExitIpMainFetchMarker(
                             mainStartedAtMs
