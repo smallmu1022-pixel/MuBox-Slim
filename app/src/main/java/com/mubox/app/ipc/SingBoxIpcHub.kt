@@ -431,6 +431,14 @@ object SingBoxIpcHub {
         log("onAppLifecycle: isForeground=$isForeground, vpnState=$vpnState")
 
         if (isForeground) {
+            // 回前台立即刷新 readiness 时间戳并广播快照：深睡时
+            // 心跳被冻结、快照年龄可超新鲜度窗口，主界面只能
+            // 显示 Connecting 等下一轮心跳。仅核心存活时刷新
+            // （与心跳同语义），不拿过期快照假报 Connected；
+            // 状态字段本身不变，只更新 updatedAt 并推送。
+            if (currentLiveCoreState() != null) {
+                updateReadiness { it }
+            }
             powerManager?.onAppForeground()
         } else {
             lastBackgroundAtMs.set(SystemClock.elapsedRealtime())

@@ -149,6 +149,13 @@ object VpnStateStore {
     private const val KEY_AUTO_FAILOVER_COUNT_IN_WINDOW = "auto_failover_count_in_window"
     private const val KEY_AUTO_FAILOVER_QUARANTINED_TAGS = "auto_failover_quarantined_tags"
     private const val KEY_LAST_AUTO_FAILOVER_NODE_TAG = "last_auto_failover_node_tag"
+    // 出口 IP 显示缓存：ip + 节点键 + 连接锚点三者绑定存。
+    // 主进程被杀重建时同节点同锚点可立即显示，后台重拉核对；
+    // 换节点/真断开重连时键或锚点变化，缓存自动失效（判定见
+    // ForegroundRecoveryPolicy.isExitIpCacheUsable），不冒充旧出口。
+    private const val KEY_EXIT_IP_CACHE_IP = "exit_ip_cache_ip"
+    private const val KEY_EXIT_IP_CACHE_NODE_KEY = "exit_ip_cache_node_key"
+    private const val KEY_EXIT_IP_CACHE_ANCHOR_MS = "exit_ip_cache_anchor_ms"
     enum class CoreMode {
         NONE,
         VPN,
@@ -296,6 +303,35 @@ object VpnStateStore {
 
     fun clearConnectedSinceElapsedMs() {
         mmkv.encode(KEY_VPN_CONNECTED_SINCE_ELAPSED_MS, 0L)
+    }
+
+    data class ExitIpCache(
+        val ip: String,
+        val nodeKey: String,
+        val anchorMs: Long
+    )
+
+    fun getExitIpCache(): ExitIpCache? {
+        val ip = mmkv.decodeString(KEY_EXIT_IP_CACHE_IP, "") ?: ""
+        if (ip.isBlank()) return null
+        return ExitIpCache(
+            ip = ip,
+            nodeKey = mmkv.decodeString(KEY_EXIT_IP_CACHE_NODE_KEY, "") ?: "",
+            anchorMs = mmkv.decodeLong(KEY_EXIT_IP_CACHE_ANCHOR_MS, 0L)
+        )
+    }
+
+    fun setExitIpCache(ip: String, nodeKey: String, anchorMs: Long) {
+        if (ip.isBlank() || nodeKey.isBlank() || anchorMs <= 0L) return
+        mmkv.encode(KEY_EXIT_IP_CACHE_IP, ip)
+        mmkv.encode(KEY_EXIT_IP_CACHE_NODE_KEY, nodeKey)
+        mmkv.encode(KEY_EXIT_IP_CACHE_ANCHOR_MS, anchorMs)
+    }
+
+    fun clearExitIpCache() {
+        mmkv.encode(KEY_EXIT_IP_CACHE_IP, "")
+        mmkv.encode(KEY_EXIT_IP_CACHE_NODE_KEY, "")
+        mmkv.encode(KEY_EXIT_IP_CACHE_ANCHOR_MS, 0L)
     }
 
     fun getPending(): String = mmkv.decodeString(KEY_VPN_PENDING, "") ?: ""

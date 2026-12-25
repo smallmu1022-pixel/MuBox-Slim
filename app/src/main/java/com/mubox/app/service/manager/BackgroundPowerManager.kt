@@ -65,6 +65,19 @@ class BackgroundPowerManager(
         fun suspendNonEssentialProcesses()
 
         fun resumeNonEssentialProcesses()
+
+        /**
+         * 用户返回（回前台/亮屏解锁）事件：离开时长、省电阈值、
+         * 返回前是否在省电中。无论是否真进过省电都回调——深睡时
+         * 省电 job 可能被冻结没执行，返回时模式仍是 NORMAL，
+         * 只靠 resume 回调会漏掉这类长后台恢复。默认空实现，
+         * 不影响既有实现方。
+         */
+        fun onUserReturned(
+            awayDurationMs: Long,
+            powerSavingThresholdMs: Long,
+            wasPowerSaving: Boolean
+        ) {}
     }
 
     private var callbacks: Callbacks? = null
@@ -230,6 +243,13 @@ class BackgroundPowerManager(
         }
         if (awayDuration != null) {
             Log.i(TAG, "User returned after ${awayDuration / 1000}s")
+            // 先回调返回事件再退省电：回调方要知道返回前是否在
+            // 省电中（wasPowerSaving），退完就读不到了。
+            callbacks?.onUserReturned(
+                awayDurationMs = awayDuration,
+                powerSavingThresholdMs = backgroundThresholdMs,
+                wasPowerSaving = currentMode == PowerMode.POWER_SAVING
+            )
         }
         exitPowerSavingMode()
     }

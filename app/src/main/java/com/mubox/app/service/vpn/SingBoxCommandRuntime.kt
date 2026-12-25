@@ -312,6 +312,21 @@ internal fun SingBoxService.initBackgroundPowerManager() {
                 }
                 commandManager.setPowerSavingMode(false)
             }
+
+            override fun onUserReturned(
+                awayDurationMs: Long,
+                powerSavingThresholdMs: Long,
+                wasPowerSaving: Boolean
+            ) {
+                // 长后台回前台：一次真实探针热链路，失败立即切前置
+                // 并关存量死连接（见 scheduleForegroundRecoveryProbe）。
+                // 只在返回事件触发，无后台轮询。
+                scheduleForegroundRecoveryProbe(
+                    awayDurationMs = awayDurationMs,
+                    powerSavingThresholdMs = powerSavingThresholdMs,
+                    wasPowerSaving = wasPowerSaving
+                )
+            }
         },
         thresholdMs = initialThresholdMs
     )

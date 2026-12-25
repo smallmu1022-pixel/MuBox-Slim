@@ -38,6 +38,15 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
     @Volatile
     private var backgroundAtMs: Long = 0L
 
+    /**
+     * 最近一次回前台的离开时长（ms）。null = 本进程还没经历过
+     * 切后台（主进程被杀重建，离开时长未知，按长后台处理）。
+     * 供出口 IP 补拉决定是否跳过错峰。
+     */
+    @Volatile
+    var lastForegroundReturnAwayMs: Long? = null
+        private set
+
     private var appContext: Context? = null
 
     fun register(context: Context) {
@@ -70,6 +79,10 @@ object AppLifecycleObserver : DefaultLifecycleObserver {
     override fun onStart(owner: LifecycleOwner) {
         Log.i(TAG, "App entered FOREGROUND")
         _isAppInForeground.value = true
+        if (backgroundAtMs > 0L) {
+            lastForegroundReturnAwayMs =
+                (SystemClock.elapsedRealtime() - backgroundAtMs).coerceAtLeast(0L)
+        }
         backgroundAtMs = 0L
 
         cancelKillAlarm()

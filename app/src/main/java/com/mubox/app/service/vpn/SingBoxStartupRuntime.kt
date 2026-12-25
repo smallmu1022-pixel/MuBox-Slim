@@ -35,6 +35,7 @@ import com.mubox.app.service.notification.VpnNotificationManager
 import com.mubox.app.utils.L
 import com.mubox.app.utils.dns.DnsResolveStore
 import com.mubox.app.utils.dns.DnsResolver
+import com.mubox.app.utils.ExitIpFetcher
 import com.mubox.app.utils.NetworkClient
 import com.mubox.app.utils.perf.BackgroundResourceGuard
 import com.mubox.app.utils.perf.ResourceGuardRegistration
@@ -507,7 +508,14 @@ internal fun SingBoxService.handleActiveOutboundFailure(signal: HealthSignal) {
 internal fun SingBoxService.attemptDetourFrontSwitch(
     plan: SingBoxService.Companion.DetourSwitchPlan,
     failureCount: Int,
-    errorKinds: Set<TransportErrorKind> = emptySet()
+    errorKinds: Set<TransportErrorKind> = emptySet(),
+    // 回前台恢复专用：探针刚实测链路坏，绕过后台冷却立即切；
+    // staleConnectionIds 是回前台触发时刻的存量连接快照，切换
+    // 成功后只关这些（钉在坏前置上的死连接），回前台后新建的
+    // 连接不在快照内，正常下载不受影响。后台信号走默认参数，
+    // 行为与改前完全一致（守冷却、不关连接）。
+    foregroundRecovery: Boolean = false,
+    staleConnectionIds: Set<String> = emptySet()
 ) {
     val errorField = HealthSignalAggregator.formatErrorKinds(errorKinds)
     val selectorSelected = commandManager.getSelectedOutbound(plan.groupTag)
@@ -532,6 +540,23 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                 "failed=${plan.failedTag} current=$currentFront failures=$failureCount " +
                 "error=$errorField"
         )
+        // 回前台恢复时前置虽已切好，存量连接仍钉在旧前置上：
+        // 只关触发时刻快照的存量，让浏览器在新前置上重试。
+        if (ForegroundRecoveryPolicy.shouldCloseStaleConnections(
+                foregroundRecovery = foregroundRecovery,
+                probeFailed = true,
+                staleConnectionCount = staleConnectionIds.size
+            )
+        ) {
+            serviceScope.launch {
+                val closed = commandManager.closeConnectionsById(staleConnectionIds)
+                LogRepository.getInstance().addAlwaysLog(
+                    "INFO recovery detour_front_stale_closed group=${plan.groupTag} " +
+                        "stale=${staleConnectionIds.size} closed=${closed.size} " +
+                        "reason=foreground_already_switched"
+                )
+            }
+        }
         return
     }
     val target = plan.targetTag(currentFront)
@@ -558,12 +583,31 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         remaining
     }
     if (remainingMs > 0L) {
-        LogRepository.getInstance().addAlwaysLog(
-            "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
-                "failed=${plan.failedTag} target=$target failures=$failureCount " +
-                "error=$errorField reason=cooldown remaining_ms=$remainingMs"
-        )
-        return
+        if (ForegroundRecoveryPolicy.shouldBypassDetourCooldown(
+                foregroundRecovery = foregroundRecovery,
+                probeFailed = true
+            )
+        ) {
+            // 回前台探针刚实测失败：后台冷却不该挡住用户眼前的
+            // 恢复。绕过并重记冷却（探针自身 60s 去抖，不会连环切），
+            // 绕过原因落日志，不静默。
+            synchronized(detourFrontSwitchNextAllowedAtMs) {
+                detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
+                    SingBoxService.detourSwitchAttemptNextAllowedAtMs(now)
+            }
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO recovery detour_front_switch_cooldown_bypass group=${plan.groupTag} " +
+                    "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                    "error=$errorField reason=foreground_probe_failed remaining_ms=$remainingMs"
+            )
+        } else {
+            LogRepository.getInstance().addAlwaysLog(
+                "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
+                    "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                    "error=$errorField reason=cooldown remaining_ms=$remainingMs"
+            )
+            return
+        }
     }
     serviceScope.launch {
         try {
@@ -576,10 +620,29 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
             )
             when (result) {
                 is SelectorManager.SwitchResult.Success -> {
+                    // 回前台恢复：关掉触发时刻的存量连接（钉坏前置
+                    // 等超时的死连接），新连接走新前置；后台切换
+                    // 保持原样不关连接，避免打断正常使用中的下载。
+                    val closeStale = ForegroundRecoveryPolicy.shouldCloseStaleConnections(
+                        foregroundRecovery = foregroundRecovery,
+                        probeFailed = true,
+                        staleConnectionCount = staleConnectionIds.size
+                    )
+                    val closedStale = if (closeStale) {
+                        commandManager.closeConnectionsById(staleConnectionIds).size
+                    } else {
+                        0
+                    }
                     LogRepository.getInstance().addAlwaysLog(
                         "INFO recovery detour_front_switched group=${plan.groupTag} " +
                             "failed=${plan.failedTag} target=$target failures=$failureCount " +
-                            "error=$errorField note=existing_connections_keep_old_front"
+                            "error=$errorField " +
+                            if (closeStale) {
+                                "note=stale_connections_closed stale=${staleConnectionIds.size} " +
+                                    "closed=$closedStale reason=foreground_probe_failed"
+                            } else {
+                                "note=existing_connections_keep_old_front"
+                            }
                     )
                     // 钉住好前置 10m 后回 urltest auto 重新优选，
                     // 避免永久失去自动低延迟切换。
@@ -1157,6 +1220,140 @@ internal fun SingBoxService.scheduleFrontDomainWarmup(reason: String) {
             }
         }.onFailure { e ->
             Log.w(SingBoxService.TAG, "front warmup failed reason=$reason", e)
+        }
+    }
+}
+
+private val lastForegroundProbeAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+/**
+ * 长后台回前台主动探针（2026-12-25 日志实锤：前置反复超时、
+ * 存量连接钉坏前置、切换被冷却挡住，用户回来后网页慢）。
+ *
+ * 触发：BackgroundPowerManager.onUserReturned（回前台/亮屏解锁），
+ * 门控见 ForegroundRecoveryPolicy——离开达到省电阈值或刚退出
+ * 省电才探，60s 去抖，只在返回事件跑一次，无后台轮询、不费电；
+ * 前置 urltest 仍 10m 不变。
+ *
+ * 探针本体：经本地混合代理发一次真实出口 IP 请求（3s 预算，
+ * 全新连接池），走的是运行内核的当前链（前置拨号+出口+远程
+ * DNS+TLS 全程热身），不是临时测速服务。成功即链路通，并把
+ * 出口 IP 写缓存供主界面立即显示（与主界面补拉合并热身，
+ * 不双份冷拨号）。失败再用延迟测试 URL 确认一次，排除
+ * api.ip.sb 单点故障误判；两次都失败才判链路坏：
+ * 有 detour 组则立即切前置（绕后台冷却、关触发时刻存量
+ * 连接），无组则只关存量连接强制新连接重拨。
+ *
+ * 存量快照在探针开始前按当前出口 tag 取：回前台后新建的
+ * 连接不在快照内，正常下载永不误关。任何异常只记日志，
+ * 绝不崩溃/断连。
+ */
+internal fun SingBoxService.scheduleForegroundRecoveryProbe(
+    awayDurationMs: Long,
+    powerSavingThresholdMs: Long,
+    wasPowerSaving: Boolean
+) {
+    val now = SystemClock.elapsedRealtime()
+    val lastProbeAtMs = lastForegroundProbeAtMs.get()
+    if (!ForegroundRecoveryPolicy.shouldRunForegroundProbe(
+            awayDurationMs = awayDurationMs,
+            powerSavingThresholdMs = powerSavingThresholdMs,
+            wasPowerSaving = wasPowerSaving,
+            serviceRunning = SingBoxService.isRunning,
+            serviceStarting = SingBoxService.isStarting,
+            lastProbeAtMs = lastProbeAtMs,
+            nowMs = now
+        )
+    ) {
+        return
+    }
+    if (!lastForegroundProbeAtMs.compareAndSet(lastProbeAtMs, now)) return
+    // 存量连接快照必须在探针/切换之前取：之后新建的连接不算存量。
+    val currentProxyTag = resolveCurrentProxyOutboundTag()
+    val staleConnectionIds = currentProxyTag
+        ?.let { commandManager.connectionIdsForOutboundTag(it) }
+        .orEmpty()
+    serviceScope.launch {
+        val probeStartMs = SystemClock.elapsedRealtime()
+        var probeOk = false
+        var exitIpMs = -1L
+        var attempt = 0
+        runCatching {
+            val settings = SettingsRepository.getInstance(applicationContext).settings.value
+            val proxyPort = settings.proxyPort
+            attempt = 1
+            val ip = ExitIpFetcher.fetchExitIp(
+                proxyPort = proxyPort,
+                attemptIndex = 0,
+                timeoutSecondsOverride = ForegroundRecoveryPolicy.PROBE_TIMEOUT_SECONDS
+            )
+            exitIpMs = SystemClock.elapsedRealtime() - probeStartMs
+            if (!ip.isNullOrBlank()) {
+                probeOk = true
+                // 探针顺手把出口 IP 写缓存：主界面冷启动同节点
+                // 同锚点立即显示，不再等自己冷拉一遍。
+                VpnStateStore.setExitIpCache(
+                    ip = ip,
+                    nodeKey = VpnStateStore.getSelectedNodeId(),
+                    anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+                )
+            } else {
+                // 出口回显单点故障不能误判整条链：延迟测试 URL
+                // 再确认一次，通了就不切换、不关连接。
+                attempt = 2
+                probeOk = ExitIpFetcher.probeUrlThroughProxy(
+                    url = AppSettings.requireLatencyTestUrl(settings.latencyTestUrl),
+                    proxyPort = proxyPort,
+                    timeoutSeconds = ForegroundRecoveryPolicy.PROBE_TIMEOUT_SECONDS
+                )
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Log.w(SingBoxService.TAG, "foreground recovery probe failed", e)
+        }
+        val probeMs = SystemClock.elapsedRealtime() - probeStartMs
+        LogRepository.getInstance().addAlwaysLog(
+            "INFO [Foreground] bound_ms=-1 connected_ms=-1 probe_ms=$probeMs " +
+                "probe_ok=$probeOk exit_ip_ms=$exitIpMs attempt=$attempt " +
+                "away_ms=$awayDurationMs was_power_saving=$wasPowerSaving " +
+                "stale=${staleConnectionIds.size} selected=${currentProxyTag.orEmpty()}"
+        )
+        if (probeOk) return@launch
+        // 两次都失败：链路实测坏，立即处置，不等网页逐个超时
+        // 凑健康信号、也不被后台冷却挡住。
+        val config = loadLastRunningConfig()
+        val plan = if (config != null && !currentProxyTag.isNullOrBlank()) {
+            SingBoxService.resolveDetourSwitchPlan(currentProxyTag, currentProxyTag, config)
+        } else {
+            null
+        }
+        if (plan != null) {
+            attemptDetourFrontSwitch(
+                plan = plan,
+                failureCount = 1,
+                errorKinds = setOf(TransportErrorKind.TIMEOUT),
+                foregroundRecovery = true,
+                staleConnectionIds = staleConnectionIds
+            )
+        } else if (ForegroundRecoveryPolicy.shouldCloseStaleConnections(
+                foregroundRecovery = true,
+                probeFailed = true,
+                staleConnectionCount = staleConnectionIds.size
+            )
+        ) {
+            // 无 detour 组可切（单节点/单选前置）：关存量死连接，
+            // 让新请求重新拨号，不钉在长后台失效的 NAT 连接上。
+            val closed = commandManager.closeConnectionsById(staleConnectionIds)
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO recovery foreground_stale_closed selected=${currentProxyTag.orEmpty()} " +
+                    "stale=${staleConnectionIds.size} closed=${closed.size} " +
+                    "reason=foreground_probe_failed_no_detour_plan"
+            )
+        } else {
+            LogRepository.getInstance().addAlwaysLog(
+                "WARN recovery foreground_probe_failed selected=${currentProxyTag.orEmpty()} " +
+                    "reason=no_detour_plan stale=${staleConnectionIds.size}"
+            )
         }
     }
 }

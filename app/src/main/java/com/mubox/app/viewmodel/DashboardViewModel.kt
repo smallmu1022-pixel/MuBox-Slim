@@ -29,6 +29,7 @@ import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.ipc.SingBoxRemote
 import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.lifecycle.AppLifecycleObserver
+import com.mubox.app.service.ForegroundRecoveryPolicy
 import com.mubox.app.service.SingBoxService
 import com.mubox.app.service.ServiceState
 import com.mubox.app.service.ProxyOnlyService
@@ -183,6 +184,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // 不够——旧请求迟到完成时若只看连接态，会把旧节点 IP 写回新节点。
     @Volatile
     private var exitIpFetchGeneration = 0L
+
+    // 回前台校准耗时埋点（INFO [Foreground] 行）：ViewModel 创建
+    // 起算，bound_ms=IPC 绑定耗时，connected_ms=首次翻 Connected
+    // 耗时。-1 = 本轮还没发生。真断开时重置，下一轮重新计。
+    private val calibrationStartElapsedMs = SystemClock.elapsedRealtime()
+    @Volatile private var ipcBoundMs: Long = -1L
+    @Volatile private var connectedCalibrationMs: Long = -1L
     // 裸 Boolean 有竞态且无边沿通知：改 StateFlow 参与四输入 combine，
     // 任一条件后到都能电平触发补启动，不依赖谁先谁后。
     internal val _statsUiActive = MutableStateFlow(false)
@@ -383,16 +391,41 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // 用于过滤 IPC 连接初期的虚假 STOPPED 状态
     private var systemVpnDetectedOnBoot = false
 
+    // 连接状态变更防抖 Job 等：声明必须在 init 之前——状态收集器
+    // 已改为 init 开头先行启动，Main.immediate 下首个状态回调可能
+    // 在构造期间同步到达，字段未初始化会被后续初始化器覆盖丢引用。
+    private var pendingIdleJob: Job? = null
+    private var pendingConnectingJob: Job? = null
+    internal var startGraceUntilElapsedMs: Long? = null
+    private var refreshStateJob: Job? = null
+    internal var startCoreJob: Job? = null
+    internal var startServiceDispatched = false
+    internal var stopRequestedByUser = false
+
+
     // 2025-fix: 使用更健壮的 IPC 绑定逻辑
     // 原因: 原来的等待只有 1000ms，在系统负载高时可能不够
     // 改进: 增加重试次数 + 每次重试前先尝试 ensureBound
     init {
+        // 状态收集器先启动再绑定：旧实现排在绑定循环之后，绑定慢时
+        // 状态推送到了也没人收，界面多等一轮。收集器幂等，先行无害。
+        startStateCollector()
         viewModelScope.launch {
-            // 第一阶段：确保 IPC 绑定（带重试）
+            // 第一阶段：确保 IPC 绑定（带重试）。每轮最多等 300ms
+            // 但 50ms 轮询一次，绑定一完成立刻继续，不再固定睡满
+            // 300ms（旧实现每次无条件 delay(300)，最快也要等 300ms
+            // 才翻状态）。总预算仍 5 轮共 1500ms 不变。
             for (attempt in 1..5) {
                 runCatching { SingBoxRemote.ensureBound(getApplication()) }
-                delay(300) // 每次等待 300ms，总共最大 1500ms
+                var waitedMs = 0L
+                while (!SingBoxRemote.isBound() && waitedMs < 300L) {
+                    delay(50)
+                    waitedMs += 50L
+                }
                 if (SingBoxRemote.isBound()) {
+                    if (ipcBoundMs < 0L) {
+                        ipcBoundMs = SystemClock.elapsedRealtime() - calibrationStartElapsedMs
+                    }
                     Log.i(TAG, "IPC bound successfully on attempt $attempt")
                     break
                 }
@@ -441,9 +474,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 setConnectionState(trustedInitialState)
             }
 
-            // 第三阶段：确保状态收集器启动（关键修复）
-            // 原来只在绑定成功后才启动，现在无论绑定是否成功都启动
-            // 这样即使 IPC 绑定失败，MMKV 状态也能持续更新 UI
+            // 第三阶段：收集器已在 init 开头启动，这里幂等兜底。
             startStateCollector()
         }
 
@@ -477,7 +508,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     exitIpFetchJob?.cancel()
                     exitIpFetchJob = null
                     if (connectedAt == null) {
-                        // 真断开（连接锚点已清零）：清掉已取的 IP，下次接通重新拉
+                        // 真断开（连接锚点已清零）：清掉已取的 IP 与
+                        // 持久缓存，下次接通重新拉，旧出口不残留。
+                        VpnStateStore.clearExitIpCache()
                         lastExitIpFetchKey = null
                         if (_exitIpState.value != ExitIpState.Unavailable) {
                             _exitIpState.value = ExitIpState.Unavailable
@@ -502,9 +535,32 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     return@collect
                 }
                 lastExitIpFetchKey = key
-                // 新一次接通/换节点：先清旧 IP 显示“—”，不拿旧节点出口冒充新节点
-                _exitIpState.value = ExitIpState.Unavailable
-                refreshExitIp(autoRetry = true)
+                // 出口 IP 缓存：同节点同锚点（主进程被杀重建、VPN
+                // 还连着）立即显示缓存值，后台重拉核对、不同则
+                // 替换；换节点/新锚点缓存不可用，清掉显示“—”，
+                // 不拿旧节点出口冒充新节点。
+                val nodeKey = nodeId?.takeIf { it.isNotBlank() }
+                    ?: VpnStateStore.getSelectedNodeId()
+                val cached = VpnStateStore.getExitIpCache()
+                val cacheUsable = cached != null &&
+                    ForegroundRecoveryPolicy.isExitIpCacheUsable(
+                        cachedIp = cached.ip,
+                        cachedNodeKey = cached.nodeKey,
+                        cachedAnchorMs = cached.anchorMs,
+                        currentNodeKey = nodeKey,
+                        currentAnchorMs = connectedAt
+                    )
+                if (cacheUsable) {
+                    _exitIpState.value = ExitIpState.Available(cached!!.ip)
+                } else {
+                    if (cached != null) VpnStateStore.clearExitIpCache()
+                    _exitIpState.value = ExitIpState.Unavailable
+                }
+                refreshExitIp(
+                    autoRetry = true,
+                    foregroundReturn = true,
+                    keepCurrentOnFailure = cacheUsable
+                )
             }
         }
 
@@ -516,15 +572,23 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!foreground) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
                 if (_exitIpState.value is ExitIpState.Available) return@collect
-                // 错峰：回前台瞬间已有 IPC 校准、流量采样恢复和
-                // :bg 前置预热/省电通道热替换，出口 IP 补拉延后
-                // 1.2s 再发，避免冷启动时网络与 CPU 峰值叠加。
-                // 延后期间若又切后台则放弃本次补拉，下次回前台再补。
-                delay(FOREGROUND_EXIT_IP_STAGGER_MS)
+                // 错峰：短暂切后台回来仍延后 1.2s，避免与 IPC
+                // 校准/采样恢复叠峰值；长后台返回（或主进程冷
+                // 启动、离开时长未知）补拉本身就是链路热身，
+                // 跳过错峰立即发。延后期间若又切后台则放弃本次
+                // 补拉，下次回前台再补。
+                val skipStagger = ForegroundRecoveryPolicy.shouldSkipExitIpStagger(
+                    awayDurationMs = AppLifecycleObserver.lastForegroundReturnAwayMs,
+                    powerSavingThresholdMs =
+                        settingsRepository.settings.value.backgroundPowerSavingDelay.delayMs
+                )
+                if (!skipStagger) {
+                    delay(FOREGROUND_EXIT_IP_STAGGER_MS)
+                }
                 if (!AppLifecycleObserver.isAppInForeground.value) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
                 if (_exitIpState.value is ExitIpState.Available) return@collect
-                refreshExitIp(autoRetry = true)
+                refreshExitIp(autoRetry = true, foregroundReturn = true)
             }
         }
 
@@ -567,14 +631,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 确保只在 IPC 绑定完成后调用一次
      * 注意: 现在允许重复调用（幂等），内部会检查是否已启动
      */
-    // 2025-fix: 用于处理连接状态变更的防抖 Job
-    private var pendingIdleJob: Job? = null
-    private var pendingConnectingJob: Job? = null
-    internal var startGraceUntilElapsedMs: Long? = null
-    private var refreshStateJob: Job? = null
-    internal var startCoreJob: Job? = null
-    internal var startServiceDispatched = false
-    internal var stopRequestedByUser = false
     /**
      * 启动状态收集器（幂等方法）
      * 2025-fix-v12: 确保只启动一次，但保证在 init 和 refreshState 中都会被调用
@@ -671,6 +727,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         nowElapsedMs
                     }
                     _connectedAtElapsedMs.value = anchor
+                    if (connectedCalibrationMs < 0L) {
+                        connectedCalibrationMs =
+                            SystemClock.elapsedRealtime() - calibrationStartElapsedMs
+                    }
                     startTrafficMonitor()
                 } else {
                     // 已是 Connected 也幂等补启动：连接态错位时值不变
@@ -771,7 +831,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         if (_connectionState.value != ConnectionState.Idle) {
             _connectionState.value = ConnectionState.Idle
             _connectedAtElapsedMs.value = null
+            connectedCalibrationMs = -1L
             VpnStateStore.clearConnectedSinceElapsedMs()
+            VpnStateStore.clearExitIpCache()
             stopTrafficMonitor()
             trafficMonitor.resetSession()
             stopPingTest()
@@ -1342,12 +1404,18 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 失败不等于真没网。手动点 IP 同样走重试阶梯：链式场景下单次 6 秒
      * 必然超时，手动刷新不重试只会每次都显示“获取失败”。
      */
-    private fun refreshExitIp(autoRetry: Boolean = false) {
+    private fun refreshExitIp(
+        autoRetry: Boolean = false,
+        foregroundReturn: Boolean = false,
+        keepCurrentOnFailure: Boolean = false
+    ) {
         // 先递增代次作废旧拉取，再取消旧 Job：旧请求即使迟到完成，
         // 写回前的代次校验也会把它丢弃。
         val generation = ++exitIpFetchGeneration
         exitIpFetchJob?.cancel()
         exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val fetchStartMs = SystemClock.elapsedRealtime()
+            var attempts = 1
             val proxyPort = settingsRepository.settings.value.proxyPort
             // 不用 runCatching 包：那会吞 CancellationException，让已取消
             // 的拉取继续重试/写回。普通失败 fetchExitIp 已返回 null。
@@ -1362,6 +1430,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     delay(retryDelayMs)
                     if (!isActive || generation != exitIpFetchGeneration) return@launch
                     if (_connectionState.value != ConnectionState.Connected) return@launch
+                    attempts = index + 2
                     ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = index + 1)
                 }
             }
@@ -1374,10 +1443,30 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             ) {
                 return@launch
             }
-            _exitIpState.value = if (ip.isNullOrBlank()) {
-                ExitIpState.Failed
-            } else {
-                ExitIpState.Available(ip)
+            if (!ip.isNullOrBlank()) {
+                // 成功即回写持久缓存（节点键+锚点绑定），下次
+                // 主进程被杀重建可立即显示。键取当前节点/锚点，
+                // 与拉取期间的换节点由代次校验兜底丢弃。
+                val nodeKey = activeNodeId.value?.takeIf { it.isNotBlank() }
+                    ?: VpnStateStore.getSelectedNodeId()
+                val anchorMs = _connectedAtElapsedMs.value ?: 0L
+                VpnStateStore.setExitIpCache(ip, nodeKey, anchorMs)
+                _exitIpState.value = ExitIpState.Available(ip)
+            } else if (!keepCurrentOnFailure ||
+                _exitIpState.value !is ExitIpState.Available
+            ) {
+                _exitIpState.value = ExitIpState.Failed
+            }
+            // keepCurrentOnFailure 且已有缓存显示：重拉失败保留
+            // 缓存值（同节点同锚点），不闪成“获取失败”。
+            if (foregroundReturn) {
+                LogRepository.getInstance().addAlwaysLog(
+                    "INFO [Foreground] bound_ms=$ipcBoundMs " +
+                        "connected_ms=$connectedCalibrationMs probe_ms=-1 " +
+                        "probe_ok=pending " +
+                        "exit_ip_ms=${SystemClock.elapsedRealtime() - fetchStartMs} " +
+                        "attempt=$attempts exit_ip_ok=${!ip.isNullOrBlank()}"
+                )
             }
         }
     }

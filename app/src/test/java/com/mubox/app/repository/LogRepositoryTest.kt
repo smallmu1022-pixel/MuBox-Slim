@@ -160,6 +160,70 @@ class LogRepositoryTest {
     }
 
     @Test
+    fun headersFpCappedAndDiagnosticsSurviveBoundedSelection() {
+        val lines = buildList {
+            add("INFO [Dashboard] state=Connecting requested=Connected")
+            repeat(2_000) { index -> add("INFO connection completed index=$index") }
+            repeat(500) { index ->
+                add("INFO [HeadersFp] tag=node-$index type=vless headers=2 fp=chrome")
+            }
+            add("INFO [Foreground] bound_ms=10 connected_ms=20 probe_ms=30 probe_ok=true exit_ip_ms=40 attempt=1")
+            add("INFO recovery detour_front_switched group=detour-sel-x target=y")
+        }
+        val selected = selectBoundedLogLines(lines, 2_000)
+        assertEquals(2_000, selected.size)
+        assertEquals(
+            LogRepository.MAX_HEADERS_FP_LINES,
+            selected.count { it.contains("[HeadersFp]") }
+        )
+        assertTrue(selected.any { it.contains("[Dashboard]") })
+        assertTrue(selected.any { it.contains("[Foreground]") })
+        assertTrue(selected.any { it.contains("detour_front_switched") })
+        // 保留的是最近的 HeadersFp，不是最早的
+        assertTrue(selected.any { it.contains("tag=node-499") })
+        assertFalse(selected.any { it.contains("tag=node-0 ") })
+    }
+
+    @Test
+    fun headersFpNotPreservedButForegroundAndDashboardAre() {
+        assertFalse(
+            LogRepository.isPreservedDiagnosticLine(
+                "INFO [HeadersFp] tag=x type=vless headers=2 fp=chrome"
+            )
+        )
+        assertTrue(
+            LogRepository.isPreservedDiagnosticLine(
+                "INFO [Foreground] bound_ms=1 connected_ms=2 probe_ms=3 " +
+                    "probe_ok=true exit_ip_ms=4 attempt=1"
+            )
+        )
+        assertTrue(
+            LogRepository.isPreservedDiagnosticLine(
+                "INFO [Dashboard] state=Connecting requested=Connected"
+            )
+        )
+        assertTrue(
+            LogRepository.isPreservedDiagnosticLine(
+                "INFO recovery detour_front_switched group=g target=t"
+            )
+        )
+    }
+
+    @Test
+    fun identicalHeadersFpLinesDedupedInBuffer() {
+        repository.setEnabled(false)
+        repository.clearLogs()
+        val line = "INFO [HeadersFp] tag=uk type=vless transport=ws headers=2 fp=chrome"
+        repeat(5) { repository.addAlwaysLog(line) }
+        repository.addAlwaysLog(
+            "INFO [HeadersFp] tag=jp type=vless transport=ws headers=2 fp=safari"
+        )
+        val text = repository.getLogsAsText()
+        assertEquals(1, text.lineSequence().count { it.contains("tag=uk") })
+        assertEquals(1, text.lineSequence().count { it.contains("tag=jp") })
+    }
+
+    @Test
     fun persistLoopUsesModeDependentBatchDelay() {
         val source = File("src/main/java/com/mubox/app/repository/LogRepository.kt")
             .readText(Charsets.UTF_8)
