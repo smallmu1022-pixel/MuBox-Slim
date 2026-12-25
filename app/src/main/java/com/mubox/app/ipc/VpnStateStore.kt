@@ -156,6 +156,24 @@ object VpnStateStore {
     private const val KEY_EXIT_IP_CACHE_IP = "exit_ip_cache_ip"
     private const val KEY_EXIT_IP_CACHE_NODE_KEY = "exit_ip_cache_node_key"
     private const val KEY_EXIT_IP_CACHE_ANCHOR_MS = "exit_ip_cache_anchor_ms"
+    // 缓存拉取时刻（elapsedRealtime）：15s 新鲜窗口内主界面直接
+    // 共用探针/上次拉取结果，不再重复冷拨号（debug-613 三份
+    // 并发 api.ip.sb 的修复）。旧版本缓存无此键读回 0 = 不新鲜，
+    // 只影响跳过拉取的判定，缓存显示本身仍按节点+锚点可用。
+    private const val KEY_EXIT_IP_CACHE_FETCHED_AT_MS = "exit_ip_cache_fetched_at_ms"
+    // :bg 回前台探针在飞标记（启动时刻+节点键+锚点）：主界面
+    // 回前台补拉时若同键探针正在飞，有界等待其共享缓存落盘，
+    // 不与探针各拨一份。探针结束（成败）即清；进程死了标记
+    // 靠启动时刻过期（等待上限 4s）自愈，不会无限等。
+    private const val KEY_EXIT_IP_PROBE_STARTED_AT_MS = "exit_ip_probe_started_at_ms"
+    private const val KEY_EXIT_IP_PROBE_NODE_KEY = "exit_ip_probe_node_key"
+    private const val KEY_EXIT_IP_PROBE_ANCHOR_MS = "exit_ip_probe_anchor_ms"
+    // 主界面在飞标记（同上三元组）：主界面先拨时 :bg 探针等其
+    // 共享缓存，不再第二份拨号。先后定序见
+    // ForegroundRecoveryPolicy.shouldYieldToOtherExitIpFetch。
+    private const val KEY_EXIT_IP_MAIN_STARTED_AT_MS = "exit_ip_main_started_at_ms"
+    private const val KEY_EXIT_IP_MAIN_NODE_KEY = "exit_ip_main_node_key"
+    private const val KEY_EXIT_IP_MAIN_ANCHOR_MS = "exit_ip_main_anchor_ms"
     enum class CoreMode {
         NONE,
         VPN,
@@ -308,7 +326,8 @@ object VpnStateStore {
     data class ExitIpCache(
         val ip: String,
         val nodeKey: String,
-        val anchorMs: Long
+        val anchorMs: Long,
+        val fetchedAtMs: Long = 0L
     )
 
     fun getExitIpCache(): ExitIpCache? {
@@ -317,21 +336,87 @@ object VpnStateStore {
         return ExitIpCache(
             ip = ip,
             nodeKey = mmkv.decodeString(KEY_EXIT_IP_CACHE_NODE_KEY, "") ?: "",
-            anchorMs = mmkv.decodeLong(KEY_EXIT_IP_CACHE_ANCHOR_MS, 0L)
+            anchorMs = mmkv.decodeLong(KEY_EXIT_IP_CACHE_ANCHOR_MS, 0L),
+            fetchedAtMs = mmkv.decodeLong(KEY_EXIT_IP_CACHE_FETCHED_AT_MS, 0L)
         )
     }
 
-    fun setExitIpCache(ip: String, nodeKey: String, anchorMs: Long) {
+    fun setExitIpCache(
+        ip: String,
+        nodeKey: String,
+        anchorMs: Long,
+        fetchedAtMs: Long = SystemClock.elapsedRealtime()
+    ) {
         if (ip.isBlank() || nodeKey.isBlank() || anchorMs <= 0L) return
         mmkv.encode(KEY_EXIT_IP_CACHE_IP, ip)
         mmkv.encode(KEY_EXIT_IP_CACHE_NODE_KEY, nodeKey)
         mmkv.encode(KEY_EXIT_IP_CACHE_ANCHOR_MS, anchorMs)
+        mmkv.encode(KEY_EXIT_IP_CACHE_FETCHED_AT_MS, fetchedAtMs)
     }
 
     fun clearExitIpCache() {
         mmkv.encode(KEY_EXIT_IP_CACHE_IP, "")
         mmkv.encode(KEY_EXIT_IP_CACHE_NODE_KEY, "")
         mmkv.encode(KEY_EXIT_IP_CACHE_ANCHOR_MS, 0L)
+        mmkv.encode(KEY_EXIT_IP_CACHE_FETCHED_AT_MS, 0L)
+    }
+
+    data class ExitIpProbeMarker(
+        val startedAtMs: Long,
+        val nodeKey: String,
+        val anchorMs: Long
+    )
+
+    /** :bg 探针开始拨号前落标记，主界面据此等待共享结果。 */
+    fun markExitIpProbeStarted(nodeKey: String, anchorMs: Long, startedAtMs: Long) {
+        if (nodeKey.isBlank() || anchorMs <= 0L || startedAtMs <= 0L) return
+        mmkv.encode(KEY_EXIT_IP_PROBE_NODE_KEY, nodeKey)
+        mmkv.encode(KEY_EXIT_IP_PROBE_ANCHOR_MS, anchorMs)
+        // 启动时刻最后写：主界面读到非零时刻时键已齐全。
+        mmkv.encode(KEY_EXIT_IP_PROBE_STARTED_AT_MS, startedAtMs)
+    }
+
+    fun getExitIpProbeMarker(): ExitIpProbeMarker? {
+        val startedAtMs = mmkv.decodeLong(KEY_EXIT_IP_PROBE_STARTED_AT_MS, 0L)
+        if (startedAtMs <= 0L) return null
+        return ExitIpProbeMarker(
+            startedAtMs = startedAtMs,
+            nodeKey = mmkv.decodeString(KEY_EXIT_IP_PROBE_NODE_KEY, "") ?: "",
+            anchorMs = mmkv.decodeLong(KEY_EXIT_IP_PROBE_ANCHOR_MS, 0L)
+        )
+    }
+
+    /** 只清自己那一发标记，不误删更新一发探针的标记。 */
+    fun clearExitIpProbeMarker(startedAtMs: Long) {
+        if (mmkv.decodeLong(KEY_EXIT_IP_PROBE_STARTED_AT_MS, 0L) != startedAtMs) return
+        mmkv.encode(KEY_EXIT_IP_PROBE_STARTED_AT_MS, 0L)
+        mmkv.encode(KEY_EXIT_IP_PROBE_NODE_KEY, "")
+        mmkv.encode(KEY_EXIT_IP_PROBE_ANCHOR_MS, 0L)
+    }
+
+    /** 主界面开始拨号前落标记，:bg 探针据此等待共享结果。 */
+    fun markExitIpMainFetchStarted(nodeKey: String, anchorMs: Long, startedAtMs: Long) {
+        if (nodeKey.isBlank() || anchorMs <= 0L || startedAtMs <= 0L) return
+        mmkv.encode(KEY_EXIT_IP_MAIN_NODE_KEY, nodeKey)
+        mmkv.encode(KEY_EXIT_IP_MAIN_ANCHOR_MS, anchorMs)
+        mmkv.encode(KEY_EXIT_IP_MAIN_STARTED_AT_MS, startedAtMs)
+    }
+
+    fun getExitIpMainFetchMarker(): ExitIpProbeMarker? {
+        val startedAtMs = mmkv.decodeLong(KEY_EXIT_IP_MAIN_STARTED_AT_MS, 0L)
+        if (startedAtMs <= 0L) return null
+        return ExitIpProbeMarker(
+            startedAtMs = startedAtMs,
+            nodeKey = mmkv.decodeString(KEY_EXIT_IP_MAIN_NODE_KEY, "") ?: "",
+            anchorMs = mmkv.decodeLong(KEY_EXIT_IP_MAIN_ANCHOR_MS, 0L)
+        )
+    }
+
+    fun clearExitIpMainFetchMarker(startedAtMs: Long) {
+        if (mmkv.decodeLong(KEY_EXIT_IP_MAIN_STARTED_AT_MS, 0L) != startedAtMs) return
+        mmkv.encode(KEY_EXIT_IP_MAIN_STARTED_AT_MS, 0L)
+        mmkv.encode(KEY_EXIT_IP_MAIN_NODE_KEY, "")
+        mmkv.encode(KEY_EXIT_IP_MAIN_ANCHOR_MS, 0L)
     }
 
     fun getPending(): String = mmkv.decodeString(KEY_VPN_PENDING, "") ?: ""

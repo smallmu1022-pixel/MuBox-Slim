@@ -102,4 +102,177 @@ internal object ForegroundRecoveryPolicy {
         return awayDurationMs >=
             effectiveLongBackgroundThresholdMs(powerSavingThresholdMs)
     }
+    /**
+     * 出口 IP 缓存新鲜窗口：探针/主界面任一进程刚拉到的结果，
+     * 15s 内另一触发直接共用，不再冷拨号。debug-613 日志实锤
+     * 回前台一刻三份 api.ip.sb 并发（主界面初始+补拉+:bg 探针），
+     * 设计的"合并热身"没成立，本窗口 + 探针标记等待是修复。
+     */
+    const val EXIT_IP_CACHE_FRESH_MS = 15_000L
+
+    /**
+     * 主界面等待 :bg 探针共享结果的上限：探针预算 3s + 落盘余量。
+     * 只在回前台触发的那一次拉取里有界等待，不是后台轮询；
+     * 超时或探针失败就走自己的重试阶梯，不无限等。
+     */
+    const val EXIT_IP_PROBE_SHARE_WAIT_MS = 4_000L
+
+    /** 缓存是否新鲜到可跳过本次拉取：时间戳未知/来自未来一律不算新鲜。 */
+    fun isExitIpCacheFresh(fetchedAtMs: Long, nowMs: Long): Boolean {
+        if (fetchedAtMs <= 0L || nowMs < fetchedAtMs) return false
+        return nowMs - fetchedAtMs <= EXIT_IP_CACHE_FRESH_MS
+    }
+
+    /**
+     * 是否应等 :bg 探针的共享结果：探针标记必须同节点同锚点、
+     * 且刚启动不久。键不一致（换节点/重连）绝不等旧探针，
+     * 标记过期（探针进程死了没清）也不等。
+     */
+    fun shouldWaitForExitIpProbeShare(
+        probeStartedAtMs: Long,
+        probeNodeKey: String?,
+        probeAnchorMs: Long,
+        currentNodeKey: String?,
+        currentAnchorMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (probeStartedAtMs <= 0L || nowMs < probeStartedAtMs) return false
+        if (nowMs - probeStartedAtMs > EXIT_IP_PROBE_SHARE_WAIT_MS) return false
+        if (probeNodeKey.isNullOrBlank() || currentNodeKey.isNullOrBlank()) return false
+        if (probeNodeKey != currentNodeKey) return false
+        if (probeAnchorMs <= 0L || currentAnchorMs <= 0L) return false
+        return probeAnchorMs == currentAnchorMs
+    }
+
+    /**
+     * 双进程同时想拨 api.ip.sb 时谁让行：先启动者拨号、后到者
+     * 等共享缓存；同一毫秒启动时探针优先（主界面让行），避免
+     * 双方互等到超时再双拨。debug-613 实测主界面先拨 442ms、
+     * 探针后拨，只让主界面等探针治不了这种先后，必须双向。
+     */
+    fun shouldYieldToOtherExitIpFetch(
+        otherStartedAtMs: Long,
+        myStartedAtMs: Long,
+        otherIsProbe: Boolean
+    ): Boolean {
+        if (otherStartedAtMs <= 0L || myStartedAtMs <= 0L) return false
+        return if (otherIsProbe) {
+            otherStartedAtMs <= myStartedAtMs
+        } else {
+            otherStartedAtMs < myStartedAtMs
+        }
+    }
+
+    /** 探针共享缓存是否已落盘：可用性另行判定，这里只看是不是探针启动后写的。 */
+    fun isExitIpProbeShareReady(cacheFetchedAtMs: Long, probeStartedAtMs: Long): Boolean =
+        probeStartedAtMs > 0L && cacheFetchedAtMs >= probeStartedAtMs
+}
+
+/**
+ * 出口 IP 拉取单飞门（主进程内）：同节点同锚点的并发触发
+ * （连接键变化的初始拉取 + 回前台补拉 + 手动点击）合并为
+ * 一次在飞请求，后到者共用结果、不取消重发——旧实现每次
+ * 触发都 cancel 旧 Job 重拨，debug-613 日志里回前台一刻
+ * 因此出现两份主进程 api.ip.sb 连接。
+ *
+ * 换节点/换锚点的新触发作废旧代次（RESTART），旧结果迟到
+ * 时 [finish] 返回 current=false 被丢弃，不冒充新节点。
+ * 失败同样清在飞状态，下一次触发可重试，不毒化缓存/状态。
+ * 合并时 autoRetry/keepCurrentOnFailure/foregroundReturn
+ * 取或，避免后到触发的语义被先到者吞掉。
+ */
+internal class ExitIpFetchGate {
+
+    data class Key(val anchorMs: Long, val nodeKey: String)
+
+    enum class Decision { START, COALESCE, RESTART }
+
+    data class Request(val decision: Decision, val generation: Long)
+
+    data class Finish(
+        val current: Boolean,
+        val autoRetry: Boolean,
+        val keepCurrentOnFailure: Boolean,
+        val foregroundReturn: Boolean
+    )
+
+    private var inFlightKey: Key? = null
+    private var generation = 0L
+    private var autoRetry = false
+    private var keepCurrentOnFailure = false
+    private var foregroundReturn = false
+
+    @Synchronized
+    fun request(
+        key: Key,
+        autoRetry: Boolean,
+        keepCurrentOnFailure: Boolean,
+        foregroundReturn: Boolean
+    ): Request {
+        val coalescable = inFlightKey == key &&
+            key.anchorMs > 0L && key.nodeKey.isNotBlank()
+        if (coalescable) {
+            this.autoRetry = this.autoRetry || autoRetry
+            this.keepCurrentOnFailure =
+                this.keepCurrentOnFailure || keepCurrentOnFailure
+            this.foregroundReturn = this.foregroundReturn || foregroundReturn
+            return Request(Decision.COALESCE, generation)
+        }
+        val decision = if (inFlightKey == null) Decision.START else Decision.RESTART
+        inFlightKey = key
+        generation++
+        this.autoRetry = autoRetry
+        this.keepCurrentOnFailure = keepCurrentOnFailure
+        this.foregroundReturn = foregroundReturn
+        return Request(decision, generation)
+    }
+
+    /**
+     * 在飞请求结束（成功或失败都调）：代次仍是当前才允许写回，
+     * 并清在飞状态让下一次触发（重试/手动）能重新发起。
+     * 旧代次迟到只返回 current=false，不清新请求的在飞状态。
+     */
+    @Synchronized
+    fun finish(requestGeneration: Long): Finish {
+        if (requestGeneration != generation || inFlightKey == null) {
+            return Finish(
+                current = false,
+                autoRetry = autoRetry,
+                keepCurrentOnFailure = keepCurrentOnFailure,
+                foregroundReturn = foregroundReturn
+            )
+        }
+        val result = Finish(
+            current = true,
+            autoRetry = autoRetry,
+            keepCurrentOnFailure = keepCurrentOnFailure,
+            foregroundReturn = foregroundReturn
+        )
+        inFlightKey = null
+        return result
+    }
+
+    /** 合并后的触发语义快照（不结束请求）：重试判定在拉取中途读。 */
+    @Synchronized
+    fun mergedFlags(requestGeneration: Long): Finish = Finish(
+        current = requestGeneration == generation && inFlightKey != null,
+        autoRetry = autoRetry,
+        keepCurrentOnFailure = keepCurrentOnFailure,
+        foregroundReturn = foregroundReturn
+    )
+
+    /** 本代次是否仍是在飞的那一发（换节点/断开作废后为假）。 */
+    @Synchronized
+    fun isCurrent(requestGeneration: Long, key: Key): Boolean =
+        requestGeneration == generation && inFlightKey == key
+
+    /** 断开/状态失效时作废在飞请求：旧结果迟到一律丢弃。 */
+    @Synchronized
+    fun invalidate() {
+        inFlightKey = null
+        generation++
+    }
+
+    @Synchronized
+    fun isInFlight(key: Key): Boolean = inFlightKey == key
 }

@@ -1278,6 +1278,90 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
         var probeOk = false
         var exitIpMs = -1L
         var attempt = 0
+        // 拨号前落跨进程标记：主界面回前台补拉看到同节点同锚点
+        // 探针在飞时，有界等待下面写缓存的共享结果，不再与探针
+        // 各拨一份 api.ip.sb（debug-613 三份并发的修复）。
+        val probeNodeKey = VpnStateStore.getSelectedNodeId()
+        val probeAnchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+        VpnStateStore.markExitIpProbeStarted(
+            nodeKey = probeNodeKey,
+            anchorMs = probeAnchorMs,
+            startedAtMs = probeStartMs
+        )
+        var exitIpSource = "probe"
+        try {
+        // 先共用共享结果，不重复拨号：15s 内新鲜缓存（主界面刚
+        // 拉到）直接判链路通；主界面同键先拨在飞则有界等其缓存
+        // 落盘。debug-613 实测主界面先拨、探针后拨，只让主界面
+        // 等探针治不了，必须双向定序（先启动者拨、后到者等）。
+        fun sharedFreshIp(): String? {
+            val cached = VpnStateStore.getExitIpCache() ?: return null
+            val usable = ForegroundRecoveryPolicy.isExitIpCacheUsable(
+                cachedIp = cached.ip,
+                cachedNodeKey = cached.nodeKey,
+                cachedAnchorMs = cached.anchorMs,
+                currentNodeKey = probeNodeKey,
+                currentAnchorMs = probeAnchorMs
+            )
+            if (!usable) return null
+            val fresh = ForegroundRecoveryPolicy.isExitIpCacheFresh(
+                fetchedAtMs = cached.fetchedAtMs,
+                nowMs = SystemClock.elapsedRealtime()
+            )
+            return if (fresh) cached.ip else null
+        }
+        var sharedIp = sharedFreshIp()
+        if (sharedIp != null) {
+            exitIpSource = "cache_fresh"
+        } else {
+            val mainMarker = VpnStateStore.getExitIpMainFetchMarker()
+            val waitMain = mainMarker != null &&
+                ForegroundRecoveryPolicy.shouldWaitForExitIpProbeShare(
+                    probeStartedAtMs = mainMarker.startedAtMs,
+                    probeNodeKey = mainMarker.nodeKey,
+                    probeAnchorMs = mainMarker.anchorMs,
+                    currentNodeKey = probeNodeKey,
+                    currentAnchorMs = probeAnchorMs,
+                    nowMs = SystemClock.elapsedRealtime()
+                ) &&
+                ForegroundRecoveryPolicy.shouldYieldToOtherExitIpFetch(
+                    otherStartedAtMs = mainMarker.startedAtMs,
+                    myStartedAtMs = probeStartMs,
+                    otherIsProbe = false
+                )
+            if (waitMain && mainMarker != null) {
+                val deadlineMs = mainMarker.startedAtMs +
+                    ForegroundRecoveryPolicy.EXIT_IP_PROBE_SHARE_WAIT_MS
+                while (SystemClock.elapsedRealtime() < deadlineMs) {
+                    delay(100L)
+                    val cached = VpnStateStore.getExitIpCache()
+                    if (cached != null &&
+                        ForegroundRecoveryPolicy.isExitIpProbeShareReady(
+                            cacheFetchedAtMs = cached.fetchedAtMs,
+                            probeStartedAtMs = mainMarker.startedAtMs
+                        )
+                    ) {
+                        sharedIp = sharedFreshIp()
+                        break
+                    }
+                    val current = VpnStateStore.getExitIpMainFetchMarker()
+                    if (current == null ||
+                        current.startedAtMs != mainMarker.startedAtMs
+                    ) {
+                        sharedIp = sharedFreshIp()
+                        break
+                    }
+                }
+                if (sharedIp != null) exitIpSource = "main_cache"
+            }
+        }
+        if (sharedIp != null) {
+            // 共享结果证明同一条链刚走通：探针判通，不拨号、
+            // 不切换、不关存量。attempt=0 表示本发未拨 api.ip.sb。
+            probeOk = true
+            attempt = 0
+            exitIpMs = SystemClock.elapsedRealtime() - probeStartMs
+        } else {
         runCatching {
             val settings = SettingsRepository.getInstance(applicationContext).settings.value
             val proxyPort = settings.proxyPort
@@ -1290,14 +1374,20 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
             exitIpMs = SystemClock.elapsedRealtime() - probeStartMs
             if (!ip.isNullOrBlank()) {
                 probeOk = true
-                // 探针顺手把出口 IP 写缓存：主界面冷启动同节点
-                // 同锚点立即显示，不再等自己冷拉一遍。
+                // 探针顺手把出口 IP 写缓存（带拉取时刻）：主界面
+                // 同节点同锚点、15s 新鲜窗口内直接共用显示，
+                // 不再等自己冷拉一遍。
                 VpnStateStore.setExitIpCache(
                     ip = ip,
                     nodeKey = VpnStateStore.getSelectedNodeId(),
                     anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
                 )
+                // 缓存已落盘再清标记：等共享的主界面醒来必读到新缓存。
+                VpnStateStore.clearExitIpProbeMarker(probeStartMs)
             } else {
+                // api.ip.sb 这发已失败：先清标记放主界面走自己的
+                // 重试阶梯，下面的延迟确认只判链路、不占共享等待。
+                VpnStateStore.clearExitIpProbeMarker(probeStartMs)
                 // 出口回显单点故障不能误判整条链：延迟测试 URL
                 // 再确认一次，通了就不切换、不关连接。
                 attempt = 2
@@ -1311,10 +1401,18 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
             if (e is CancellationException) throw e
             Log.w(SingBoxService.TAG, "foreground recovery probe failed", e)
         }
+        }
+        } finally {
+            // 成败都清自己那一发标记：成功时缓存已落盘供主界面
+            // 共用，失败时主界面立刻转自己的重试阶梯，不空等。
+            VpnStateStore.clearExitIpProbeMarker(probeStartMs)
+        }
         val probeMs = SystemClock.elapsedRealtime() - probeStartMs
         LogRepository.getInstance().addAlwaysLog(
             "INFO [Foreground] bound_ms=-1 connected_ms=-1 probe_ms=$probeMs " +
                 "probe_ok=$probeOk exit_ip_ms=$exitIpMs attempt=$attempt " +
+                "exit_ip_source=$exitIpSource " +
+                "deduped=${exitIpSource != "probe"} " +
                 "away_ms=$awayDurationMs was_power_saving=$wasPowerSaving " +
                 "stale=${staleConnectionIds.size} selected=${currentProxyTag.orEmpty()}"
         )
