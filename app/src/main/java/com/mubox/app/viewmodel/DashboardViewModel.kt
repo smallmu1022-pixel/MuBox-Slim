@@ -29,6 +29,8 @@ import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.ipc.SingBoxRemote
 import com.mubox.app.ipc.VpnStateStore
 import com.mubox.app.lifecycle.AppLifecycleObserver
+import com.mubox.app.service.ExitIpFetchGate
+import com.mubox.app.service.ForegroundRecoveryPolicy
 import com.mubox.app.service.SingBoxService
 import com.mubox.app.service.ServiceState
 import com.mubox.app.service.ProxyOnlyService
@@ -179,10 +181,19 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private var exitIpFetchJob: Job? = null
     private var lastExitIpFetchKey: Pair<Long, String?>? = null
 
-    // 出口 IP 拉取代次：每次新拉取/断开都递增作废旧拉取。仅靠 Job.cancel
-    // 不够——旧请求迟到完成时若只看连接态，会把旧节点 IP 写回新节点。
-    @Volatile
-    private var exitIpFetchGeneration = 0L
+    // 出口 IP 单飞门：同节点同锚点的并发触发（初始拉取+回前台
+    // 补拉+手动）合并为一次在飞请求，后到者共用结果不取消重发；
+    // 换节点/断开作废旧代次，旧结果迟到丢弃（见 ExitIpFetchGate）。
+    // debug-613 日志回前台三份 api.ip.sb 并发即旧实现逐触发
+    // cancel 重拨 + :bg 探针各拨一份所致。
+    private val exitIpFetchGate = ExitIpFetchGate()
+
+    // 回前台校准耗时埋点（INFO [Foreground] 行）：ViewModel 创建
+    // 起算，bound_ms=IPC 绑定耗时，connected_ms=首次翻 Connected
+    // 耗时。-1 = 本轮还没发生。真断开时重置，下一轮重新计。
+    private val calibrationStartElapsedMs = SystemClock.elapsedRealtime()
+    @Volatile private var ipcBoundMs: Long = -1L
+    @Volatile private var connectedCalibrationMs: Long = -1L
     // 裸 Boolean 有竞态且无边沿通知：改 StateFlow 参与四输入 combine，
     // 任一条件后到都能电平触发补启动，不依赖谁先谁后。
     internal val _statsUiActive = MutableStateFlow(false)
@@ -383,16 +394,41 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // 用于过滤 IPC 连接初期的虚假 STOPPED 状态
     private var systemVpnDetectedOnBoot = false
 
+    // 连接状态变更防抖 Job 等：声明必须在 init 之前——状态收集器
+    // 已改为 init 开头先行启动，Main.immediate 下首个状态回调可能
+    // 在构造期间同步到达，字段未初始化会被后续初始化器覆盖丢引用。
+    private var pendingIdleJob: Job? = null
+    private var pendingConnectingJob: Job? = null
+    internal var startGraceUntilElapsedMs: Long? = null
+    private var refreshStateJob: Job? = null
+    internal var startCoreJob: Job? = null
+    internal var startServiceDispatched = false
+    internal var stopRequestedByUser = false
+
+
     // 2025-fix: 使用更健壮的 IPC 绑定逻辑
     // 原因: 原来的等待只有 1000ms，在系统负载高时可能不够
     // 改进: 增加重试次数 + 每次重试前先尝试 ensureBound
     init {
+        // 状态收集器先启动再绑定：旧实现排在绑定循环之后，绑定慢时
+        // 状态推送到了也没人收，界面多等一轮。收集器幂等，先行无害。
+        startStateCollector()
         viewModelScope.launch {
-            // 第一阶段：确保 IPC 绑定（带重试）
+            // 第一阶段：确保 IPC 绑定（带重试）。每轮最多等 300ms
+            // 但 50ms 轮询一次，绑定一完成立刻继续，不再固定睡满
+            // 300ms（旧实现每次无条件 delay(300)，最快也要等 300ms
+            // 才翻状态）。总预算仍 5 轮共 1500ms 不变。
             for (attempt in 1..5) {
                 runCatching { SingBoxRemote.ensureBound(getApplication()) }
-                delay(300) // 每次等待 300ms，总共最大 1500ms
+                var waitedMs = 0L
+                while (!SingBoxRemote.isBound() && waitedMs < 300L) {
+                    delay(50)
+                    waitedMs += 50L
+                }
                 if (SingBoxRemote.isBound()) {
+                    if (ipcBoundMs < 0L) {
+                        ipcBoundMs = SystemClock.elapsedRealtime() - calibrationStartElapsedMs
+                    }
                     Log.i(TAG, "IPC bound successfully on attempt $attempt")
                     break
                 }
@@ -441,9 +477,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 setConnectionState(trustedInitialState)
             }
 
-            // 第三阶段：确保状态收集器启动（关键修复）
-            // 原来只在绑定成功后才启动，现在无论绑定是否成功都启动
-            // 这样即使 IPC 绑定失败，MMKV 状态也能持续更新 UI
+            // 第三阶段：收集器已在 init 开头启动，这里幂等兜底。
             startStateCollector()
         }
 
@@ -473,11 +507,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 Triple(state, nodeId, connectedAt)
             }.distinctUntilChanged().collect { (state, nodeId, connectedAt) ->
                 if (state != ConnectionState.Connected || connectedAt == null) {
-                    exitIpFetchGeneration++
+                    exitIpFetchGate.invalidate()
                     exitIpFetchJob?.cancel()
                     exitIpFetchJob = null
                     if (connectedAt == null) {
-                        // 真断开（连接锚点已清零）：清掉已取的 IP，下次接通重新拉
+                        // 真断开（连接锚点已清零）：清掉已取的 IP 与
+                        // 持久缓存，下次接通重新拉，旧出口不残留。
+                        VpnStateStore.clearExitIpCache()
                         lastExitIpFetchKey = null
                         if (_exitIpState.value != ExitIpState.Unavailable) {
                             _exitIpState.value = ExitIpState.Unavailable
@@ -502,9 +538,32 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     return@collect
                 }
                 lastExitIpFetchKey = key
-                // 新一次接通/换节点：先清旧 IP 显示“—”，不拿旧节点出口冒充新节点
-                _exitIpState.value = ExitIpState.Unavailable
-                refreshExitIp(autoRetry = true)
+                // 出口 IP 缓存：同节点同锚点（主进程被杀重建、VPN
+                // 还连着）立即显示缓存值，后台重拉核对、不同则
+                // 替换；换节点/新锚点缓存不可用，清掉显示“—”，
+                // 不拿旧节点出口冒充新节点。
+                val nodeKey = nodeId?.takeIf { it.isNotBlank() }
+                    ?: VpnStateStore.getSelectedNodeId()
+                val cached = VpnStateStore.getExitIpCache()
+                val cacheUsable = cached != null &&
+                    ForegroundRecoveryPolicy.isExitIpCacheUsable(
+                        cachedIp = cached.ip,
+                        cachedNodeKey = cached.nodeKey,
+                        cachedAnchorMs = cached.anchorMs,
+                        currentNodeKey = nodeKey,
+                        currentAnchorMs = connectedAt
+                    )
+                if (cacheUsable) {
+                    _exitIpState.value = ExitIpState.Available(cached!!.ip)
+                } else {
+                    if (cached != null) VpnStateStore.clearExitIpCache()
+                    _exitIpState.value = ExitIpState.Unavailable
+                }
+                refreshExitIp(
+                    autoRetry = true,
+                    foregroundReturn = true,
+                    keepCurrentOnFailure = cacheUsable
+                )
             }
         }
 
@@ -516,15 +575,23 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!foreground) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
                 if (_exitIpState.value is ExitIpState.Available) return@collect
-                // 错峰：回前台瞬间已有 IPC 校准、流量采样恢复和
-                // :bg 前置预热/省电通道热替换，出口 IP 补拉延后
-                // 1.2s 再发，避免冷启动时网络与 CPU 峰值叠加。
-                // 延后期间若又切后台则放弃本次补拉，下次回前台再补。
-                delay(FOREGROUND_EXIT_IP_STAGGER_MS)
+                // 错峰：短暂切后台回来仍延后 1.2s，避免与 IPC
+                // 校准/采样恢复叠峰值；长后台返回（或主进程冷
+                // 启动、离开时长未知）补拉本身就是链路热身，
+                // 跳过错峰立即发。延后期间若又切后台则放弃本次
+                // 补拉，下次回前台再补。
+                val skipStagger = ForegroundRecoveryPolicy.shouldSkipExitIpStagger(
+                    awayDurationMs = AppLifecycleObserver.lastForegroundReturnAwayMs,
+                    powerSavingThresholdMs =
+                        settingsRepository.settings.value.backgroundPowerSavingDelay.delayMs
+                )
+                if (!skipStagger) {
+                    delay(FOREGROUND_EXIT_IP_STAGGER_MS)
+                }
                 if (!AppLifecycleObserver.isAppInForeground.value) return@collect
                 if (_connectionState.value != ConnectionState.Connected) return@collect
                 if (_exitIpState.value is ExitIpState.Available) return@collect
-                refreshExitIp(autoRetry = true)
+                refreshExitIp(autoRetry = true, foregroundReturn = true)
             }
         }
 
@@ -567,14 +634,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 确保只在 IPC 绑定完成后调用一次
      * 注意: 现在允许重复调用（幂等），内部会检查是否已启动
      */
-    // 2025-fix: 用于处理连接状态变更的防抖 Job
-    private var pendingIdleJob: Job? = null
-    private var pendingConnectingJob: Job? = null
-    internal var startGraceUntilElapsedMs: Long? = null
-    private var refreshStateJob: Job? = null
-    internal var startCoreJob: Job? = null
-    internal var startServiceDispatched = false
-    internal var stopRequestedByUser = false
     /**
      * 启动状态收集器（幂等方法）
      * 2025-fix-v12: 确保只启动一次，但保证在 init 和 refreshState 中都会被调用
@@ -671,6 +730,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         nowElapsedMs
                     }
                     _connectedAtElapsedMs.value = anchor
+                    if (connectedCalibrationMs < 0L) {
+                        connectedCalibrationMs =
+                            SystemClock.elapsedRealtime() - calibrationStartElapsedMs
+                    }
                     startTrafficMonitor()
                 } else {
                     // 已是 Connected 也幂等补启动：连接态错位时值不变
@@ -771,7 +834,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         if (_connectionState.value != ConnectionState.Idle) {
             _connectionState.value = ConnectionState.Idle
             _connectedAtElapsedMs.value = null
+            connectedCalibrationMs = -1L
             VpnStateStore.clearConnectedSinceElapsedMs()
+            VpnStateStore.clearExitIpCache()
+            exitIpFetchGate.invalidate()
+            exitIpFetchJob?.cancel()
+            exitIpFetchJob = null
             stopTrafficMonitor()
             trafficMonitor.resetSession()
             stopPingTest()
@@ -1342,42 +1410,250 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * 失败不等于真没网。手动点 IP 同样走重试阶梯：链式场景下单次 6 秒
      * 必然超时，手动刷新不重试只会每次都显示“获取失败”。
      */
-    private fun refreshExitIp(autoRetry: Boolean = false) {
-        // 先递增代次作废旧拉取，再取消旧 Job：旧请求即使迟到完成，
-        // 写回前的代次校验也会把它丢弃。
-        val generation = ++exitIpFetchGeneration
-        exitIpFetchJob?.cancel()
-        exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val proxyPort = settingsRepository.settings.value.proxyPort
-            // 不用 runCatching 包：那会吞 CancellationException，让已取消
-            // 的拉取继续重试/写回。普通失败 fetchExitIp 已返回 null。
-            var ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = 0)
-            if (autoRetry) {
-                // attemptIndex 递增 = 超时预算递进（见 ExitIpFetcher
-                // .attemptTimeouts）：链式两跳 + 核心 10 秒 DNS exchange
-                // 扛不住旧的每次 6 秒 call 超时，后两次必须放宽。
-                for ((index, retryDelayMs) in ExitIpFetcher.retryDelaysMs().withIndex()) {
-                    if (!ip.isNullOrBlank()) break
-                    // 给核心一点热身时间；中途断开或换节点时本 Job 会被取消。
-                    delay(retryDelayMs)
-                    if (!isActive || generation != exitIpFetchGeneration) return@launch
-                    if (_connectionState.value != ConnectionState.Connected) return@launch
-                    ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = index + 1)
-                }
-            }
-            if (!isActive) return@launch
-            if (!shouldApplyExitIpResult(
-                    fetchGeneration = generation,
-                    currentGeneration = exitIpFetchGeneration,
-                    connected = _connectionState.value == ConnectionState.Connected
+    /** 当前出口 IP 拉取键：连接锚点 + 节点键，换任一即新一发。 */
+    private fun currentExitIpFetchKey(): ExitIpFetchGate.Key =
+        ExitIpFetchGate.Key(
+            anchorMs = _connectedAtElapsedMs.value ?: 0L,
+            nodeKey = activeNodeId.value?.takeIf { it.isNotBlank() }
+                ?: VpnStateStore.getSelectedNodeId()
+        )
+
+    /** 同键且 15s 内刚拉到的缓存 IP（探针/上次拉取共享），无则 null。 */
+    private fun freshSharedExitIp(key: ExitIpFetchGate.Key): String? {
+        val cached = VpnStateStore.getExitIpCache() ?: return null
+        val usable = ForegroundRecoveryPolicy.isExitIpCacheUsable(
+            cachedIp = cached.ip,
+            cachedNodeKey = cached.nodeKey,
+            cachedAnchorMs = cached.anchorMs,
+            currentNodeKey = key.nodeKey,
+            currentAnchorMs = key.anchorMs
+        )
+        if (!usable) return null
+        val fresh = ForegroundRecoveryPolicy.isExitIpCacheFresh(
+            fetchedAtMs = cached.fetchedAtMs,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+        return if (fresh) cached.ip else null
+    }
+
+    /**
+     * 有界等待 :bg 回前台探针的共享结果：同节点同锚点探针在飞时
+     * 等其缓存落盘（上限 EXIT_IP_PROBE_SHARE_WAIT_MS，只在这一次
+     * 回前台拉取里等，不是后台轮询）。探针失败清标记后立即返回
+     * null 转自己的重试阶梯；无探针/键不一致/标记过期不等。
+     */
+    private suspend fun awaitProbeSharedExitIp(
+        key: ExitIpFetchGate.Key
+    ): String? {
+        val marker = VpnStateStore.getExitIpProbeMarker() ?: return null
+        val wait = ForegroundRecoveryPolicy.shouldWaitForExitIpProbeShare(
+            probeStartedAtMs = marker.startedAtMs,
+            probeNodeKey = marker.nodeKey,
+            probeAnchorMs = marker.anchorMs,
+            currentNodeKey = key.nodeKey,
+            currentAnchorMs = key.anchorMs,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+        if (!wait) return null
+        val deadlineMs = marker.startedAtMs +
+            ForegroundRecoveryPolicy.EXIT_IP_PROBE_SHARE_WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadlineMs) {
+            delay(100L)
+            val cached = VpnStateStore.getExitIpCache()
+            if (cached != null &&
+                ForegroundRecoveryPolicy.isExitIpProbeShareReady(
+                    cacheFetchedAtMs = cached.fetchedAtMs,
+                    probeStartedAtMs = marker.startedAtMs
                 )
             ) {
-                return@launch
+                // 探针已落盘：新鲜共用判定统一走 freshSharedExitIp
+                // （含同节点同锚点校验），不直接信标记。
+                return freshSharedExitIp(key)
             }
-            _exitIpState.value = if (ip.isNullOrBlank()) {
-                ExitIpState.Failed
-            } else {
-                ExitIpState.Available(ip)
+            // 标记已清且无共享缓存 = 探针那发失败，转自己拉。
+            val current = VpnStateStore.getExitIpProbeMarker()
+            if (current == null || current.startedAtMs != marker.startedAtMs) {
+                return freshSharedExitIp(key)
+            }
+        }
+        return freshSharedExitIp(key)
+    }
+
+    private fun refreshExitIp(
+        autoRetry: Boolean = false,
+        foregroundReturn: Boolean = false,
+        keepCurrentOnFailure: Boolean = false,
+        forceFetch: Boolean = false
+    ) {
+        val key = currentExitIpFetchKey()
+        val request = exitIpFetchGate.request(
+            key = key,
+            autoRetry = autoRetry,
+            keepCurrentOnFailure = keepCurrentOnFailure,
+            foregroundReturn = foregroundReturn
+        )
+        if (request.decision == ExitIpFetchGate.Decision.COALESCE) {
+            // 同键已有在飞拉取：共用其结果，不取消、不重拨。
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO [Foreground] bound_ms=$ipcBoundMs " +
+                    "connected_ms=$connectedCalibrationMs probe_ms=-1 " +
+                    "probe_ok=pending exit_ip_ms=0 attempt=0 " +
+                    "exit_ip_ok=pending exit_ip_source=single_flight " +
+                    "deduped=true"
+            )
+            return
+        }
+        if (request.decision == ExitIpFetchGate.Decision.RESTART) {
+            // 换节点/换锚点：旧一发已作废，取消其 Job 断连。
+            exitIpFetchJob?.cancel()
+        }
+        val generation = request.generation
+        exitIpFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val fetchStartMs = SystemClock.elapsedRealtime()
+            var attempts = 0
+            var source = "fetch"
+            var ip: String? = null
+            try {
+                if (!forceFetch) {
+                    // 先共用新鲜缓存（探针刚拉到/上次刚拉到），
+                    // 再等在飞探针的共享结果，都没有才自己拨号。
+                    ip = freshSharedExitIp(key)
+                    if (ip != null) {
+                        source = "cache_fresh"
+                    } else {
+                        ip = awaitProbeSharedExitIp(key)
+                        if (ip != null) source = "probe_cache"
+                    }
+                }
+                if (ip.isNullOrBlank()) {
+                    // 拨号前落跨进程标记：:bg 探针后到时等本发
+                    // 共享缓存，不第二份拨号。落标记后再复查探针
+                    // 标记定序——探针不晚于本发则撤标记等探针，
+                    // 本发先启动则自己拨、探针让行，防互等双拨。
+                    val mainStartedAtMs = SystemClock.elapsedRealtime()
+                    VpnStateStore.markExitIpMainFetchStarted(
+                        nodeKey = key.nodeKey,
+                        anchorMs = key.anchorMs,
+                        startedAtMs = mainStartedAtMs
+                    )
+                    try {
+                    if (!forceFetch) {
+                        val probeMarker = VpnStateStore.getExitIpProbeMarker()
+                        val yieldToProbe = probeMarker != null &&
+                            ForegroundRecoveryPolicy
+                                .shouldWaitForExitIpProbeShare(
+                                    probeStartedAtMs = probeMarker.startedAtMs,
+                                    probeNodeKey = probeMarker.nodeKey,
+                                    probeAnchorMs = probeMarker.anchorMs,
+                                    currentNodeKey = key.nodeKey,
+                                    currentAnchorMs = key.anchorMs,
+                                    nowMs = SystemClock.elapsedRealtime()
+                                ) &&
+                            ForegroundRecoveryPolicy
+                                .shouldYieldToOtherExitIpFetch(
+                                    otherStartedAtMs = probeMarker.startedAtMs,
+                                    myStartedAtMs = mainStartedAtMs,
+                                    otherIsProbe = true
+                                )
+                        if (yieldToProbe) {
+                            VpnStateStore.clearExitIpMainFetchMarker(
+                                mainStartedAtMs
+                            )
+                            ip = awaitProbeSharedExitIp(key)
+                            if (ip != null) source = "probe_cache"
+                        }
+                    }
+                    if (ip.isNullOrBlank()) {
+                    source = "fetch"
+                    attempts = 1
+                    val proxyPort = settingsRepository.settings.value.proxyPort
+                    // 不用 runCatching 包：那会吞 CancellationException，
+                    // 让已取消的拉取继续重试/写回。普通失败返回 null。
+                    ip = ExitIpFetcher.fetchExitIp(proxyPort, attemptIndex = 0)
+                    // autoRetry 读合并后语义：后到触发要求重试时，
+                    // 先到那一发也要走阶梯，不被单飞吞掉。
+                    if (exitIpFetchGate.mergedFlags(generation).autoRetry) {
+                        for ((index, retryDelayMs) in
+                            ExitIpFetcher.retryDelaysMs().withIndex()) {
+                            if (!ip.isNullOrBlank()) break
+                            delay(retryDelayMs)
+                            if (!isActive ||
+                                !exitIpFetchGate.isCurrent(generation, key)
+                            ) {
+                                return@launch
+                            }
+                            if (_connectionState.value !=
+                                ConnectionState.Connected
+                            ) {
+                                return@launch
+                            }
+                            attempts = index + 2
+                            ip = ExitIpFetcher.fetchExitIp(
+                                proxyPort,
+                                attemptIndex = index + 1
+                            )
+                        }
+                    }
+                    if (!ip.isNullOrBlank() && source == "fetch" &&
+                        exitIpFetchGate.isCurrent(generation, key)
+                    ) {
+                        // 先落共享缓存再清标记：等共享的探针醒来
+                        // 必读到本发结果，不会因标记先清而误拨。
+                        // 代次已作废（换节点）不写，防旧出口落盘。
+                        VpnStateStore.setExitIpCache(
+                            ip, key.nodeKey, key.anchorMs
+                        )
+                    }
+                    }
+                    } finally {
+                        VpnStateStore.clearExitIpMainFetchMarker(
+                            mainStartedAtMs
+                        )
+                    }
+                }
+                if (!isActive) return@launch
+                val flags = exitIpFetchGate.mergedFlags(generation)
+                // 写回三重校验：代次仍当前 + 仍已连接 + 键仍是当前
+                // 节点/锚点。任一不符丢弃，不拿旧出口冒充新节点。
+                if (!flags.current ||
+                    _connectionState.value != ConnectionState.Connected ||
+                    currentExitIpFetchKey() != key
+                ) {
+                    return@launch
+                }
+                if (!ip.isNullOrBlank()) {
+                    if (source == "fetch") {
+                        // 自己拉到的才回写持久缓存（节点键+锚点+
+                        // 拉取时刻绑定）；共用缓存不刷新时刻，
+                        // 新鲜窗口不被反复续命。
+                        VpnStateStore.setExitIpCache(ip, key.nodeKey, key.anchorMs)
+                    }
+                    _exitIpState.value = ExitIpState.Available(ip)
+                } else if (!flags.keepCurrentOnFailure ||
+                    _exitIpState.value !is ExitIpState.Available
+                ) {
+                    _exitIpState.value = ExitIpState.Failed
+                }
+                // keepCurrentOnFailure 且已有缓存显示：失败保留
+                // 缓存值（同节点同锚点），不闪成“获取失败”，
+                // 也不清持久缓存，下次触发可重试。
+                if (flags.foregroundReturn) {
+                    LogRepository.getInstance().addAlwaysLog(
+                        "INFO [Foreground] bound_ms=$ipcBoundMs " +
+                            "connected_ms=$connectedCalibrationMs " +
+                            "probe_ms=-1 probe_ok=pending " +
+                            "exit_ip_ms=" +
+                            "${SystemClock.elapsedRealtime() - fetchStartMs} " +
+                            "attempt=$attempts " +
+                            "exit_ip_ok=${!ip.isNullOrBlank()} " +
+                            "exit_ip_source=$source " +
+                            "deduped=${source != "fetch"}"
+                    )
+                }
+            } finally {
+                // 成功/失败/取消都结束本代次：在飞状态清掉，
+                // 下一次触发可重新发起；旧代次 finish 不误清新发。
+                exitIpFetchGate.finish(generation)
             }
         }
     }
@@ -1388,7 +1664,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun refreshExitIpManually() {
         if (_connectionState.value != ConnectionState.Connected) return
-        refreshExitIp(autoRetry = true)
+        // 手动点击强制真拉（不共用新鲜缓存）；同键已有在飞拉取时
+        // 仍单飞共用那一发结果，不并发第二份拨号。
+        refreshExitIp(autoRetry = true, forceFetch = true)
     }
 
     fun getActiveNodeName(): String? = getActiveNodeNameRuntime()

@@ -1,5 +1,6 @@
 package com.mubox.app.utils.dns
 
+import android.net.Network
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -15,7 +16,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.Proxy
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
@@ -64,14 +67,26 @@ class DnsResolver(
      */
     /**
      */
-    internal suspend fun resolveViaSystem(domain: String): DnsResolveResult = withContext(Dispatchers.IO) {
+    internal suspend fun resolveViaSystem(
+        domain: String,
+        network: Network? = null
+    ): DnsResolveResult = withContext(Dispatchers.IO) {
         if (isIpAddress(domain)) {
             return@withContext DnsResolveResult(domain, "direct")
         }
 
         try {
-            val addresses = InetAddress.getAllByName(domain)
-            val ip = addresses.firstOrNull()?.hostAddress
+            // Bound to the physical network when given: resolving on the
+            // default route while the TUN is up sends the query into the
+            // tunnel, where the exit's DNS may not answer airport domains.
+            val addresses = if (network != null) {
+                network.getAllByName(domain)
+            } else {
+                InetAddress.getAllByName(domain)
+            }
+            val ip = addresses
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
+                .firstOrNull()?.hostAddress
             if (ip != null) {
                 Log.d(TAG, "System resolved $domain -> $ip")
                 DnsResolveResult(ip, "system")
@@ -90,7 +105,9 @@ class DnsResolver(
     private suspend fun resolveViaDoHAsync(
         domain: String,
         dohServer: String,
-        queryType: Int = DNS_TYPE_A
+        queryType: Int = DNS_TYPE_A,
+        network: Network? = null,
+        sourceLabel: String = "doh"
     ): DnsResolveResult = suspendCancellableCoroutine { cont ->
         val query = buildDnsQuery(domain, queryType)
 
@@ -101,7 +118,18 @@ class DnsResolver(
             .post(query.toRequestBody("application/dns-message".toMediaType()))
             .build()
 
-        val call = client.newCall(request)
+        // Physical-network socket factory + NO_PROXY: the DoH query must
+        // bypass the TUN/proxy, otherwise airport domains get resolved
+        // through the exit (or not at all) during latency tests.
+        val callClient = if (network != null) {
+            client.newBuilder()
+                .proxy(Proxy.NO_PROXY)
+                .socketFactory(network.socketFactory)
+                .build()
+        } else {
+            client
+        }
+        val call = callClient.newCall(request)
 
         cont.invokeOnCancellation {
             call.cancel()
@@ -111,7 +139,7 @@ class DnsResolver(
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
                 if (cont.isActive) {
                     Log.w(TAG, "DoH resolve failed for $domain: ${e.message}")
-                    cont.resume(DnsResolveResult(null, "doh", e.message))
+                    cont.resume(DnsResolveResult(null, sourceLabel, e.message))
                 }
             }
 
@@ -123,13 +151,13 @@ class DnsResolver(
 
                 response.use { resp ->
                     if (!resp.isSuccessful) {
-                        cont.resume(DnsResolveResult(null, "doh", "HTTP ${resp.code}"))
+                        cont.resume(DnsResolveResult(null, sourceLabel, "HTTP ${resp.code}"))
                         return
                     }
 
                     val body = resp.body?.bytes()
                     if (body == null) {
-                        cont.resume(DnsResolveResult(null, "doh", "Empty response"))
+                        cont.resume(DnsResolveResult(null, sourceLabel, "Empty response"))
                         return
                     }
 
@@ -137,14 +165,14 @@ class DnsResolver(
                         parseDnsResponse(body)
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to parse DoH response for $domain: ${e.message}")
-                        cont.resume(DnsResolveResult(null, "doh", e.message))
+                        cont.resume(DnsResolveResult(null, sourceLabel, e.message))
                         return
                     }
                     if (ip != null) {
                         Log.d(TAG, "DoH resolved $domain -> $ip")
-                        cont.resume(DnsResolveResult(ip, "doh"))
+                        cont.resume(DnsResolveResult(ip, sourceLabel))
                     } else {
-                        cont.resume(DnsResolveResult(null, "doh", "No A/AAAA record found"))
+                        cont.resume(DnsResolveResult(null, sourceLabel, "No A/AAAA record found"))
                     }
                 }
             }
@@ -175,6 +203,24 @@ class DnsResolver(
     }
 
     /**
+     * Single DoH server, A first then AAAA, optionally bound to the
+     * physical [network]. Used by the latency-test race in LatencyProbe,
+     * which owns caching / single-flight / circuit breaking itself.
+     */
+    internal suspend fun resolveViaDoH(
+        domain: String,
+        dohServer: String,
+        network: Network? = null,
+        sourceLabel: String = "doh"
+    ): DnsResolveResult {
+        if (isIpAddress(domain)) return DnsResolveResult(domain, "direct")
+        val a = resolveViaDoHAsync(domain, dohServer, DNS_TYPE_A, network, sourceLabel)
+        if (a.isSuccess) return a
+        val aaaa = resolveViaDoHAsync(domain, dohServer, DNS_TYPE_AAAA, network, sourceLabel)
+        return if (aaaa.isSuccess) aaaa else a
+    }
+
+    /**
      * 并行竞速解析：系统 DNS + 阿里 DoH + Cloudflare DoH 同时尝试，
      * 先成功者胜，其余取消；总上限 [timeoutMs]（默认 2.5s），避免
      * 单一解析器（如后台唤醒时直连阿里 DoH 超时 5-10s）卡住前置
@@ -182,15 +228,16 @@ class DnsResolver(
      */
     suspend fun resolveRace(
         domain: String,
-        timeoutMs: Long = 2_500L
+        timeoutMs: Long = 2_500L,
+        network: Network? = null
     ): DnsResolveResult = withContext(Dispatchers.IO) {
         if (isIpAddress(domain)) {
             return@withContext DnsResolveResult(domain, "direct")
         }
         val attempts = listOf(
-            async { resolveViaSystem(domain) },
-            async { resolveViaDoHAsync(domain, DOH_ALIDNS, DNS_TYPE_A) },
-            async { resolveViaDoHAsync(domain, DOH_CLOUDFLARE, DNS_TYPE_A) }
+            async { resolveViaSystem(domain, network) },
+            async { resolveViaDoHAsync(domain, DOH_ALIDNS, DNS_TYPE_A, network, "ali_doh") },
+            async { resolveViaDoHAsync(domain, DOH_CLOUDFLARE, DNS_TYPE_A, network, "cloudflare_doh") }
         )
         try {
             val winner = withTimeoutOrNull(timeoutMs) {

@@ -74,6 +74,32 @@ internal fun selectLogReloadLines(
 
 internal fun selectBoundedLogLines(lines: List<String>, maxLines: Int): List<String> {
     require(maxLines >= 0)
+    // HeadersFp 每轮配置生成逐 outbound 打一行，长后台/频繁重连时
+    // 可占 2000 行保留区的七成，把 Dashboard/前台/出口 IP 诊断行
+    // 全挤掉（2026-12-25 日志 1414/2000）。先把 HeadersFp 截到
+    // 最近 MAX_HEADERS_FP_LINES 条再走原保留逻辑；它本身不再是
+    // 保留诊断行，detour_front_* 等真诊断仍全保留。
+    val capped = capHeadersFpLines(lines, LogRepository.MAX_HEADERS_FP_LINES)
+    return selectBoundedLogLinesCapped(capped, maxLines)
+}
+
+/** 只保留最近 [maxHeadersFp] 条 HeadersFp，其余行原样保留顺序。 */
+internal fun capHeadersFpLines(lines: List<String>, maxHeadersFp: Int): List<String> {
+    require(maxHeadersFp >= 0)
+    val headersFpCount = lines.count { it.contains("[HeadersFp]") }
+    if (headersFpCount <= maxHeadersFp) return lines
+    var toSkip = headersFpCount - maxHeadersFp
+    return lines.filter { line ->
+        if (line.contains("[HeadersFp]") && toSkip > 0) {
+            toSkip--
+            false
+        } else {
+            true
+        }
+    }
+}
+
+private fun selectBoundedLogLinesCapped(lines: List<String>, maxLines: Int): List<String> {
     val diagnosticCount = lines.count(LogRepository::isPreservedDiagnosticLine)
     return when {
         maxLines == 0 || lines.isEmpty() -> emptyList()
@@ -102,7 +128,12 @@ private fun ArrayDeque<String>.addBoundedLogLine(line: String, maxLines: Int): B
         addLast(line)
         return true
     }
-    val removedOrdinary = removeFirstMatching { !LogRepository.isPreservedDiagnosticLine(it) }
+    // 淘汰顺序：先 HeadersFp（刷屏源），再普通行，最后才动保留
+    // 诊断行。HeadersFp 新行在满员时若无可淘汰的旧 HeadersFp/
+    // 普通行则直接丢弃，不挤诊断行。
+    val removedHeadersFp = removeFirstMatching { it.contains("[HeadersFp]") }
+    val removedOrdinary = removedHeadersFp ||
+        removeFirstMatching { !LogRepository.isPreservedDiagnosticLine(it) }
     if (!removedOrdinary && !LogRepository.isPreservedDiagnosticLine(line)) return false
     if (!removedOrdinary) removeFirst()
     addLast(line)
@@ -443,6 +474,14 @@ class LogRepository private constructor() {
 
         synchronized(buffer) {
             if (requireEnabled && !enabled) return
+            // HeadersFp 去重：同一 outbound 同 headers/fp 每轮配置
+            // 生成都打一行，内容完全相同只留一条。缓冲里已有
+            // 相同行（去掉时间戳前缀后一致）就跳过本次。
+            if (message.contains("[HeadersFp]") &&
+                buffer.any { it.endsWith(message) }
+            ) {
+                return
+            }
             // 诊断日志在调试关时也要写；生成号未初始化时先从文件补齐
             if (currentLogGeneration() == UNINITIALIZED_GENERATION) {
                 refreshKnownFileGeneration()
@@ -623,10 +662,15 @@ class LogRepository private constructor() {
             if (diagnosticEnabled) FILE_WRITE_BATCH_DELAY_MS
             else NON_DIAGNOSTIC_FILE_WRITE_BATCH_DELAY_MS
 
+        /** HeadersFp 在保留区内的上限（最近 N 条），防刷屏挤诊断行。 */
+        internal const val MAX_HEADERS_FP_LINES = 40
+
         internal fun isPreservedDiagnosticLine(line: String): Boolean {
             return line.contains(PRESERVED_DIAGNOSTIC_MARKER) ||
                 line.contains(LIFECYCLE_DIAGNOSTIC_MARKER) ||
-                line.contains("[HeadersFp]") ||
+                line.contains("[Foreground]") ||
+                line.contains("[NodeDns]") ||
+                line.contains("[Dashboard]") ||
                 line.contains("[METERED_GUARD]") ||
                 line.contains("[CONNECTION_STORM]") ||
                 line.contains("[HOT_SWITCH]") ||

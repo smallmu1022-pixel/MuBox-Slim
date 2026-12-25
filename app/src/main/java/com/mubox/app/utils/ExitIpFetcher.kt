@@ -73,13 +73,26 @@ object ExitIpFetcher {
      * 决定本轮超时预算（见 [attemptTimeouts]），越界时钳到阶梯两端。取消以
      * [CancellationException] 向上抛，普通失败仍返回 null。
      */
-    suspend fun fetchExitIp(proxyPort: Int, attemptIndex: Int = 0): String? {
+    suspend fun fetchExitIp(
+        proxyPort: Int,
+        attemptIndex: Int = 0,
+        timeoutSecondsOverride: Long? = null
+    ): String? {
         if (proxyPort <= 0) return null
         val request = Request.Builder()
             .url(EXIT_IP_ENDPOINT)
             .header("Accept", "application/json")
             .build()
-        val timeouts = attemptTimeouts()[
+        // 回前台探针用固定短预算（3s）快判链路死活，不走重试阶梯；
+        // 普通拉取仍用阶梯预算扛冷 DNS/两跳拨号。
+        val timeouts = timeoutSecondsOverride?.takeIf { it > 0L }?.let { seconds ->
+            AttemptTimeouts(
+                connectSeconds = seconds,
+                readSeconds = seconds,
+                writeSeconds = seconds,
+                callSeconds = seconds
+            )
+        } ?: attemptTimeouts()[
             attemptIndex.coerceIn(0, attemptTimeouts().lastIndex)
         ]
         val call = try {
@@ -127,6 +140,51 @@ object ExitIpFetcher {
                         }.getOrNull()
                     }
                     if (continuation.isActive) continuation.resume(ip)
+                }
+            })
+        }
+    }
+
+    /**
+     * 经本地代理对 [url] 发一次真实请求探链路（回前台探针的确认
+     * 通道）：拿到任意 HTTP 响应即链路通（状态码不限，204/200/
+     * 甚至 4xx 都证明前置+出口+TLS 全程走通）；超时/连接失败为
+     * 不通。全新连接池，不复用可能已死的旧连接。取消向上抛。
+     */
+    suspend fun probeUrlThroughProxy(
+        url: String,
+        proxyPort: Int,
+        timeoutSeconds: Long
+    ): Boolean {
+        if (proxyPort <= 0 || url.isBlank() || timeoutSeconds <= 0L) return false
+        val request = Request.Builder().url(url).get().build()
+        val call = try {
+            NetworkClient.createClientWithProxy(
+                proxyPort = proxyPort,
+                connectTimeoutSeconds = timeoutSeconds,
+                readTimeoutSeconds = timeoutSeconds,
+                writeTimeoutSeconds = timeoutSeconds,
+                callTimeoutSeconds = timeoutSeconds
+            ).newBuilder()
+                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                .build()
+                .newCall(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Foreground probe setup failed", e)
+            return false
+        }
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(false)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.close()
+                    if (continuation.isActive) continuation.resume(true)
                 }
             })
         }
