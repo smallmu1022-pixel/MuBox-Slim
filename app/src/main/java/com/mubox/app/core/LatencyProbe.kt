@@ -190,15 +190,19 @@ internal object LatencyProbe {
             val network = connectivityManager?.let {
                 DefaultNetworkListener.selectBestPhysicalNetwork(it)
             }
+            // Fault-localization label for the [NodeDns] log line:
+            // transport type of the physical network actually dialed
+            // (wifi/cellular/ethernet/vpn/unknown), nothing more.
+            val networkLabel = physicalNetworkTransportLabel(context, network)
 
-            val first = tcpPingOnce(host, port, boundedTimeout, network, bypassDnsCache = false, retry = false)
+            val first = tcpPingOnce(host, port, boundedTimeout, network, networkLabel, bypassDnsCache = false, retry = false)
             if (first > 0 || first == PingResultCode.REFUSED) return@withContext first
             // One retry for DNS failure / connect timeout, bypassing the
             // resolution cache: a polluted or stale first answer (the
             // 2026-12-25 解析失败 batch) gets a fresh multi-source race,
             // matching the Windows two-pass caliber. REFUSED is an active
             // answer from the endpoint and is not retried.
-            tcpPingOnce(host, port, boundedTimeout, network, bypassDnsCache = true, retry = true)
+            tcpPingOnce(host, port, boundedTimeout, network, networkLabel, bypassDnsCache = true, retry = true)
         }
 
     private suspend fun tcpPingOnce(
@@ -206,10 +210,11 @@ internal object LatencyProbe {
         port: Int,
         timeoutMs: Int,
         network: Network?,
+        networkLabel: String,
         bypassDnsCache: Boolean,
         retry: Boolean
     ): Long {
-        val outcome = resolveNodeHost(host, network, bypassDnsCache, retry)
+        val outcome = resolveNodeHost(host, network, networkLabel, bypassDnsCache, retry)
         if (!outcome.isSuccess) return PingResultCode.DNS_FAILED
 
         // IPv4 first, matching the core's prefer_ipv4 caliber. Addresses
@@ -239,6 +244,7 @@ internal object LatencyProbe {
     private suspend fun resolveNodeHost(
         host: String,
         network: Network?,
+        networkLabel: String,
         bypassCache: Boolean,
         retry: Boolean
     ): NodeDnsOutcome {
@@ -280,7 +286,7 @@ internal object LatencyProbe {
                 breaker = nodeDnsBreaker
             )
         }
-        logNodeDns(host, outcome, retry, System.currentTimeMillis() - startedAtMs)
+        logNodeDns(host, outcome, networkLabel, retry, System.currentTimeMillis() - startedAtMs)
         return outcome
     }
 
@@ -316,12 +322,12 @@ internal object LatencyProbe {
      * the retained log; identical lines dedupe for 60 s. Host is the
      * node server domain only — no credentials or UUIDs.
      */
-    private fun logNodeDns(host: String, outcome: NodeDnsOutcome, retry: Boolean, elapsedMs: Long) {
+    private fun logNodeDns(host: String, outcome: NodeDnsOutcome, networkLabel: String, retry: Boolean, elapsedMs: Long) {
         val noteworthy = !outcome.isSuccess || retry ||
             (outcome.source != null && outcome.source != NODE_DNS_SOURCE_SYSTEM)
         if (!noteworthy) return
         val result = if (outcome.isSuccess) "ok" else "dns_failed"
-        val dedupeKey = "$host|$result|${outcome.source}|$retry"
+        val dedupeKey = "$host|$result|${outcome.source}|$networkLabel|$retry"
         val nowMs = System.currentTimeMillis()
         val lastAtMs = nodeDnsLogAtMs[dedupeKey] ?: 0L
         if (nowMs - lastAtMs < 60_000L) return
@@ -330,7 +336,7 @@ internal object LatencyProbe {
         runCatching {
             LogRepository.getInstance().addAlwaysLog(
                 "INFO [NodeDns] host=$host result=$result source=${outcome.source ?: "none"} " +
-                    "attempts=${outcome.attemptsSummary()} retry=$retry " +
+                    "attempts=${outcome.attemptsSummary()} network=$networkLabel retry=$retry " +
                     "cache=${outcome.fromCache} ms=$elapsedMs"
             )
         }

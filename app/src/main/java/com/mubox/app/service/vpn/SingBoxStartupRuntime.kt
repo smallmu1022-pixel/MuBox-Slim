@@ -8,6 +8,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.mubox.app.core.BoxWrapperManager
+import com.mubox.app.core.physicalNetworkTransportLabel
 import com.mubox.app.core.SelectorManager
 import com.mubox.app.ipc.SingBoxIpcHub
 import com.mubox.app.ipc.VpnStateStore
@@ -1414,6 +1415,7 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
                 "exit_ip_source=$exitIpSource " +
                 "deduped=${exitIpSource != "probe"} " +
                 "away_ms=$awayDurationMs was_power_saving=$wasPowerSaving " +
+                "network=${physicalNetworkTransportLabel(applicationContext)} " +
                 "stale=${staleConnectionIds.size} selected=${currentProxyTag.orEmpty()}"
         )
         if (probeOk) return@launch

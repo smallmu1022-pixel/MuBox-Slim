@@ -464,6 +464,28 @@ internal suspend fun ConfigRepository.updateProfile(profileId: String): Subscrip
     return result
 }
 
+/**
+ * Old stored-latency ids that a subscription update must drop because
+ * the node kept its name but its endpoint fingerprint changed (server /
+ * port / credentials rotated): the new fingerprint has no latency
+ * record, so the node correctly shows untested instead of the old
+ * endpoint's 解析失败/超时, and deleting the orphan record stops that
+ * stale result resurrecting if the endpoint ever flips back.
+ * Unchanged nodes (same fingerprint id) keep their latency; nodes
+ * removed by name are handled by the caller's removed-node path.
+ * Pure function for unit tests.
+ */
+internal fun staleLatencyNodeIdsOnSubscriptionUpdate(
+    oldNodes: List<NodeUi>,
+    newNodes: List<NodeUi>
+): Set<String> {
+    val newIds = newNodes.mapTo(mutableSetOf()) { it.id }
+    val newNames = newNodes.mapTo(mutableSetOf()) { it.name }
+    return oldNodes
+        .filter { it.id !in newIds && it.name in newNames }
+        .mapTo(mutableSetOf()) { it.id }
+}
+
 @Suppress("LongMethod", "CognitiveComplexMethod")
 internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
     profile: ProfileUi,
@@ -559,6 +581,12 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
         val removedNodeIds = removedNodeItems.mapTo(mutableSetOf(), NodeUi::id)
         val allNodesBeforeUpdate = _allNodes.value.takeIf { it.isNotEmpty() } ?: loadAllNodesSnapshot()
         val remainingNodes = allNodesBeforeUpdate.filter { it.sourceProfileId != profile.id } + newNodes
+        // 同名但端点指纹变化：旧延迟记录失效删除，新节点显示未测，
+        // 不挂旧端点的解析失败；指纹未变的节点延迟保留。其他分组仍
+        // 在用同一指纹的记录不删（延迟按指纹跨分组共享）。
+        val remainingNodeIds = remainingNodes.mapTo(mutableSetOf()) { it.id }
+        val staleLatencyIds = (removedNodeIds +
+            staleLatencyNodeIdsOnSubscriptionUpdate(oldNodes, newNodes)) - remainingNodeIds
         val removedNodeReferences = removedNodeItems.flatMapTo(mutableSetOf()) { node ->
             buildList {
                 add("${node.sourceProfileId}::${node.name}")
@@ -575,9 +603,9 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
         writeConfigFileOrThrow(profile.id, deduplicatedConfig)
 
         cacheConfig(profile.id, deduplicatedConfig)
-        if (removedNodeIds.isNotEmpty()) {
+        if (staleLatencyIds.isNotEmpty()) {
             // 先快照后删除：后续任一步失败时 catch 里把延迟记录写回（内存 + Room）。
-            removedLatencySnapshot = removedNodeIds.mapNotNull { nodeId ->
+            removedLatencySnapshot = staleLatencyIds.mapNotNull { nodeId ->
                 savedNodeLatencies[nodeId]?.let { saved ->
                     NodeLatencyEntity(
                         nodeId = nodeId,
@@ -587,13 +615,17 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
                     )
                 }
             }.takeIf { it.isNotEmpty() }
-            check(
-                settingsRepository.removeDeletedRoutingReferences(
-                    deletedNodeIds = removedNodeIds,
-                    deletedNodeReferences = removedNodeReferences
-                )
-            ) { "Failed to remove routing references for deleted subscription nodes" }
-            removeNodeLatencies(removedNodeIds)
+            // 路由引用只清真正按名删除的节点；同名换端点的节点仍在，
+            // 只失效它的旧延迟记录，不动引用与勾选状态。
+            if (removedNodeIds.isNotEmpty()) {
+                check(
+                    settingsRepository.removeDeletedRoutingReferences(
+                        deletedNodeIds = removedNodeIds,
+                        deletedNodeReferences = removedNodeReferences
+                    )
+                ) { "Failed to remove routing references for deleted subscription nodes" }
+            }
+            removeNodeLatencies(staleLatencyIds)
             removedNodeIds.forEach { nodeId ->
                 nodeAutoSelectionMmkv.removeValueForKey(nodeId)
                 NodeProtectionStore.removeNode(nodeId)
