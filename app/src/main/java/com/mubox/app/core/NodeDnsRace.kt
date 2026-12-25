@@ -2,6 +2,7 @@ package com.mubox.app.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
@@ -34,6 +35,22 @@ internal data class NodeDnsAttempt(
     val errorClass: String? = null
 ) {
     val isSuccess: Boolean get() = addresses.isNotEmpty()
+
+    /**
+     * A valid DNS answer with no A/AAAA record: the domain is dead, but
+     * the DoH channel itself worked. 2026-12-25 debug-616 log proof:
+     * counting NoRecord as a breaker failure opened the Ali breaker
+     * after three dead jiedddym domains, so later live domains lost
+     * their rescue lane for 60 s.
+     */
+    val isNoRecord: Boolean get() = errorClass == "NoRecord"
+
+    /**
+     * Whether this attempt proves the source channel is reachable.
+     * Only channel errors (timeout, HTTP error, IO/TLS) feed the
+     * circuit breaker; success and NoRecord both reset it.
+     */
+    val isChannelHealthy: Boolean get() = isSuccess || isNoRecord
 }
 
 internal data class NodeDnsOutcome(
@@ -53,9 +70,11 @@ internal data class NodeDnsOutcome(
 
 /**
  * Per-source circuit breaker for the DoH legs: after [failureThreshold]
- * consecutive failures a source is skipped for [openMs], so an
- * unreachable DoH endpoint does not add the race cap to every node in a
- * batch. The system source is never breaker-gated by callers.
+ * consecutive channel failures (timeout / HTTP / IO / TLS — never a
+ * NoRecord answer, which proves the channel works) a source is skipped
+ * for [openMs], so an unreachable DoH endpoint does not add the race
+ * cap to every node in a batch. The system source is never
+ * breaker-gated by callers.
  */
 internal class NodeDnsCircuitBreaker(
     private val failureThreshold: Int = 3,
@@ -71,10 +90,11 @@ internal class NodeDnsCircuitBreaker(
         return nowMs >= state.openUntilMs
     }
 
+    /** [healthy] = success or NoRecord; only channel errors pass false. */
     @Synchronized
-    fun record(source: String, success: Boolean, nowMs: Long) {
+    fun record(source: String, healthy: Boolean, nowMs: Long) {
         val state = states.getOrPut(source) { State() }
-        if (success) {
+        if (healthy) {
             state.consecutiveFailures = 0
             state.openUntilMs = 0L
         } else {
@@ -92,9 +112,15 @@ internal class NodeDnsCircuitBreaker(
  * cancelled, one source failing never poisons the others. Sources the
  * [breaker] currently has open are skipped (recorded as `breaker_open`
  * attempts so the log shows why). Only [breakerSources] feed the
- * breaker; unfinished sources at the [timeoutMs] cap count as timeout
- * failures for breaker purposes.
+ * breaker, and only on channel errors — a NoRecord answer resets it.
+ * Unfinished sources at the [timeoutMs] cap count as timeout channel
+ * failures; lanes still pending when a winner is decided are recorded
+ * as `cancelled` in attempts (never waited on, never breaker-fed), so
+ * the [NodeDns] log line always accounts for every lane and a rescue
+ * reads as e.g. `system:UnknownHostException,ali_doh:ok,
+ * cloudflare_doh:cancelled` instead of a bare `ali_doh:ok`.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal suspend fun raceNodeDns(
     sources: List<Pair<String, (suspend () -> NodeDnsAttempt)>>,
     timeoutMs: Long = NODE_DNS_RACE_TIMEOUT_MS,
@@ -124,6 +150,47 @@ internal suspend fun raceNodeDns(
         }
     }
     val attempts = skipped.toMutableList()
+
+    fun recordAttempt(attempt: NodeDnsAttempt) {
+        attempts += attempt
+        if (attempt.source in breakerSources) {
+            breaker?.record(attempt.source, attempt.isChannelHealthy, nowMs())
+        }
+    }
+
+    // At race decision, account for every lane without waiting:
+    // lanes that already finished (but lost the select) contribute
+    // their real attempt; lanes still pending are `cancelled` when a
+    // winner exists, or `timeout` channel failures at the cap.
+    fun settlePendingLanes(pendingErrorClass: String, feedBreaker: Boolean) {
+        val answered = attempts.map { it.source }.toSet()
+        jobs.forEach { (source, deferred) ->
+            if (source in answered) return@forEach
+            val finished = if (deferred.isCompleted &&
+                deferred.getCompletionExceptionOrNull() == null
+            ) {
+                deferred.getCompleted()
+            } else {
+                null
+            }
+            if (finished != null) {
+                recordAttempt(finished)
+            } else {
+                attempts += NodeDnsAttempt(source, errorClass = pendingErrorClass)
+                if (feedBreaker && source in breakerSources) {
+                    breaker?.record(source, false, nowMs())
+                }
+            }
+        }
+    }
+
+    // Deterministic lane order for the log line, whatever order the
+    // lanes happened to finish in.
+    fun orderedAttempts(): List<NodeDnsAttempt> {
+        val bySource = attempts.associateBy { it.source }
+        return sources.mapNotNull { (source, _) -> bySource[source] }
+    }
+
     try {
         val winner = withTimeoutOrNull(timeoutMs) {
             val remaining = jobs.toMutableList()
@@ -135,30 +202,20 @@ internal suspend fun raceNodeDns(
                     }
                 }
                 remaining.removeAll { it.first == done }
-                attempts += attempt
-                if (done in breakerSources) {
-                    breaker?.record(done, attempt.isSuccess, nowMs())
-                }
+                recordAttempt(attempt)
                 if (attempt.isSuccess) found = attempt
             }
             found
         }
         if (winner == null) {
             // Cap hit (or every source failed): sources that never
-            // answered count as timeout failures so a dead DoH leg
-            // trips its breaker instead of taxing every node.
-            val answered = attempts.map { it.source }.toSet()
-            active.forEach { (source, _) ->
-                if (source !in answered) {
-                    attempts += NodeDnsAttempt(source, errorClass = "timeout")
-                    if (source in breakerSources) {
-                        breaker?.record(source, false, nowMs())
-                    }
-                }
-            }
-            NodeDnsOutcome(emptyList(), null, attempts)
+            // answered count as timeout channel failures so a dead
+            // DoH leg trips its breaker instead of taxing every node.
+            settlePendingLanes(pendingErrorClass = "timeout", feedBreaker = true)
+            NodeDnsOutcome(emptyList(), null, orderedAttempts())
         } else {
-            NodeDnsOutcome(winner.addresses, winner.source, attempts)
+            settlePendingLanes(pendingErrorClass = "cancelled", feedBreaker = false)
+            NodeDnsOutcome(winner.addresses, winner.source, orderedAttempts())
         }
     } finally {
         jobs.forEach { it.second.cancel() }

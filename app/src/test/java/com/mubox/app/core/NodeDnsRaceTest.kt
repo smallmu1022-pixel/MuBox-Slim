@@ -29,6 +29,34 @@ class NodeDnsRaceTest {
         assertTrue(outcome.isSuccess)
         assertEquals(NODE_DNS_SOURCE_ALI, outcome.source)
         assertEquals(listOf("203.0.113.7"), outcome.addresses)
+        // The pending loser is accounted for, not silently dropped.
+        assertEquals("system:cancelled,ali_doh:ok", outcome.attemptsSummary())
+    }
+
+    @Test
+    fun rescueLineShowsSystemFailureAliWinAndCancelledLane() = runBlocking {
+        val outcome = raceNodeDns(
+            sources = listOf(
+                NODE_DNS_SOURCE_SYSTEM to { throw UnknownHostException("nx") },
+                NODE_DNS_SOURCE_ALI to {
+                    delay(50)
+                    NodeDnsAttempt(NODE_DNS_SOURCE_ALI, listOf("203.0.113.8"))
+                },
+                NODE_DNS_SOURCE_CLOUDFLARE to {
+                    delay(5_000)
+                    NodeDnsAttempt(NODE_DNS_SOURCE_CLOUDFLARE, listOf("198.51.100.8"))
+                }
+            ),
+            timeoutMs = 1_000
+        )
+        assertTrue(outcome.isSuccess)
+        assertEquals(NODE_DNS_SOURCE_ALI, outcome.source)
+        // Log-provable rescue: system failed first, Ali won, the
+        // still-pending Cloudflare lane is cancelled, not omitted.
+        assertEquals(
+            "system:UnknownHostException,ali_doh:ok,cloudflare_doh:cancelled",
+            outcome.attemptsSummary()
+        )
     }
 
     @Test
@@ -119,6 +147,77 @@ class NodeDnsRaceTest {
         nowMs += 60_001
         raceNodeDns(sources, timeoutMs = 500, breaker = breaker, nowMs = { nowMs })
         assertEquals(4, aliCalls.get())
+    }
+
+    @Test
+    fun noRecordAnswersNeverTripBreaker() = runBlocking {
+        // debug-616 regression: three dead domains answered NoRecord
+        // by Ali opened its breaker, so the next live domain lost
+        // the Ali rescue lane. NoRecord proves the channel works.
+        val breaker = NodeDnsCircuitBreaker(failureThreshold = 3, openMs = 60_000)
+        val aliCalls = AtomicInteger(0)
+        val deadSources: List<Pair<String, (suspend () -> NodeDnsAttempt)>> = listOf(
+            NODE_DNS_SOURCE_SYSTEM to { throw UnknownHostException("nx") },
+            NODE_DNS_SOURCE_ALI to {
+                aliCalls.incrementAndGet()
+                NodeDnsAttempt(NODE_DNS_SOURCE_ALI, errorClass = "NoRecord")
+            }
+        )
+        repeat(3) {
+            val outcome = raceNodeDns(
+                deadSources, timeoutMs = 500, breaker = breaker, nowMs = { 1_000_000L }
+            )
+            assertFalse(outcome.isSuccess)
+            assertTrue(outcome.attemptsSummary().contains("ali_doh:NoRecord"))
+        }
+        assertEquals(3, aliCalls.get())
+        assertTrue(breaker.allow(NODE_DNS_SOURCE_ALI, 1_000_000L))
+
+        // Fourth domain is still queried via Ali — and rescued.
+        val rescued = raceNodeDns(
+            sources = listOf(
+                NODE_DNS_SOURCE_SYSTEM to { throw UnknownHostException("nx") },
+                NODE_DNS_SOURCE_ALI to {
+                    aliCalls.incrementAndGet()
+                    NodeDnsAttempt(NODE_DNS_SOURCE_ALI, listOf("203.0.113.9"))
+                }
+            ),
+            timeoutMs = 500,
+            breaker = breaker,
+            nowMs = { 1_000_000L }
+        )
+        assertEquals(4, aliCalls.get())
+        assertTrue(rescued.isSuccess)
+        assertFalse(rescued.attemptsSummary().contains("breaker_open"))
+    }
+
+    @Test
+    fun noRecordResetsChannelFailureStreak() = runBlocking {
+        val breaker = NodeDnsCircuitBreaker(failureThreshold = 3, openMs = 60_000)
+        val aliCalls = AtomicInteger(0)
+        val aliAnswers = ArrayDeque(
+            listOf("Timeout", "Timeout", "NoRecord", "Timeout", "Timeout", "Timeout")
+        )
+        val sources: List<Pair<String, (suspend () -> NodeDnsAttempt)>> = listOf(
+            NODE_DNS_SOURCE_SYSTEM to { throw UnknownHostException("nx") },
+            NODE_DNS_SOURCE_ALI to {
+                aliCalls.incrementAndGet()
+                NodeDnsAttempt(NODE_DNS_SOURCE_ALI, errorClass = aliAnswers.removeFirst())
+            }
+        )
+        // 2 channel failures, NoRecord reset, 2 more: still closed.
+        repeat(5) {
+            raceNodeDns(sources, timeoutMs = 500, breaker = breaker, nowMs = { 0L })
+        }
+        assertEquals(5, aliCalls.get())
+        assertTrue(breaker.allow(NODE_DNS_SOURCE_ALI, 0L))
+
+        // Third consecutive channel failure after the reset opens it.
+        raceNodeDns(sources, timeoutMs = 500, breaker = breaker, nowMs = { 0L })
+        assertEquals(6, aliCalls.get())
+        val skipped = raceNodeDns(sources, timeoutMs = 500, breaker = breaker, nowMs = { 0L })
+        assertEquals(6, aliCalls.get())
+        assertTrue(skipped.attemptsSummary().contains("ali_doh:breaker_open"))
     }
 
     @Test
