@@ -1,9 +1,7 @@
 package com.mubox.app.repository.config
 
-import android.util.Base64
 import com.google.gson.Gson
 import com.mubox.app.model.Outbound
-import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UInt32JsonAdapter
 import com.mubox.app.model.V2RAY_TRANSPORT_PROTOCOLS
 import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
@@ -179,6 +177,7 @@ object NodeLinkExporter {
                     transport.path?.let { params.add("path=${encodeUrlComponent(it)}") }
                 }
             }
+        }
 
         val queryPart = buildOptionalQuery(params)
         return "trojan://$password@$server:$port$queryPart#$name"
