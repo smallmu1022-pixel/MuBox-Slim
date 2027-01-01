@@ -41,11 +41,11 @@ jobs:
           ndk-version: r28
           add-to-path: true
 
-      - name: Checkout sing-box v1.15.0-beta.4 (libbox.aar compile scaffold)
+      - name: Checkout sing-box v1.15.0-beta.8 (libbox.aar compile scaffold)
         uses: actions/checkout@v4
         with:
           repository: SagerNet/sing-box
-          ref: v1.15.0-beta.4
+          ref: v1.15.0-beta.8
           path: sing-box
 
       - name: Install MuBox kernel overlay (XHTTP client transport)
