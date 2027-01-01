@@ -679,7 +679,11 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		// Discriminating evidence for split up/down: the upload leg
 		// address vs the download leg address actually configured.
 		// A correct exit IP alone does not prove the split engaged.
-		log.DebugContext(ctx, "xhttp: download split, mode: ", mode, ", upload: ", serverAddr.String(), ", download: ", downloadURL.Host, ", download host: ", downloadHost)
+		// Info, not Debug: the App running log only captures INFO+,
+		// and this line is the discriminating evidence that the
+		// split leg engaged (2027-01-01 chain diagnosis: the line
+		// was invisible in the device log at Debug level).
+		log.InfoContext(ctx, "xhttp: download split, mode: ", mode, ", upload: ", serverAddr.String(), ", download: ", downloadURL.Host, ", download host: ", downloadHost)
 	}
 	if options.DownloadSettings != nil {
 		dlWarm := client.warmDownloadStandby
@@ -876,6 +880,13 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		}
 	}
 	log.DebugContext(ctx, "xhttp: dial finish, mode: ", c.mode, ", duration: ", time.Since(start), ", err: ", dialErr)
+	if dialErr != nil {
+		// Info so the failure reason reaches the App running log
+		// (INFO+ only). Without it a chained XHTTP failure is
+		// indistinguishable from a direct-dial block in device logs
+		// (2027-01-01: exit-IP timeout with zero kernel error lines).
+		log.InfoContext(ctx, "xhttp: dial failed, mode: ", c.mode, ", server: ", c.serverAddr.String(), ", duration: ", time.Since(start), ", err: ", dialErr)
+	}
 	return conn, dialErr
 }
 
