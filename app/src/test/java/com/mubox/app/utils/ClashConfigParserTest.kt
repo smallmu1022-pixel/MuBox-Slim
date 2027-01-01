@@ -41,7 +41,7 @@ class ClashConfigParserTest {
                   path: /ws
         """.trimIndent()
         val config = ClashConfigParser.parse(yaml)
-        val tags = config.outbounds?.map { it.tag } ?: emptyList()
+        val tags = config?.outbounds?.map { it.tag } ?: emptyList()
         assertTrue(tags.contains("WS Node"))
         assertFalse(tags.contains("XHTTP Node"))
     }
