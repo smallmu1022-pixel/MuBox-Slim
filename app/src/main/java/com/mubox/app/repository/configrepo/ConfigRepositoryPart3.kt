@@ -256,7 +256,8 @@ internal fun ConfigRepository.parseNodeLink(link: String): Outbound? {
 internal fun ConfigRepository.parseNodeLinkForCustomProfile(link: String): Result<Outbound> {
     val normalizedLink = link.trim()
     // 瘦身版：手动粘贴已移除协议的链接时给出明确提示，而不是笼统的「不支持的格式」。
-    NodeLinkParser.removedProtocolDisplayName(normalizedLink)?.let { removedName ->
+    (NodeLinkParser.removedProtocolDisplayName(normalizedLink)
+        ?: NodeLinkParser.removedTransportDisplayName(normalizedLink))?.let { removedName ->
         return Result.failure(Exception(context.getString(R.string.nodes_protocol_removed, removedName)))
     }
     if (!NodeLinkParser.isSupportedLink(normalizedLink)) {

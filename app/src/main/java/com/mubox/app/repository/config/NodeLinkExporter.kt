@@ -1,13 +1,10 @@
 package com.mubox.app.repository.config
 
-import android.util.Base64
 import com.google.gson.Gson
 import com.mubox.app.model.Outbound
-import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UInt32JsonAdapter
 import com.mubox.app.model.V2RAY_TRANSPORT_PROTOCOLS
 import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
-import com.mubox.app.model.V2RAY_XHTTP_TRANSPORT_TYPES
 import com.mubox.app.model.allHeaderValues
 
 object NodeLinkExporter {
@@ -30,9 +27,6 @@ object NodeLinkExporter {
         val transport = outbound.transport ?: return false
         val type = transport.type?.trim()?.lowercase().orEmpty()
         if (type.isNotEmpty() && type !in V2RAY_TRANSPORT_TYPES) return true
-        if (type in V2RAY_XHTTP_TRANSPORT_TYPES && outbound.encryption?.let {
-                it.isNotBlank() && !it.equals("none", ignoreCase = true)
-            } == true) return true
         return type == "ws" && transport.maxEarlyData?.let { value ->
             runCatching { UInt32JsonAdapter.requireValue(value) }.isFailure
         } == true
@@ -65,36 +59,6 @@ object NodeLinkExporter {
             .distinct()
             .takeIf { it.isNotEmpty() }
             ?.joinToString(",")
-    }
-
-    // G4/G5/G6/G10：XHTTP 扩展参数（downloadSettings + placement +
-    // XPadding obfs）。参数名与解析侧一致，解析进来的一律原样导出，
-    // round-trip 不丢字段；全空时什么都不写。
-    private fun appendXhttpExtendedParams(params: MutableList<String>, transport: TransportConfig?, gson: Gson) {
-        if (transport == null) return
-        transport.downloadSettings?.let { downloadSettings ->
-            val hasValue = downloadSettings.path != null || downloadSettings.headers != null ||
-                downloadSettings.server != null || downloadSettings.serverPort != null ||
-                downloadSettings.tls != null
-            if (hasValue) {
-                params.add("downloadSettings=${encodeUrlComponent(gson.toJson(downloadSettings))}")
-            }
-        }
-        transport.uplinkHTTPMethod?.let { params.add("uplinkHTTPMethod=${encodeUrlComponent(it)}") }
-        transport.sessionIDTable?.let { params.add("sessionIDTable=${encodeUrlComponent(it)}") }
-        transport.sessionIDLength?.let { params.add("sessionIDLength=$it") }
-        transport.hKeepAlivePeriod?.let { params.add("hKeepAlivePeriod=$it") }
-        transport.sessionIDPlacement?.let { params.add("sessionIDPlacement=${encodeUrlComponent(it)}") }
-        transport.sessionIDKey?.let { params.add("sessionIDKey=${encodeUrlComponent(it)}") }
-        transport.seqPlacement?.let { params.add("seqPlacement=${encodeUrlComponent(it)}") }
-        transport.seqKey?.let { params.add("seqKey=${encodeUrlComponent(it)}") }
-        transport.uplinkDataPlacement?.let { params.add("uplinkDataPlacement=${encodeUrlComponent(it)}") }
-        transport.uplinkDataKey?.let { params.add("uplinkDataKey=${encodeUrlComponent(it)}") }
-        if (transport.xPaddingObfsMode == true) params.add("xPaddingObfsMode=1")
-        transport.xPaddingPlacement?.let { params.add("xPaddingPlacement=${encodeUrlComponent(it)}") }
-        transport.xPaddingKey?.let { params.add("xPaddingKey=${encodeUrlComponent(it)}") }
-        transport.xPaddingHeader?.let { params.add("xPaddingHeader=${encodeUrlComponent(it)}") }
-        transport.xPaddingMethod?.let { params.add("xPaddingMethod=${encodeUrlComponent(it)}") }
     }
 
     @Suppress("CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth", "LongMethod")
@@ -166,21 +130,6 @@ object NodeLinkExporter {
                     ?: outbound.transport.headers?.get("host")
                 host?.let { params.add("host=${encodeUrlComponent(it)}") }
             }
-            "xhttp", "splithttp" -> {
-                outbound.transport.path?.let { params.add("path=${encodeUrlComponent(it)}") }
-                joinTransportHosts(outbound.transport.host)
-                    ?.let { params.add("host=${encodeUrlComponent(it)}") }
-                outbound.transport.mode?.let { params.add("mode=${encodeUrlComponent(it)}") }
-                outbound.transport.xPaddingBytes?.let {
-                    params.add("xPaddingBytes=${encodeUrlComponent(it)}")
-                }
-                outbound.transport.scMaxEachPostBytes?.let { params.add("scMaxEachPostBytes=$it") }
-                outbound.transport.scMinPostsIntervalMs?.let { params.add("scMinPostsIntervalMs=$it") }
-                outbound.transport.scMaxBufferedPosts?.let { params.add("scMaxBufferedPosts=$it") }
-                if (outbound.transport.noGRPCHeader == true) params.add("noGRPCHeader=1")
-                if (outbound.transport.noSSEHeader == true) params.add("noSSEHeader=1")
-                appendXhttpExtendedParams(params, outbound.transport, gson)
-            }
         }
 
         val name = encodeUrlComponent(outbound.tag)
@@ -226,20 +175,6 @@ object NodeLinkExporter {
                 "httpupgrade" -> {
                     transport.host?.firstOrNull()?.let { params.add("host=${encodeUrlComponent(it)}") }
                     transport.path?.let { params.add("path=${encodeUrlComponent(it)}") }
-                }
-                "xhttp", "splithttp" -> {
-                    joinTransportHosts(transport.host)?.let { params.add("host=${encodeUrlComponent(it)}") }
-                    transport.path?.let { params.add("path=${encodeUrlComponent(it)}") }
-                    transport.mode?.let { params.add("mode=${encodeUrlComponent(it)}") }
-                    transport.xPaddingBytes?.let {
-                        params.add("xPaddingBytes=${encodeUrlComponent(it)}")
-                    }
-                    transport.scMaxEachPostBytes?.let { params.add("scMaxEachPostBytes=$it") }
-                    transport.scMinPostsIntervalMs?.let { params.add("scMinPostsIntervalMs=$it") }
-                    transport.scMaxBufferedPosts?.let { params.add("scMaxBufferedPosts=$it") }
-                    if (transport.noGRPCHeader == true) params.add("noGRPCHeader=1")
-                    if (transport.noSSEHeader == true) params.add("noSSEHeader=1")
-                    appendXhttpExtendedParams(params, transport, gson)
                 }
             }
         }

@@ -122,13 +122,6 @@ internal fun NodeLinkParser.parseVLessLink(link: String): Outbound? {
                 path = firstParam(params, "path") ?: "/",
                 host = parseSingleHost(hostParam)
             )
-            "xhttp", "splithttp" -> buildXhttpTransport(hostParam, firstParam(params, "path")) { key ->
-                if (key == "xPaddingBytes") {
-                    firstParam(params, "xPaddingBytes", "x-padding-bytes")
-                } else {
-                    firstParam(params, key)
-                }
-            }
             else -> null
         }
         if (transportType == "quic" && tlsConfig?.enabled != true) {
@@ -255,13 +248,6 @@ internal fun NodeLinkParser.buildTrojanTransport(
             host = parseSingleHost(hostParam)
         )
 
-        "xhttp", "splithttp" -> buildXhttpTransport(hostParam, firstParam(params, "path")) { key ->
-            if (key == "xPaddingBytes") {
-                firstParam(params, "xPaddingBytes", "x-padding-bytes")
-            } else {
-                firstParam(params, key)
-            }
-        }
 
         else -> null
     }

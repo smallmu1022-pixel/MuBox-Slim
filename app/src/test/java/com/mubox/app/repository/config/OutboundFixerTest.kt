@@ -22,6 +22,20 @@ class OutboundFixerTest {
 
     private val gson = Gson()
 
+    // XHTTP 已移除：已存 XHTTP 节点生成运行时配置时跳过（null），
+    // 不使整份配置失效；splithttp 同样。
+    @Test
+    fun testBuildForRuntimeSkipsRemovedXhttpTransport() {
+        for (type in listOf("xhttp", "splithttp")) {
+            val outbound = Outbound(
+                type = "vless", tag = "xhttp-node", server = "xhttp.example.com",
+                serverPort = 443, uuid = "uuid",
+                transport = TransportConfig(type = type, path = "/x")
+            )
+            assertNull(OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound))
+        }
+    }
+
     @Test
     fun runtimeNormalizationPreservesMultiValueHeaders() {
         val outbound = gson.fromJson(
@@ -408,47 +422,7 @@ class OutboundFixerTest {
         assertEquals("", runtime?.packetEncoding)
     }
 
-    @Test
-    fun testBuildForRuntimeSupportsVlessXhttpTransport() {
-        val headers = mapOf(
-            "User-Agent" to "MuBox/1.2.1",
-            "X-Test" to "yes"
-        )
-        val outbound = Outbound(
-            type = "vless",
-            tag = "xhttp-node",
-            server = "xhttp.example.com",
-            serverPort = 443,
-            uuid = "uuid",
-            transport = TransportConfig(type = "xhttp", path = "/x", headers = headers)
-        )
 
-        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
-
-        assertNotNull(runtime)
-        assertEquals("xhttp", runtime?.transport?.type)
-        assertEquals("/x", runtime?.transport?.path)
-        assertEquals(headers, runtime?.transport?.headers)
-    }
-
-    @Test
-    fun testBuildForRuntimeCanonicalizesVlessSplitHttpTransport() {
-        val outbound = Outbound(
-            type = "vless",
-            tag = "xhttp-node",
-            server = "xhttp.example.com",
-            serverPort = 443,
-            uuid = "uuid",
-            packetEncoding = "xudp",
-            transport = TransportConfig(type = "splithttp", path = "/x")
-        )
-
-        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
-
-        assertNotNull(runtime)
-        assertEquals("xhttp", runtime?.transport?.type)
-        assertEquals("/x", runtime?.transport?.path)
-    }
 
     @Test
     fun testBuildForRuntimePreservesPrivateEncryptionWithVlessWebSocket() {
@@ -489,72 +463,7 @@ class OutboundFixerTest {
         assertNull(runtime?.encryption)
     }
 
-    @Test
-    fun testBuildForRuntimeSupportsRealityVisionXhttp() {
-        val outbound = Outbound(
-            type = "vless",
-            tag = "reality-xhttp-node",
-            server = "35.194.192.123",
-            serverPort = 13324,
-            uuid = "2edd765b-a895-46ab-a01c-c4719947546b",
-            flow = "xtls-rprx-vision",
-            packetEncoding = "xudp",
-            tls = TlsConfig(
-                enabled = true,
-                serverName = "apple.com",
-                reality = RealityConfig(
-                    enabled = true,
-                    publicKey = "HBnrh72W2LW-zJygpN_H0Kw5fO7kIWhw5Bd-8ieVGj0",
-                    shortId = "94c5638d"
-                ),
-                utls = UtlsConfig(enabled = true, fingerprint = "chrome")
-            ),
-            transport = TransportConfig(
-                type = "xhttp",
-                path = "/2edd765b-a895-46ab-a01c-c4719947546b-xh"
-            )
-        )
 
-        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
-
-        assertNotNull(runtime)
-        assertEquals("xhttp", runtime?.transport?.type)
-        assertEquals("h2", runtime?.tls?.alpn?.single())
-    }
-
-    @Test
-    fun testBuildForRuntimePreservesExplicitXhttpAlpn() {
-        val outbound = Outbound(
-            type = "vless",
-            tag = "reality-xhttp-node",
-            server = "35.194.192.123",
-            serverPort = 13324,
-            uuid = "2edd765b-a895-46ab-a01c-c4719947546b",
-            flow = "xtls-rprx-vision",
-            packetEncoding = "xudp",
-            tls = TlsConfig(
-                enabled = true,
-                serverName = "apple.com",
-                alpn = listOf("http/1.1"),
-                reality = RealityConfig(
-                    enabled = true,
-                    publicKey = "HBnrh72W2LW-zJygpN_H0Kw5fO7kIWhw5Bd-8ieVGj0",
-                    shortId = "94c5638d"
-                ),
-                utls = UtlsConfig(enabled = true, fingerprint = "chrome")
-            ),
-            transport = TransportConfig(
-                type = "xhttp",
-                path = "/2edd765b-a895-46ab-a01c-c4719947546b-xh"
-            )
-        )
-
-        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
-
-        assertNotNull(runtime)
-        assertEquals("xhttp", runtime?.transport?.type)
-        assertEquals(listOf("http/1.1"), runtime?.tls?.alpn)
-    }
 
     @Test
     fun testBuildForRuntimeKeepsVlessHttpTransport() {
@@ -912,130 +821,8 @@ class OutboundFixerTest {
         assertEquals("30m", fixed.idleTimeout)
     }
 
-    @Test
-    fun testXhttpTransportConfigJsonRoundTripMatchesGoFieldNames() {
-        // The JSON field names here must match Go V2RayXHTTPOptions exactly,
-        // otherwise the kernel silently drops the field.
-        val transport = TransportConfig(
-            type = "xhttp",
-            path = "/mubox",
-            host = listOf("example.com"),
-            mode = "stream-one",
-            headers = mapOf("X-Custom" to "one"),
-            scMaxEachPostBytes = 65536L,
-            scMinPostsIntervalMs = 30L,
-            scMaxBufferedPosts = 16L,
-            xPaddingBytes = "100-200",
-            noGRPCHeader = true,
-            noSSEHeader = true
-        )
 
-        val json = Gson().toJson(transport)
-        val obj = JsonParser.parseString(json).asJsonObject
-        assertEquals("xhttp", obj.get("type").asString)
-        assertEquals("/mubox", obj.get("path").asString)
-        assertEquals("example.com", obj.get("host").asString)
-        assertEquals("stream-one", obj.get("mode").asString)
-        assertEquals("one", obj.getAsJsonObject("headers").get("X-Custom").asString)
-        assertEquals(65536L, obj.get("sc_max_each_post_bytes").asLong)
-        assertEquals(30L, obj.get("sc_min_posts_interval_ms").asLong)
-        assertEquals(16L, obj.get("sc_max_buffered_posts").asLong)
-        assertEquals("100-200", obj.get("x_padding_bytes").asString)
-        assertTrue(obj.get("no_grpc_header").asBoolean)
-        assertTrue(obj.get("no_sse_header").asBoolean)
 
-        val decoded = Gson().fromJson(json, TransportConfig::class.java)
-        assertEquals("xhttp", decoded.type)
-        assertEquals("/mubox", decoded.path)
-        assertEquals(listOf("example.com"), decoded.host)
-        assertEquals("stream-one", decoded.mode)
-        assertEquals(mapOf("X-Custom" to "one"), decoded.headers)
-        assertEquals(65536L, decoded.scMaxEachPostBytes)
-        assertEquals(30L, decoded.scMinPostsIntervalMs)
-        assertEquals(16L, decoded.scMaxBufferedPosts)
-        assertEquals("100-200", decoded.xPaddingBytes)
-        assertEquals(true, decoded.noGRPCHeader)
-        assertEquals(true, decoded.noSSEHeader)
-    }
-
-    @Test
-    fun testFixAndRuntimePreserveAllXhttpFields() {
-        val headers = mapOf("X-Custom" to "one")
-        val outbound = Outbound(
-            type = "vless",
-            tag = "xhttp-full",
-            server = "xhttp.example.com",
-            serverPort = 443,
-            uuid = "uuid",
-            transport = TransportConfig(
-                type = "xhttp",
-                path = "/mubox",
-                host = listOf("example.com"),
-                mode = "stream-one",
-                headers = headers,
-                scMaxEachPostBytes = 65536L,
-                scMinPostsIntervalMs = 30L,
-                scMaxBufferedPosts = 16L,
-                xPaddingBytes = "100-200",
-                noGRPCHeader = true,
-                noSSEHeader = true
-            )
-        )
-
-        val fixed = OutboundFixer.fix(outbound)
-        assertEquals("stream-one", fixed.transport?.mode)
-        assertEquals(65536L, fixed.transport?.scMaxEachPostBytes)
-        assertEquals(30L, fixed.transport?.scMinPostsIntervalMs)
-        assertEquals(16L, fixed.transport?.scMaxBufferedPosts)
-        assertEquals("100-200", fixed.transport?.xPaddingBytes)
-        assertEquals(true, fixed.transport?.noGRPCHeader)
-        assertEquals(true, fixed.transport?.noSSEHeader)
-        assertEquals(headers, fixed.transport?.headers)
-        assertEquals(listOf("example.com"), fixed.transport?.host)
-
-        val runtime = OutboundFixer.buildForRuntimeWithDialConfigForTest(outbound)
-        assertNotNull(runtime)
-        assertEquals("xhttp", runtime?.transport?.type)
-        assertEquals("stream-one", runtime?.transport?.mode)
-        assertEquals(65536L, runtime?.transport?.scMaxEachPostBytes)
-        assertEquals(30L, runtime?.transport?.scMinPostsIntervalMs)
-        assertEquals(16L, runtime?.transport?.scMaxBufferedPosts)
-        assertEquals("100-200", runtime?.transport?.xPaddingBytes)
-        assertEquals(true, runtime?.transport?.noGRPCHeader)
-        assertEquals(true, runtime?.transport?.noSSEHeader)
-        assertEquals(headers, runtime?.transport?.headers)
-    }
-
-    @Test
-    fun testFixPreservesXhttpModeAutoAndEmpty() {
-        val auto = OutboundFixer.fix(
-            Outbound(
-                type = "vless",
-                tag = "xhttp-auto",
-                server = "xhttp.example.com",
-                serverPort = 443,
-                uuid = "uuid",
-                transport = TransportConfig(type = "xhttp", path = "/mubox", mode = "auto")
-            )
-        )
-        // "auto" is preserved for the kernel's EffectiveMode; the App does
-        // not resolve it.
-        assertEquals("auto", auto.transport?.mode)
-
-        val empty = OutboundFixer.fix(
-            Outbound(
-                type = "vless",
-                tag = "xhttp-empty",
-                server = "xhttp.example.com",
-                serverPort = 443,
-                uuid = "uuid",
-                transport = TransportConfig(type = "splithttp", path = "/mubox")
-            )
-        )
-        assertEquals("xhttp", empty.transport?.type)
-        // An XHTTP node without an explicit mode defaults to "auto".
-        assertEquals("auto", empty.transport?.mode)
-    }
 
     @Test
     fun testBuildForRuntimePreservesMultiDetours() {

@@ -826,7 +826,7 @@ class PlatformInterfaceImpl(
     override fun readSystemSSHHostKey(): String =
         throw UnsupportedOperationException("Platform SSH host key is unavailable")
 
-    override fun tailscaleHostname(): String = ""
+    override fun deviceHostname(): String = ""
 
     override fun usePlatformBridge(): Boolean = false
 

@@ -523,14 +523,15 @@ internal val REGEX_HTML_INPUT_VALUE = Regex(
 )
 
 // 订阅 UA 自动推算：旧 UA（ClashMeta/1.18.0 等）会被机场面板/WAF 直接 403，
-// 硬编码版本号几个月后又变旧。锚点为 2026-12-16 核实的真实版本，之后按
-// 上游发版节奏推算 patch 号（2026-12-16 按上游 release 日期核验：
-// mihomo 近 5 个 patch 平均约 22 天/个，sing-box 1.14.x 近 5 个平均约 10 天/个）；
+// 硬编码版本号几个月后又变旧。锚点为 2027-01-01 核实的真实版本，之后按
+// 上游发版节奏推算 patch 号（2027-01-01 按上游 release 日期核验：
+// mihomo 近期约 22 天/个，sing-box 1.14.x 近期约 5 天/个，推算取 6 天/个留余量，
+// 避免报出还没发布的版本号）；
 // 推算封顶，避免长期不更新 App 时报出不存在的夸张版本号。
 // 前 3 个必须跨家族（mihomo + sing-box），因为单次拉取最多试 3 个。
-internal const val UA_ANCHOR_EPOCH_DAY = 20803L // 2026-12-16
-internal const val MIHOMO_UA_BASE_PATCH = 35 // 1.19.35（2026-12-12 发布）
-internal const val SING_BOX_UA_BASE_PATCH = 9 // 1.14.9（2026-12-11 发布）
+internal const val UA_ANCHOR_EPOCH_DAY = 20819L // 2027-01-01
+internal const val MIHOMO_UA_BASE_PATCH = 36 // 1.19.36（2026-12-24 发布）
+internal const val SING_BOX_UA_BASE_PATCH = 13 // 1.14.13（2026-12-31 发布）
 
 internal fun resolveUaPatch(
     basePatch: Int,
@@ -546,7 +547,7 @@ internal fun resolveUaPatch(
 
 internal fun buildUserAgents(nowMs: Long): List<String> {
     val mihomoVersion = "1.19." + resolveUaPatch(MIHOMO_UA_BASE_PATCH, nowMs, 22L, 12)
-    val singBoxVersion = "1.14." + resolveUaPatch(SING_BOX_UA_BASE_PATCH, nowMs, 10L, 8)
+    val singBoxVersion = "1.14." + resolveUaPatch(SING_BOX_UA_BASE_PATCH, nowMs, 6L, 12)
     return listOf(
         "ClashMeta/$mihomoVersion; mihomo/$mihomoVersion",
         "clash.meta/$mihomoVersion",
@@ -599,7 +600,7 @@ internal fun ConfigRepository.Companion.resolveManualProfileTarget(
  *  31 transport.type  32 transport.path  33 transport.method
  *  34 transport.host（排序） 35 transport.service_name
  *  36 transport.headers（按 key 排序，k=v 逗号连接） 37 transport.idle_timeout
- *  38 transport.ping_timeout  39 transport.mode
+ *  38 transport.ping_timeout  39 （原 transport.mode，XHTTP 已移除，保留空槽防指纹漂移）
  *  40 obfs.type  41 obfs.password
  *  42 network（排序） 43 server_ports（排序） 44 path  45 headers（按 key 排序）
  *  46 hysteria2: up / down / up_mbps / down_mbps / auth / auth_str
@@ -659,7 +660,7 @@ internal fun ConfigRepository.Companion.buildNodeFingerprintCanonicalString(outb
         transport?.headers.fingerprintMap().orEmpty(),
         transport?.idleTimeout?.trim().orEmpty(),
         transport?.pingTimeout?.trim().orEmpty(),
-        transport?.mode?.trim().orEmpty(),
+        "", // 原 transport.mode 槽位：XHTTP 已移除，保留空串防节点指纹 ID 漂移
         obfs?.type?.trim().orEmpty(),
         obfs?.password?.trim().orEmpty(),
         outbound.network.fingerprintList(),

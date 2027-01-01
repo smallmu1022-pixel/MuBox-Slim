@@ -1,6 +1,7 @@
 package com.mubox.app.repository
 
 import com.mubox.app.model.Outbound
+import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.model.isSelectorOrUrlTestGroup
 import org.junit.Assert.assertFalse
@@ -129,6 +130,47 @@ class ChainProxyDetourValidationTest {
         assertEquals(listOf("detour-auto-exit", "node-a", "node-b"), selector.outbounds)
         assertEquals("detour-auto-exit", selector.default)
         assertNull(expanded.first { it.tag == "exit" }.detours)
+    }
+
+    // 多选前置展开判据：detour 指向 selector 组（不是 null 直连）、
+    // 组排在 owner 之前、最终 JSON 剥离不丢非分组 owner 的 detour。
+    @Test
+    fun visionOwnerMultiDetourExpandsAndKeepsTransport() {
+        val owner = Outbound(
+            type = "vless",
+            tag = "UK-Vision-9753",
+            server = "203.0.113.10",
+            serverPort = 9753,
+            flow = "xtls-rprx-vision",
+            detours = listOf("front-a", "front-b", "front-c", "front-d")
+        )
+        val outbounds = listOf(
+            owner,
+            Outbound(type = "vless", tag = "front-a"),
+            Outbound(type = "vless", tag = "front-b"),
+            Outbound(type = "vless", tag = "front-c"),
+            Outbound(type = "vless", tag = "front-d")
+        )
+        val expanded = expandDetourAutoGroups(
+            outbounds = outbounds,
+            existingTags = outbounds.map { it.tag }.toSet(),
+            nodeTagResolver = { it },
+            groupUrl = { "https://example.com/generate_204" }
+        )
+        val tags = expanded.map { it.tag }
+        val expandedOwner = expanded.first { it.tag == "UK-Vision-9753" }
+        assertEquals("detour-sel-UK-Vision-9753", expandedOwner.detour)
+        assertNull(expandedOwner.detours)
+        assertTrue(tags.indexOf("detour-auto-UK-Vision-9753") < tags.indexOf("UK-Vision-9753"))
+        assertTrue(tags.indexOf("detour-sel-UK-Vision-9753") < tags.indexOf("UK-Vision-9753"))
+        assertEquals(
+            listOf("front-a", "front-b", "front-c", "front-d"),
+            expanded.first { it.tag == "detour-auto-UK-Vision-9753" }.outbounds
+        )
+        assertEquals(
+            "detour-sel-UK-Vision-9753",
+            stripRuntimeInternalMetadata(expandedOwner).detour
+        )
     }
 
     @Test

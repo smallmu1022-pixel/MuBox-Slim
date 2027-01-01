@@ -166,7 +166,7 @@ internal class TestPlatformInterface(private val context: Context) : PlatformInt
     override fun lookupSFTPServer(): String = throw UnsupportedOperationException("Platform SFTP is unavailable")
     override fun readSystemSSHHostKey(): String =
         throw UnsupportedOperationException("Platform SSH host key is unavailable")
-    override fun tailscaleHostname(): String = ""
+    override fun deviceHostname(): String = ""
     override fun usePlatformBridge(): Boolean = false
     override fun createBridge(options: BridgeOptions): BridgeSession =
         throw UnsupportedOperationException("Platform bridge is unavailable")

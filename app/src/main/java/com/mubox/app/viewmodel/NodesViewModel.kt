@@ -438,7 +438,8 @@ class NodesViewModel(application: Application) : AndroidViewModel(application) {
             val trimmedContent = content.trim()
 
             // 瘦身版：粘贴已移除协议的链接时明确提示是哪个协议被移除，而不是笼统的格式不支持。
-            NodeLinkParser.removedProtocolDisplayName(trimmedContent)?.let { removedName ->
+            (NodeLinkParser.removedProtocolDisplayName(trimmedContent)
+                ?: NodeLinkParser.removedTransportDisplayName(trimmedContent))?.let { removedName ->
                 val msg = getApplication<Application>().getString(R.string.nodes_protocol_removed, removedName)
                 emitToast(msg)
                 onResult(false)

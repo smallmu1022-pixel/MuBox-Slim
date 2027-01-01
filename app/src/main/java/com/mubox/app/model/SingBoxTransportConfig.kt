@@ -127,20 +127,6 @@ data class RealityConfig(
 )
 
 @Keep
-data class XHTTPDownloadSettings(
-    @SerializedName("path") val path: String? = null,
-    @JsonAdapter(HttpHeaderMapJsonAdapter::class)
-    @SerializedName("headers") val headers: Map<String, String>? = null,
-    // G5: download server (Xray downloadSettings is a full StreamConfig).
-    // Empty = the main server with the main TLS identity; set to point
-    // the download leg at another server, with its own TLS / Reality
-    // config in tls (enabled=false = plain HTTP to that server).
-    @SerializedName("server") val server: String? = null,
-    @SerializedName("server_port") val serverPort: Int? = null,
-    @SerializedName("tls") val tls: TlsConfig? = null
-)
-
-@Keep
 data class TransportConfig(
     @SerializedName("type") val type: String? = null,
     @SerializedName("path") val path: String? = null,
@@ -155,42 +141,7 @@ data class TransportConfig(
     @SerializedName("permit_without_stream") val permitWithoutStream: Boolean? = null,
     @SerializedName("early_data_header_name") val earlyDataHeaderName: String? = null,
     @JsonAdapter(UInt32JsonAdapter::class)
-    @SerializedName("max_early_data") val maxEarlyData: Long? = null,
-    @SerializedName("mode") val mode: String? = null,
-    @SerializedName("sc_max_each_post_bytes") val scMaxEachPostBytes: Long? = null,
-    @SerializedName("sc_min_posts_interval_ms") val scMinPostsIntervalMs: Long? = null,
-    @SerializedName("sc_max_buffered_posts") val scMaxBufferedPosts: Long? = null,
-    @SerializedName("x_padding_bytes") val xPaddingBytes: String? = null,
-    @SerializedName("no_grpc_header") val noGRPCHeader: Boolean? = null,
-    @SerializedName("no_sse_header") val noSSEHeader: Boolean? = null,
-    @SerializedName("download_settings") val downloadSettings: XHTTPDownloadSettings? = null,
-    @SerializedName("sc_stream_up_server_secs") val scStreamUpServerSecs: String? = null,
-    // XHTTP upload/session options, mirroring the Go overlay
-    // option.V2RayXHTTPOptions JSON names exactly
-    // (slim/kernel-overlay/option/v2ray_transport.go). Null = kernel/Xray
-    // default (POST upload, UUID session id, 45s H2 keep-alive).
-    @SerializedName("uplink_http_method") val uplinkHTTPMethod: String? = null,
-    @SerializedName("session_id_table") val sessionIDTable: String? = null,
-    @SerializedName("session_id_length") val sessionIDLength: Int? = null,
-    // Negative disables the H2 keep-alive health check (Go overlay).
-    @SerializedName("h_keep_alive_period") val hKeepAlivePeriod: Int? = null,
-    // G6 placement (Xray config.proto: sessionIDPlacement / sessionIDKey /
-    // seqPlacement / seqKey / uplinkDataPlacement / uplinkDataKey).
-    // Null = Xray default (session / seq: path; uplink data: body).
-    @SerializedName("session_id_placement") val sessionIDPlacement: String? = null,
-    @SerializedName("session_id_key") val sessionIDKey: String? = null,
-    @SerializedName("seq_placement") val seqPlacement: String? = null,
-    @SerializedName("seq_key") val seqKey: String? = null,
-    @SerializedName("uplink_data_placement") val uplinkDataPlacement: String? = null,
-    @SerializedName("uplink_data_key") val uplinkDataKey: String? = null,
-    // G10 XPadding obfs mode (Xray config.proto: xPaddingObfsMode /
-    // xPaddingPlacement / xPaddingKey / xPaddingHeader / xPaddingMethod).
-    // Null / false = the existing Referer x_padding mode.
-    @SerializedName("x_padding_obfs_mode") val xPaddingObfsMode: Boolean? = null,
-    @SerializedName("x_padding_placement") val xPaddingPlacement: String? = null,
-    @SerializedName("x_padding_key") val xPaddingKey: String? = null,
-    @SerializedName("x_padding_header") val xPaddingHeader: String? = null,
-    @SerializedName("x_padding_method") val xPaddingMethod: String? = null
+    @SerializedName("max_early_data") val maxEarlyData: Long? = null
 )
 
 internal class HttpHeaderMap(

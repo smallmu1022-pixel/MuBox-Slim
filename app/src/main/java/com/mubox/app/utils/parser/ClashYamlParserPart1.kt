@@ -11,7 +11,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
 
 private val CLASH_V2RAY_NETWORKS = setOf(
-    "tcp", "http", "h2", "ws", "quic", "grpc", "httpupgrade", "xhttp", "splithttp"
+    "tcp", "http", "h2", "ws", "quic", "grpc", "httpupgrade"
 )
 
 @Suppress("TooManyFunctions")
@@ -203,36 +203,6 @@ abstract class ClashYamlParserPart1 : ClashYamlParserBase() {
         )
     }
 
-    private fun buildXhttpTransport(map: Map<*, *>): TransportConfig? {
-        val opts = map["xhttp-opts"] as? Map<*, *>
-            ?: map["splithttp-opts"] as? Map<*, *>
-            ?: return null
-        val extra = asNestedMap(opts["extra"])
-        val encryption = asString(extra?.get("encryption"))
-        if (!encryption.isNullOrBlank() && !encryption.equals("none", ignoreCase = true)) {
-            return null
-        }
-        val headers = mutableMapOf<String, String>()
-        (opts["headers"] as? Map<*, *>)?.forEach { (key, value) ->
-            val headerName = asString(key) ?: return@forEach
-            val headerValue = asString(value) ?: return@forEach
-            headers[headerName] = headerValue
-        }
-        return TransportConfig(
-            type = "xhttp",
-            path = asString(opts["path"]) ?: "/",
-            host = asStringList(opts["host"]),
-            mode = asString(opts["mode"]),
-            headers = headers.takeIf { it.isNotEmpty() },
-            xPaddingBytes = asString(opts["xPaddingBytes"]) ?: asString(opts["x-padding-bytes"])
-                ?: asString(opts["x_padding_bytes"]),
-            scMaxEachPostBytes = asLong(opts["scMaxEachPostBytes"] ?: opts["sc_max_each_post_bytes"]),
-            scMinPostsIntervalMs = asLong(opts["scMinPostsIntervalMs"] ?: opts["sc_min_posts_interval_ms"]),
-            scMaxBufferedPosts = asLong(opts["scMaxBufferedPosts"] ?: opts["sc_max_buffered_posts"]),
-            noGRPCHeader = asBool(opts["noGRPCHeader"] ?: opts["no_grpc_header"]),
-            noSSEHeader = asBool(opts["noSSEHeader"] ?: opts["no_sse_header"])
-        )
-    }
 
     private fun asLong(value: Any?): Long? {
         return when (value) {
@@ -334,7 +304,7 @@ abstract class ClashYamlParserPart1 : ClashYamlParserBase() {
                 val host = asString(map["host"])?.let { listOf(it) } ?: asStringList(h2Opts?.get("host"))
                 TransportConfig(type = "http", path = path, host = host)
             }
-            "xhttp", "splithttp" -> buildXhttpTransport(map) ?: return null
+            "xhttp", "splithttp" -> return null // XHTTP 已移除，跳过该节点
             "quic" -> TransportConfig(type = "quic")
             "httpupgrade" -> buildDirectHttpUpgradeTransport(map, serverName, fingerprint) ?: return null
             else -> null
@@ -445,7 +415,7 @@ abstract class ClashYamlParserPart1 : ClashYamlParserBase() {
                 val host = asString(map["host"])?.let { listOf(it) } ?: asStringList(h2Opts?.get("host"))
                 TransportConfig(type = "http", path = path, host = host)
             }
-            "xhttp", "splithttp" -> buildXhttpTransport(map) ?: return null
+            "xhttp", "splithttp" -> return null // XHTTP 已移除，跳过该节点
             "quic" -> TransportConfig(type = "quic")
             "httpupgrade" -> buildDirectHttpUpgradeTransport(map, sni, fingerprint)
             else -> null
