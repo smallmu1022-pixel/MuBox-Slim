@@ -1406,7 +1406,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      *
      * 自动触发（首次接通 / 换节点 / 回前台）时 autoRetry=true：拉不到按
      * 0.8 秒、2 秒阶梯重试（共 3 次尝试，超时预算逐次放宽）——刚接通时
-     * 核心/代理可能还没热起来（XHTTP 首拨、链式两跳拨号尤其慢），一次
+     * 核心/代理可能还没热起来（链式两跳拨号尤其慢），一次
      * 失败不等于真没网。手动点 IP 同样走重试阶梯：链式场景下单次 6 秒
      * 必然超时，手动刷新不重试只会每次都显示“获取失败”。
      */

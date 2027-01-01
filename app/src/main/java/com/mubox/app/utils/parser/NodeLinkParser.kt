@@ -10,7 +10,6 @@ import com.mubox.app.model.TlsConfig
 import com.mubox.app.model.TransportConfig
 import com.mubox.app.model.UInt32JsonAdapter
 import com.mubox.app.model.V2RAY_TRANSPORT_TYPES
-import com.mubox.app.model.XHTTPDownloadSettings
 
 @Suppress("TooManyFunctions", "LargeClass")
 class NodeLinkParser(internal val gson: Gson) {
@@ -60,6 +59,19 @@ class NodeLinkParser(internal val gson: Gson) {
                 value.startsWith(scheme, ignoreCase = true)
             }?.value
         }
+        // XHTTP 传输已移除（2027-01-01）：vless/trojan 链接带 type=xhttp/splithttp
+        // 时手动粘贴明确提示；订阅/导入解析时静默跳过该节点。
+        internal fun removedTransportDisplayName(link: String): String? {
+            val value = link.trim()
+            if (!value.startsWith("vless://", true) && !value.startsWith("trojan://", true)) return null
+            val query = value.substringAfter('?', "").substringBefore('#')
+            val type = query.split('&').firstNotNullOfOrNull { param ->
+                val parts = param.split('=', limit = 2)
+                if (parts[0].equals("type", true)) parts.getOrNull(1)?.trim()?.lowercase() else null
+            }
+            return if (type == "xhttp" || type == "splithttp") "XHTTP" else null
+        }
+
         internal fun isSupportedLink(link: String): Boolean {
             val value = link.trim()
             val prefix = SUPPORTED_LINK_PREFIXES.firstOrNull { value.startsWith(it, ignoreCase = true) }
@@ -103,85 +115,6 @@ class NodeLinkParser(internal val gson: Gson) {
         }
     }
 
-    internal fun buildXhttpTransport(
-        host: String?,
-        path: String?,
-        value: (String) -> Any?
-    ): TransportConfig {
-        fun longValue(name: String): Long? = when (val raw = value(name)) {
-            is Number -> raw.toLong()
-            else -> raw?.toString()?.toLongOrNull()
-        }
-        // Link params use Xray camelCase names; snake_case (the sing-box /
-        // Go overlay JSON name) is accepted as an alias so a value copied
-        // from a JSON config still parses instead of being silently dropped.
-        fun stringValue(camelName: String, snakeName: String): String? =
-            (value(camelName) ?: value(snakeName))?.toString()?.takeIf { it.isNotBlank() }
-        fun intValue(camelName: String, snakeName: String): Int? =
-            longValue(camelName)?.toInt() ?: longValue(snakeName)?.toInt()
-
-        // G4/G5 downloadSettings：链接参数名用 Xray 的字段名
-        // downloadSettings，值是 XHTTPDownloadSettings 的 JSON（导出
-        // 时同样写这个参数）。JSON 坏了直接抛错，不静默丢配置。
-        val downloadSettingsRaw = value("downloadSettings")
-        val parsedDownloadSettings = when (downloadSettingsRaw) {
-            null -> null
-            is String -> downloadSettingsRaw.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching {
-                    gson.fromJson(raw, XHTTPDownloadSettings::class.java)
-                }.getOrElse { cause ->
-                    throw IllegalArgumentException("Invalid downloadSettings JSON in xhttp link", cause)
-                }
-            }
-            // 结构化来源（JSON 配置导入）直接给对象时先转 JSON 再解析。
-            else -> runCatching {
-                gson.fromJson(gson.toJson(downloadSettingsRaw), XHTTPDownloadSettings::class.java)
-            }.getOrElse { cause ->
-                throw IllegalArgumentException("Invalid downloadSettings value in xhttp link", cause)
-            }
-        }
-        // 空对象 {} 解析出来 5 个字段全空：Go 侧 options.DownloadSettings
-        // != nil 即判 stream-up，会把 auto+Reality 从 packet-up 误翻成
-        // stream-up；全空的 tls {} 同理会让下载腿走明文。所以这里归一为
-        // null（与导出端的 hasValue 守门对称），只留真正有内容的块。
-        val downloadSettings = parsedDownloadSettings?.takeIf { ds ->
-            !ds.path.isNullOrBlank() || !ds.headers.isNullOrEmpty() ||
-                !ds.server.isNullOrBlank() || ds.serverPort != null ||
-                (ds.tls != null && ds.tls != TlsConfig())
-        }
-
-        return TransportConfig(
-            type = "xhttp",
-            path = path.orEmpty().ifBlank { "/" },
-            host = parseHostList(host),
-            mode = value("mode")?.toString(),
-            xPaddingBytes = value("xPaddingBytes")?.toString(),
-            scMaxEachPostBytes = longValue("scMaxEachPostBytes"),
-            scMinPostsIntervalMs = longValue("scMinPostsIntervalMs"),
-            scMaxBufferedPosts = longValue("scMaxBufferedPosts"),
-            noGRPCHeader = parseBooleanFlag(value("noGRPCHeader")?.toString()),
-            noSSEHeader = parseBooleanFlag(value("noSSEHeader")?.toString()),
-            downloadSettings = downloadSettings,
-            uplinkHTTPMethod = stringValue("uplinkHTTPMethod", "uplink_http_method"),
-            sessionIDTable = stringValue("sessionIDTable", "session_id_table"),
-            sessionIDLength = intValue("sessionIDLength", "session_id_length"),
-            hKeepAlivePeriod = intValue("hKeepAlivePeriod", "h_keep_alive_period"),
-            // G6 placement / G10 obfs：参数名用 Xray config.proto 的
-            // 字段名（camelCase）。值不合规不由这里拦，内核
-            // NewClient 校验时报出来。
-            sessionIDPlacement = value("sessionIDPlacement")?.toString()?.takeIf { it.isNotBlank() },
-            sessionIDKey = value("sessionIDKey")?.toString()?.takeIf { it.isNotBlank() },
-            seqPlacement = value("seqPlacement")?.toString()?.takeIf { it.isNotBlank() },
-            seqKey = value("seqKey")?.toString()?.takeIf { it.isNotBlank() },
-            uplinkDataPlacement = value("uplinkDataPlacement")?.toString()?.takeIf { it.isNotBlank() },
-            uplinkDataKey = value("uplinkDataKey")?.toString()?.takeIf { it.isNotBlank() },
-            xPaddingObfsMode = parseBooleanFlag(value("xPaddingObfsMode")?.toString()),
-            xPaddingPlacement = value("xPaddingPlacement")?.toString()?.takeIf { it.isNotBlank() },
-            xPaddingKey = value("xPaddingKey")?.toString()?.takeIf { it.isNotBlank() },
-            xPaddingHeader = value("xPaddingHeader")?.toString()?.takeIf { it.isNotBlank() },
-            xPaddingMethod = value("xPaddingMethod")?.toString()?.takeIf { it.isNotBlank() }
-        )
-    }
 
     internal fun parseHostList(value: String?): List<String>? {
         if (value.isNullOrBlank()) return null

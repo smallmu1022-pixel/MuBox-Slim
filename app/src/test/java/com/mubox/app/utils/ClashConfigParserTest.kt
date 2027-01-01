@@ -16,6 +16,36 @@ class ClashConfigParserTest {
         fun parse(yaml: String) = ClashYamlParser().parse(yaml)
     }
 
+    // XHTTP 已移除：Clash 订阅里的 xhttp 节点跳过，其余节点正常。
+    @Test
+    fun testParseClashSkipsXhttpNode() {
+        val yaml = """
+            proxies:
+              - name: XHTTP Node
+                type: vless
+                server: xhttp.example.com
+                port: 443
+                uuid: uuid-xhttp
+                network: xhttp
+                tls: true
+                xhttp-opts:
+                  path: /x
+              - name: WS Node
+                type: vless
+                server: ws.example.com
+                port: 443
+                uuid: uuid-ws
+                network: ws
+                tls: true
+                ws-opts:
+                  path: /ws
+        """.trimIndent()
+        val config = ClashConfigParser.parse(yaml)
+        val tags = config.outbounds?.map { it.tag } ?: emptyList()
+        assertTrue(tags.contains("WS Node"))
+        assertFalse(tags.contains("XHTTP Node"))
+    }
+
     @Test
     fun testParseSimpleClashConfig() {
         val yaml = """
@@ -397,81 +427,7 @@ class ClashConfigParserTest {
         assertEquals(listOf("h1.example.com"), transport?.host)
     }
 
-    @Test
-    fun testParseVLessSupportsXhttpTransport() {
-        val yaml = """
-            proxies:
-              - name: "xhttp-vless"
-                type: vless
-                server: xhttp.example.com
-                port: 443
-                uuid: 2edd765b-a895-46ab-a01c-c4719947546b
-                tls: true
-                network: xhttp
-                servername: xhttp.example.com
-                xhttp-opts:
-                  path: "/xhttp"
-                  host: xhttp.example.com
-                  mode: auto
-                  headers:
-                    User-Agent: MuBox/1.2.1
-                    X-Test: "yes"
-                  x_padding_bytes: "100-200"
-                  sc_max_each_post_bytes: 1048576
-                  sc_min_posts_interval_ms: 30
-                  sc_max_buffered_posts: 64
-                  no_grpc_header: true
-                  no_sse_header: true
-        """.trimIndent()
 
-        val vless = ClashConfigParser.parse(yaml)
-            ?.outbounds
-            ?.find { it.tag == "xhttp-vless" }
-
-        assertNotNull(vless)
-        assertEquals("xhttp", vless?.transport?.type)
-        assertEquals("/xhttp", vless?.transport?.path)
-        assertEquals(listOf("xhttp.example.com"), vless?.transport?.host)
-        assertEquals("auto", vless?.transport?.mode)
-        assertEquals("100-200", vless?.transport?.xPaddingBytes)
-        assertEquals(1048576L, vless?.transport?.scMaxEachPostBytes)
-        assertEquals(30L, vless?.transport?.scMinPostsIntervalMs)
-        assertEquals(64L, vless?.transport?.scMaxBufferedPosts)
-        assertEquals(true, vless?.transport?.noGRPCHeader)
-        assertEquals(true, vless?.transport?.noSSEHeader)
-        assertEquals("MuBox/1.2.1", vless?.transport?.headers?.get("User-Agent"))
-        assertEquals("yes", vless?.transport?.headers?.get("X-Test"))
-    }
-
-    @Test
-    fun testParseVLessRejectsPrivateEncryptionInXhttpExtra() {
-        val yaml = """
-            proxies:
-              - name: "xhttp-vless"
-                type: vless
-                server: 35.194.192.123
-                port: 13324
-                uuid: 2edd765b-a895-46ab-a01c-c4719947546b
-                cipher: auto
-                tls: true
-                flow: xtls-rprx-vision
-                network: xhttp
-                servername: apple.com
-                client-fingerprint: chrome
-                reality-opts:
-                  public-key: HBnrh72W2LW-zJygpN_H0Kw5fO7kIWhw5Bd-8ieVGj0
-                  short-id: "94c5638d"
-                xhttp-opts:
-                  path: "/2edd765b-a895-46ab-a01c-c4719947546b-xh"
-                  mode: auto
-                  extra:
-                    encryption: "mlkem768x25519plus.native.0rtt.test"
-        """.trimIndent()
-
-        val vless = ClashConfigParser.parse(yaml)?.outbounds?.find { it.tag == "xhttp-vless" }
-
-        assertNull(vless)
-    }
 
     @Test
     fun omittedPacketEncodingStaysUnsetForVlessAndSkipsVmess() {

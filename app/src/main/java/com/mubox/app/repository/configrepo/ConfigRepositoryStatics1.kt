@@ -600,7 +600,7 @@ internal fun ConfigRepository.Companion.resolveManualProfileTarget(
  *  31 transport.type  32 transport.path  33 transport.method
  *  34 transport.host（排序） 35 transport.service_name
  *  36 transport.headers（按 key 排序，k=v 逗号连接） 37 transport.idle_timeout
- *  38 transport.ping_timeout  39 transport.mode
+ *  38 transport.ping_timeout  39 （原 transport.mode，XHTTP 已移除，保留空槽防指纹漂移）
  *  40 obfs.type  41 obfs.password
  *  42 network（排序） 43 server_ports（排序） 44 path  45 headers（按 key 排序）
  *  46 hysteria2: up / down / up_mbps / down_mbps / auth / auth_str
@@ -660,7 +660,7 @@ internal fun ConfigRepository.Companion.buildNodeFingerprintCanonicalString(outb
         transport?.headers.fingerprintMap().orEmpty(),
         transport?.idleTimeout?.trim().orEmpty(),
         transport?.pingTimeout?.trim().orEmpty(),
-        transport?.mode?.trim().orEmpty(),
+        "", // 原 transport.mode 槽位：XHTTP 已移除，保留空串防节点指纹 ID 漂移
         obfs?.type?.trim().orEmpty(),
         obfs?.password?.trim().orEmpty(),
         outbound.network.fingerprintList(),

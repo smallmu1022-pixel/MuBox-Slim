@@ -168,35 +168,6 @@ object OutboundFixer {
             }
         }
 
-        if (transport?.type == "xhttp" || transport?.type == "splithttp") {
-            val rawPath = transport.path ?: "/"
-            val normalizedPath = normalizeXhttpPath(rawPath)
-            val xhttpHost = transport.host?.firstOrNull()
-            val tlsForXhttp = result.tls?.takeIf { it.enabled == true }
-            val xhttpSni = tlsForXhttp?.serverName?.trim().orEmpty()
-            val server = result.server?.trim().orEmpty()
-            val shouldFixXhttpSni = tlsForXhttp != null &&
-                !xhttpHost.isNullOrBlank() &&
-                !isIpLiteral(xhttpHost) &&
-                (xhttpSni.isBlank() || isIpLiteral(xhttpSni) || (server.isNotBlank() && xhttpSni.equals(server, true)))
-            val shouldFixXhttpAlpn = tlsForXhttp != null && tlsForXhttp.alpn.isNullOrEmpty()
-            // XHTTP mode defaults to "auto" (auto+Reality+downloadSettings -> stream-up,
-            // otherwise packet-up) when the node does not specify one.
-            val normalizedMode = transport.mode?.trim()?.takeIf { it.isNotEmpty() } ?: "auto"
-            val shouldFixXhttpMode = normalizedMode != transport.mode
-
-            if (normalizedPath != rawPath || shouldFixXhttpSni || shouldFixXhttpAlpn || shouldFixXhttpMode) {
-                var updated = result.copy(
-                    transport = transport.copy(type = "xhttp", path = normalizedPath, mode = normalizedMode)
-                )
-                var tlsUpdated = tlsForXhttp
-                if (shouldFixXhttpSni && tlsUpdated != null) tlsUpdated = tlsUpdated.copy(serverName = xhttpHost)
-                if (shouldFixXhttpAlpn && tlsUpdated != null) tlsUpdated = tlsUpdated.copy(alpn = listOf("h2"))
-                if (tlsUpdated != result.tls) updated = updated.copy(tls = tlsUpdated)
-                result = updated
-            }
-        }
-
         if (result.type == "hysteria2") {
             val currentTls = result.tls ?: TlsConfig(enabled = true)
             result = if (result.disableSni == true) {
@@ -280,35 +251,6 @@ object OutboundFixer {
                 obfs = result.obfs?.copy(stringValue = false)
             )
         }
-        // XHTTP + REALITY: kernel_tx / kernel_rx wrap the Reality config in
-        // a kTLS config, and the Go overlay's isRealityConfig type assertion
-        // then fails, so auto mode mis-resolves (auto+Reality+download
-        // would fall to packet-up instead of stream-up). Strip kTLS for
-        // this combination only; other transports keep the node's setting.
-        val runtimeTransportType = result.transport?.type?.trim()?.lowercase()
-        if (runtimeTransportType == "xhttp" || runtimeTransportType == "splithttp") {
-            result.tls?.takeIf { it.reality?.enabled == true && (it.kernelTx == true || it.kernelRx == true) }
-                ?.let { tlsWithKtls ->
-                    result = result.copy(tls = tlsWithKtls.copy(kernelTx = null, kernelRx = null))
-                }
-            val downloadTls = result.transport?.downloadSettings?.tls
-            if (downloadTls?.reality?.enabled == true &&
-                (downloadTls.kernelTx == true || downloadTls.kernelRx == true)
-            ) {
-                val transportWithDownload = result.transport
-                val downloadSettings = transportWithDownload?.downloadSettings
-                if (transportWithDownload != null && downloadSettings != null) {
-                    result = result.copy(
-                        transport = transportWithDownload.copy(
-                            downloadSettings = downloadSettings.copy(
-                                tls = downloadTls.copy(kernelTx = null, kernelRx = null)
-                            )
-                        )
-                    )
-                }
-            }
-        }
-
         val currentTls = result.tls
         if (currentTls != null && currentTls.alpn?.isEmpty() == true) {
             result = result.copy(tls = currentTls.copy(alpn = null))
@@ -327,7 +269,6 @@ object OutboundFixer {
         val normalized = when {
             type.isEmpty() || type == "tcp" -> null
             type == "h2" -> normalizeTransportFields(transport, "http")
-            type == "splithttp" -> normalizeTransportFields(transport, "xhttp")
             type in V2RAY_TRANSPORT_TYPES -> normalizeTransportFields(transport, type)
             else -> transport.copy(type = type)
         }
@@ -386,16 +327,6 @@ object OutboundFixer {
                     ?.map(String::trim)
                     ?.firstOrNull(String::isNotEmpty)
                     ?.let(::listOf),
-                idleTimeout = null,
-                pingTimeout = null,
-                permitWithoutStream = null,
-                earlyDataHeaderName = null,
-                maxEarlyData = null
-            )
-            "xhttp" -> transport.copy(
-                type = type,
-                method = null,
-                serviceName = null,
                 idleTimeout = null,
                 pingTimeout = null,
                 permitWithoutStream = null,
@@ -705,13 +636,11 @@ object OutboundFixer {
         val normalizedType = if (transportType == "h2") "http" else transportType
         return when {
             transportType.isEmpty() || transportType == "tcp" -> false
+            normalizedType in V2RAY_XHTTP_TRANSPORT_TYPES -> rejectTransport(
+                "Skipping unsupported XHTTP transport for '${outbound.tag}' (XHTTP removed)"
+            )
             normalizedType !in V2RAY_TRANSPORT_TYPES -> rejectTransport(
                 "Skipping unknown V2Ray transport '$transportType' for '${outbound.tag}'"
-            )
-            normalizedType in V2RAY_XHTTP_TRANSPORT_TYPES && outbound.encryption?.let {
-                it.isNotBlank() && !it.equals("none", ignoreCase = true)
-            } == true -> rejectTransport(
-                "Skipping XHTTP with unsupported private VLESS encryption for '${outbound.tag}'"
             )
             normalizedType == "ws" && hasInvalidWebSocketEarlyData(transport) -> rejectTransport(
                 "Skipping WebSocket transport with invalid max_early_data for '${outbound.tag}'"
@@ -762,15 +691,6 @@ object OutboundFixer {
             .joinToString("&")
         val cleanPath = if (remainingQuery.isEmpty()) path else "$path?$remainingQuery"
         return cleanPath to earlyData
-    }
-
-    private fun normalizeXhttpPath(path: String): String {
-        val trimmed = path.trim().ifEmpty { "/" }
-        val withLeadingSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-        if (!withLeadingSlash.contains("://")) return withLeadingSlash
-        return withLeadingSlash.substringAfter("://")
-            .substringAfter("/", missingDelimiterValue = "/")
-            .let { if (it.startsWith("/")) it else "/$it" }
     }
 
     private fun tuneMuxForVisionReality(outbound: Outbound): MultiplexConfig? {

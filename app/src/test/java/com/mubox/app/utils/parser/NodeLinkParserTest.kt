@@ -11,6 +11,19 @@ import org.junit.Test
 @Suppress("LargeClass")
 class NodeLinkParserTest : NodeLinkParserProxyAndEdgeTest() {
 
+    // XHTTP 已移除（2027-01-01）：链接解析跳过、手动粘贴明确提示。
+    @Test
+    fun testParseXhttpLinksRejectedAsRemovedTransport() {
+        val vlessLink = "vless://uuid@vless.example.com:443?security=reality&type=xhttp&path=%2Fx#XHTTP"
+        val trojanLink = "trojan://secret@trojan.example.com:443?type=splithttp&sni=trojan.example.com#XHTTP"
+        assertNull(parser.parse(vlessLink))
+        assertNull(parser.parse(trojanLink))
+        assertEquals("XHTTP", NodeLinkParser.removedTransportDisplayName(vlessLink))
+        assertEquals("XHTTP", NodeLinkParser.removedTransportDisplayName(trojanLink))
+        assertNull(NodeLinkParser.removedTransportDisplayName(
+            "vless://uuid@vless.example.com:443?security=tls&type=ws#WS"))
+    }
+
     @Test
     fun testParseQuicTransportsForSupportedVlessAndTrojan() {
         val vlessLink = "vless://uuid-vless@vless.example.com:443?security=tls&type=quic#VLESS%20QUIC"
@@ -225,37 +238,7 @@ class NodeLinkParserTest : NodeLinkParserProxyAndEdgeTest() {
         assertEquals("my-service", outbound?.transport?.serviceName)
     }
 
-    @Test
-    fun testParseVLessSupportsXhttpTransport() {
-        val link =
-            "vless://uuid@xhttp.example.com:443?security=tls&type=xhttp&host=h1.example.com,h2.example.com" +
-                "&path=%2Fxhttp&mode=auto&xPaddingBytes=100-200&scMaxEachPostBytes=1048576" +
-                "&scMinPostsIntervalMs=30&scMaxBufferedPosts=64&noGRPCHeader=1&noSSEHeader=true#XHTTPNode"
 
-        val outbound = parser.parse(link)
-
-        assertNotNull(outbound)
-        assertEquals("xhttp", outbound?.transport?.type)
-        assertEquals(listOf("h1.example.com", "h2.example.com"), outbound?.transport?.host)
-        assertEquals("auto", outbound?.transport?.mode)
-        assertEquals(1_048_576L, outbound?.transport?.scMaxEachPostBytes)
-    }
-
-    @Test
-    fun testParseVLessPreservesPrivateEncryptionWithXhttp() {
-        val link =
-            "vless://uuid@xhttp.example.com:443?security=reality&sni=apple.com&pbk=public-key-123" +
-                "&sid=short-id-123&fp=chrome&flow=xtls-rprx-vision&type=xhttp" +
-                "&path=node-xh&mode=auto&encryption=mlkem768x25519plus.native.0rtt.sample#EncryptedXHTTPNode"
-
-        val outbound = parser.parse(link)
-
-        assertNotNull(outbound)
-        assertEquals("mlkem768x25519plus.native.0rtt.sample", outbound?.encryption)
-        assertNull(outbound?.flow)
-        assertEquals("xhttp", outbound?.transport?.type)
-        assertEquals(true, outbound?.tls?.reality?.enabled)
-    }
 
     @Test
     fun testParseVLessHttpUpgradeInfersTls() {
@@ -274,23 +257,6 @@ class NodeLinkParserTest : NodeLinkParserProxyAndEdgeTest() {
         assertEquals("cdn.example.com", outbound?.tls?.serverName)
     }
 
-    @Test
-    fun testRealVLessXhttpRealityNodeIsParsed() {
-        val link = "vless://2edd765b-a895-46ab-a01c-c4719947546b@35.194.192.123:13324" +
-            "?type=xhttp&encryption=mlkem768x25519plus.native.0rtt.sample&flow=xtls-rprx-vision" +
-            "&security=reality&pbk=public-key-123&sid=94c5638d&sni=apple.com&fp=chrome" +
-            "&packetEncoding=xudp&path=%2F2edd765b-a895-46ab-a01c-c4719947546b-xh&mode=auto" +
-            "#TW-GCP-xhttp"
-
-        val outbound = parser.parse(link)
-
-        assertNotNull(outbound)
-        assertEquals("xhttp", outbound?.transport?.type)
-        assertEquals("mlkem768x25519plus.native.0rtt.sample", outbound?.encryption)
-        assertNull(outbound?.flow)
-        assertEquals(true, outbound?.tls?.reality?.enabled)
-        assertEquals("apple.com", outbound?.tls?.serverName)
-    }
 
     @Test
     fun testParseVLessWithEch() {
@@ -353,23 +319,6 @@ class NodeLinkParserTest : NodeLinkParserProxyAndEdgeTest() {
         assertEquals(443, outbound?.serverPort)
     }
 
-    @Test
-    fun testParseTrojanSupportsXhttpTransport() {
-        val link =
-            "trojan://password@trojan.example.com:443?security=tls&type=xhttp&host=h1.example.com,h2.example.com" +
-                "&path=%2Fxhttp&mode=auto&xPaddingBytes=100-200&scMaxEachPostBytes=1048576" +
-                "&scMinPostsIntervalMs=30&scMaxBufferedPosts=64&noGRPCHeader=1&noSSEHeader=true" +
-                "&sni=sni.example.com&fp=chrome&alpn=h2,http%2F1.1&allowInsecure=1#TrojanXHTTP"
-
-        val outbound = parser.parse(link)
-
-        assertNotNull(outbound)
-        assertEquals("xhttp", outbound?.transport?.type)
-        assertEquals("/xhttp", outbound?.transport?.path)
-        assertEquals(listOf("h1.example.com", "h2.example.com"), outbound?.transport?.host)
-        assertEquals(true, outbound?.transport?.noGRPCHeader)
-        assertEquals(true, outbound?.transport?.noSSEHeader)
-    }
 
     @Test
     fun testParseTrojanHttpUpgrade() {

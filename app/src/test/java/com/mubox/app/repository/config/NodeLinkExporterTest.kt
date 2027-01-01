@@ -19,6 +19,17 @@ class NodeLinkExporterTest {
 
     private val gson = Gson()
 
+    // XHTTP 已移除：已存 XHTTP 节点导出返回 null，不生成假链接。
+    @Test
+    fun exportXhttpNodeShouldReturnNull() {
+        val outbound = Outbound(
+            type = "vless", tag = "XHTTP", server = "vless.example.com",
+            serverPort = 443, uuid = "uuid",
+            transport = TransportConfig(type = "xhttp", path = "/x")
+        )
+        assertNull(NodeLinkExporter.export(outbound, gson))
+    }
+
     @Test
     fun exportVlessShouldPreservePrivateEncryption() {
         val outbound = Outbound(
@@ -41,56 +52,7 @@ class NodeLinkExporterTest {
         assertTrue(link.contains("flow=xtls-rprx-vision"))
     }
 
-    @Test
-    fun exportVlessShouldPreserveXhttpTransport() {
-        val outbound = Outbound(
-            type = "vless",
-            tag = "XHTTP",
-            server = "vless.example.com",
-            serverPort = 443,
-            uuid = "uuid",
-            transport = TransportConfig(
-                type = "xhttp",
-                path = "/xhttp",
-                host = listOf("cdn.example.com"),
-                mode = "auto",
-                xPaddingBytes = "100-200",
-                scMaxEachPostBytes = 1_048_576,
-                scMinPostsIntervalMs = 30,
-                scMaxBufferedPosts = 64,
-                noGRPCHeader = true,
-                noSSEHeader = true
-            )
-        )
 
-        val link = NodeLinkExporter.export(outbound, gson)
-        val parsed = link?.let { NodeLinkParser(gson).parse(it) }
-
-        assertNotNull(link)
-        assertEquals("xhttp", parsed?.transport?.type)
-        assertEquals("/xhttp", parsed?.transport?.path)
-        assertEquals(listOf("cdn.example.com"), parsed?.transport?.host)
-        assertEquals("auto", parsed?.transport?.mode)
-        assertEquals("100-200", parsed?.transport?.xPaddingBytes)
-        assertEquals(1_048_576L, parsed?.transport?.scMaxEachPostBytes)
-        assertEquals(true, parsed?.transport?.noGRPCHeader)
-        assertEquals(true, parsed?.transport?.noSSEHeader)
-    }
-
-    @Test
-    fun exportVlessShouldRejectPrivateXhttpEncryption() {
-        val outbound = Outbound(
-            type = "vless",
-            tag = "Private Encryption",
-            server = "vless.example.com",
-            serverPort = 443,
-            uuid = "uuid",
-            encryption = "mlkem768x25519plus.native.0rtt.sample",
-            transport = TransportConfig(type = "xhttp", path = "/private")
-        )
-
-        assertNull(NodeLinkExporter.export(outbound, gson))
-    }
 
     @Test
     fun exportV2RayProtocolsShouldRejectUnknownTransport() {

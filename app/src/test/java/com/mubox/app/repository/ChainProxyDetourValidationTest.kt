@@ -2,7 +2,6 @@ package com.mubox.app.repository
 
 import com.mubox.app.model.Outbound
 import com.mubox.app.model.TransportConfig
-import com.mubox.app.model.XHTTPDownloadSettings
 import com.mubox.app.model.effectiveDetourRefs
 import com.mubox.app.model.isSelectorOrUrlTestGroup
 import org.junit.Assert.assertFalse
@@ -133,26 +132,16 @@ class ChainProxyDetourValidationTest {
         assertNull(expanded.first { it.tag == "exit" }.detours)
     }
 
-    // 2027-01-01 XHTTP 链式不通排查：配置层必须证明 XHTTP 出口的
-    // 多选前置展开为 detour-sel 组且 transport/download_settings 不被
-    // 白名单重建丢弃。判据能区分生效与假通过：detour 指向 selector 组
-    // （不是 null 直连）、组排在 owner 之前、下载分流端口原样保留。
+    // 多选前置展开判据：detour 指向 selector 组（不是 null 直连）、
+    // 组排在 owner 之前、最终 JSON 剥离不丢非分组 owner 的 detour。
     @Test
-    fun xhttpOwnerMultiDetourExpandsAndKeepsTransport() {
+    fun visionOwnerMultiDetourExpandsAndKeepsTransport() {
         val owner = Outbound(
             type = "vless",
-            tag = "UK-XHTTP-9163",
+            tag = "UK-Vision-9753",
             server = "203.0.113.10",
-            serverPort = 9163,
-            transport = TransportConfig(
-                type = "xhttp",
-                path = "/test-path",
-                mode = "auto",
-                downloadSettings = XHTTPDownloadSettings(
-                    server = "203.0.113.10",
-                    serverPort = 9410
-                )
-            ),
+            serverPort = 9753,
+            flow = "xtls-rprx-vision",
             detours = listOf("front-a", "front-b", "front-c", "front-d")
         )
         val outbounds = listOf(
@@ -169,21 +158,17 @@ class ChainProxyDetourValidationTest {
             groupUrl = { "https://example.com/generate_204" }
         )
         val tags = expanded.map { it.tag }
-        val expandedOwner = expanded.first { it.tag == "UK-XHTTP-9163" }
-        assertEquals("detour-sel-UK-XHTTP-9163", expandedOwner.detour)
+        val expandedOwner = expanded.first { it.tag == "UK-Vision-9753" }
+        assertEquals("detour-sel-UK-Vision-9753", expandedOwner.detour)
         assertNull(expandedOwner.detours)
-        assertTrue(tags.indexOf("detour-auto-UK-XHTTP-9163") < tags.indexOf("UK-XHTTP-9163"))
-        assertTrue(tags.indexOf("detour-sel-UK-XHTTP-9163") < tags.indexOf("UK-XHTTP-9163"))
+        assertTrue(tags.indexOf("detour-auto-UK-Vision-9753") < tags.indexOf("UK-Vision-9753"))
+        assertTrue(tags.indexOf("detour-sel-UK-Vision-9753") < tags.indexOf("UK-Vision-9753"))
         assertEquals(
             listOf("front-a", "front-b", "front-c", "front-d"),
-            expanded.first { it.tag == "detour-auto-UK-XHTTP-9163" }.outbounds
+            expanded.first { it.tag == "detour-auto-UK-Vision-9753" }.outbounds
         )
-        assertEquals("xhttp", expandedOwner.transport?.type)
-        assertEquals("auto", expandedOwner.transport?.mode)
-        assertEquals(9410, expandedOwner.transport?.downloadSettings?.serverPort)
-        // 最终 JSON 剥离不得去掉非分组 owner 的 detour。
         assertEquals(
-            "detour-sel-UK-XHTTP-9163",
+            "detour-sel-UK-Vision-9753",
             stripRuntimeInternalMetadata(expandedOwner).detour
         )
     }

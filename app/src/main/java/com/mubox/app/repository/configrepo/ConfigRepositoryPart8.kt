@@ -49,7 +49,7 @@ internal fun buildDetourSelectorTag(ownerTag: String, existingTags: Set<String>)
  * 把多选前置代理展开为 detour-auto urltest 组，并把组插到 owner 之前。
  *
  * 顺序是拓扑序要求：sing-box 按 outbound 列表顺序创建并 Start，owner
- * （如 XHTTP 出口）若排在组之前，它构造/启动时穿过尚未 Start 的 urltest
+ * （如链式出口）若排在组之前，它构造/启动时穿过尚未 Start 的 urltest
  * 组拨号会在上游 nil group Touch 处 panic 杀进程。组必须先于 owner
  * 出现，不能像旧实现那样统一追加到列表末尾。单选/无前置/分组的
  * 归一化口径与旧实现一致。
