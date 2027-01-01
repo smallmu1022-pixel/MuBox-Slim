@@ -1,8 +1,7 @@
 diff --git a/daemon/started_service_tailscale_ssh.go b/daemon/started_service_tailscale_ssh.go
-index bc8b372..cb174aa 100644
 --- a/daemon/started_service_tailscale_ssh.go
 +++ b/daemon/started_service_tailscale_ssh.go
-@@ -1,331 +1,16 @@
+@@ -1,333 +1,16 @@
  package daemon
  
  import (
@@ -91,11 +90,13 @@ index bc8b372..cb174aa 100644
 -		return nil
 -	}
 -
--	peerConn, err := endpoint.DialContext(ctx, N.NetworkTCP, peerAddr)
+-	peerConn, err := endpoint.DialContext(sessionCtx, N.NetworkTCP, peerAddr)
 -	if err != nil {
 -		return finishWithError(E.Cause(err, "dial peer").Error())
 -	}
 -
+-	stop := context.AfterFunc(sessionCtx, func() { peerConn.Close() })
+-	defer stop()
 -	var lastBanner string
 -	config := &ssh.ClientConfig{
 -		User: start.Username,
@@ -220,7 +221,7 @@ index bc8b372..cb174aa 100644
 -		Message: &TailscaleSSHServerMessage_Ready{Ready: &TailscaleSSHReady{}},
 -	})
 -
--	workersWg.Go(func() {
+-	go func() {
 -		for {
 -			msg, recvErr := server.Recv()
 -			if recvErr == io.EOF {
@@ -250,7 +251,7 @@ index bc8b372..cb174aa 100644
 -				}))
 -			}
 -		}
--	})
+-	}()
 -
 -	pumpReader := func(reader io.Reader) {
 -		buffer := buf.Get(buf.BufferSize)
@@ -306,12 +307,13 @@ index bc8b372..cb174aa 100644
 -
 -	go func() {
 -		<-sessionCtx.Done()
--		common.Close(peerConn, sshSession, sshClient)
+-		common.Close(sshSession, sshClient)
 -	}()
 -
 -	workersWg.Wait()
 -	return nil
--}
++	return E.New("Tailscale SSH is not included in this build")
+ }
 -
 -func (s *StartedService) forwardSSHAgentChannel(channel ssh.Channel) {
 -	defer channel.Close()
@@ -337,14 +339,12 @@ index bc8b372..cb174aa 100644
 -		io.Copy(channel, conn)
 -	}()
 -	wg.Wait()
-+	return E.New("Tailscale SSH is not included in this build")
- }
+-}
 diff --git a/experimental/libbox/native_shell_session.go b/experimental/libbox/native_shell_session.go
 deleted file mode 100644
-index 2df656b..0000000
 --- a/experimental/libbox/native_shell_session.go
 +++ /dev/null
-@@ -1,78 +0,0 @@
+@@ -1,85 +0,0 @@
 -//go:build linux || android || darwin || ios
 -
 -package libbox
@@ -404,6 +404,13 @@ index 2df656b..0000000
 -	return int32(s.shell.MasterFD())
 -}
 -
+-func (s *nativeShellSession) StderrFD() int32 {
+-	if s.shell.IsPty() {
+-		return -1
+-	}
+-	return int32(s.shell.Stderr().Fd())
+-}
+-
 -func (s *nativeShellSession) Resize(rows, cols int32) error {
 -	return s.shell.Resize(uint16(rows), uint16(cols), 0, 0)
 -}
@@ -461,10 +468,9 @@ index 42182c2..8ff6c3e 100644
  }
  
 diff --git a/include/registry.go b/include/registry.go
-index 6738e41..889956c 100644
 --- a/include/registry.go
 +++ b/include/registry.go
-@@ -25,24 +25,15 @@ import (
+@@ -25,24 +25,15 @@
  	"github.com/sagernet/sing-box/protocol/direct"
  	"github.com/sagernet/sing-box/protocol/group"
  	"github.com/sagernet/sing-box/protocol/http"
@@ -489,7 +495,7 @@ index 6738e41..889956c 100644
  	E "github.com/sagernet/sing/common/exceptions"
  )
  
-@@ -62,18 +53,12 @@ func InboundRegistry() *inbound.Registry {
+@@ -62,18 +53,12 @@
  	http.RegisterInbound(registry)
  	mixed.RegisterInbound(registry)
  
@@ -508,7 +514,7 @@ index 6738e41..889956c 100644
  	registerStubForRemovedInbounds(registry)
  
  	return registry
-@@ -92,19 +77,12 @@ func OutboundRegistry() *outbound.Registry {
+@@ -92,19 +77,12 @@
  
  	socks.RegisterOutbound(registry)
  	http.RegisterOutbound(registry)
@@ -528,15 +534,15 @@ index 6738e41..889956c 100644
  	registerStubForRemovedOutbounds(registry)
  
  	return registry
-@@ -118,7 +96,6 @@ func EndpointRegistry() *endpoint.Registry {
+@@ -118,7 +96,6 @@
  	registerSSTPEndpoints(registry)
  	registerOpenConnectEndpoint(registry)
  	registerOpenVPNEndpoints(registry)
 -	masque.RegisterEndpoint(registry)
  	registerTailscaleEndpoint(registry)
+ 	registerNetBirdEndpoint(registry)
  
- 	return registry
-@@ -153,7 +130,6 @@ func ServiceRegistry() *service.Registry {
+@@ -155,7 +132,6 @@
  
  	api.RegisterService(registry)
  	resolved.RegisterService(registry)
