@@ -46,6 +46,67 @@ internal object BackgroundProbePolicy {
         if (powerSaving) POWER_SAVING_PROBE_INTERVAL_MS else PROBE_INTERVAL_MS
 
     /**
+     * 连续失败退避上限：探活连续失败（切换也救不回）时周期
+     * 间隔逐级拉长封顶 300s。debug-681 刘日志 failures 到 5、
+     * 每发都切前置，YouTube 一分多钟缓存不出——全前置不通时
+     * 高频切只会反复打断连接。流量触发（用户正在等网）不受
+     * 退避影响，仍按 30s 去抖即时探。
+     */
+    const val MAX_BACKOFF_PROBE_INTERVAL_MS = 300_000L
+
+    /**
+     * 含退避的探活间隔：失败 <3 次用档位间隔；>=3 次每多
+     * 一次翻倍（3 次 2 倍、4 次 4 倍…），封顶
+     * [MAX_BACKOFF_PROBE_INTERVAL_MS]。成功清零失败计数后
+     * 自动回到档位间隔。
+     */
+    fun probeIntervalMs(powerSaving: Boolean, consecutiveFailures: Int): Long {
+        val base = probeIntervalMs(powerSaving)
+        if (consecutiveFailures < 3) return base
+        val shift = (consecutiveFailures - 2).coerceAtMost(4)
+        return (base shl shift).coerceAtMost(MAX_BACKOFF_PROBE_INTERVAL_MS)
+    }
+
+    /**
+     * 切前置所需的连续探活失败次数：单次失败不切（双端点
+     * 仍可能同刻抖动/端点故障），连续 2 次才切。运行时首次
+     * 失败后 2s 立即确认探一发，不等下一周期，用户等网
+     * 时延只多约 2s+一发探活。
+     */
+    const val SWITCH_FAILURE_THRESHOLD = 2
+
+    /** 首次失败后确认探的间隔。 */
+    const val CONFIRM_PROBE_DELAY_MS = 2_000L
+
+    /** 是否已达到切前置的连续失败门槛。 */
+    fun shouldSwitchAfterFailures(consecutiveFailures: Int): Boolean =
+        consecutiveFailures >= SWITCH_FAILURE_THRESHOLD
+
+    /**
+     * 一轮恢复最多试几个前置：切后立即探活验证，不通继续
+     * 切下一个，最多 3 个；3 个都不通停手退避，不再横跳
+     * 打断连接（debug-681 failures=5 连切教训）。
+     */
+    const val MAX_SWITCH_ATTEMPTS_PER_RECOVERY = 3
+
+    /** 切后验证失败是否还能再试下一个前置（attempt 从 1 计）。 */
+    fun canTryNextFront(attempt: Int): Boolean =
+        attempt in 1 until MAX_SWITCH_ATTEMPTS_PER_RECOVERY
+
+    /**
+     * 睡眠污染判定：硬超时且整发耗时远超硬超时（>硬超时+5s），
+     * 说明探活跨了深睡冻结（debug-681 traffic probe_ms=236029、
+     * 18610 等），这一发测的是睡眠不是链路，不算失败、不切
+     * 前置；醒来后立即重探一发，只看醒来后的结果。正常硬
+     * 超时（约 5006ms）是真失败，照常计数。
+     */
+    const val SLEEP_CONTAMINATION_GRACE_MS = 5_000L
+
+    fun isSleepContaminatedProbe(probeMs: Long, hardTimedOut: Boolean): Boolean =
+        hardTimedOut &&
+            probeMs > PROBE_HARD_TIMEOUT_MS + SLEEP_CONTAMINATION_GRACE_MS
+
+    /**
      * 流量触发门槛：无有意义流量达到 60s 后再出现流量
      * （用户打开别的软件/点链接），且距上次探活已 30s，
      * 立即探一发不等周期。连续流量中不触发（链路正在被

@@ -49,6 +49,7 @@ import com.mubox.app.utils.perf.isResourceRecoveryBudgetError
 import io.nekohasekai.libbox.*
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -560,7 +561,18 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
     // 零星失败仍守冷却、不关连接。
     foregroundRecovery: Boolean = false,
     staleConnectionIds: Set<String> = emptySet(),
-    backgroundProbeRecovery: Boolean = false
+    backgroundProbeRecovery: Boolean = false,
+    // 切后验证轮次专用（debug-681 连切教训）：excludedTags 是本轮
+    // 已试且验证不通的前置，目标选择必须排除，否则成员顺序会
+    // 切回最初坏前置来回横跳；recoveryAttempt>1 是同轮验证重试，
+    // 绕过冷却（同一恢复事件，不受 5 分钟绕过预算限制）；
+    // scheduleReturnToAuto=false 时不在切成功当下排回 auto，
+    // 由验证通过后统一排，避免未验证前置被回 auto 打断；
+    // onSwitchResult 回报 (是否切成, 目标前置) 供切后探活验证。
+    excludedTags: Set<String> = emptySet(),
+    recoveryAttempt: Int = 1,
+    scheduleReturnToAuto: Boolean = true,
+    onSwitchResult: ((Boolean, String?) -> Unit)? = null
 ) {
     val errorField = HealthSignalAggregator.formatErrorKinds(errorKinds)
     val selectorSelected = commandManager.getSelectedOutbound(plan.groupTag)
@@ -606,15 +618,25 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                 )
             }
         }
+        onSwitchResult?.invoke(true, currentFront)
         return
     }
-    val target = plan.targetTag(currentFront)
+    val excludedNormalized = excludedTags
+        .map { UrlTestTagMatcher.normalizeTag(it) }.toSet()
+    val target = plan.memberTags.firstOrNull { member ->
+        val normalized = UrlTestTagMatcher.normalizeTag(member)
+        normalized != UrlTestTagMatcher.normalizeTag(plan.failedTag) &&
+            (currentFront.isNullOrBlank() ||
+                normalized != UrlTestTagMatcher.normalizeTag(currentFront)) &&
+            normalized !in excludedNormalized
+    }
     if (target == null) {
         LogRepository.getInstance().addAlwaysLog(
             "WARN recovery detour_front_switch_skipped group=${plan.groupTag} " +
                 "failed=${plan.failedTag} target= failures=$failureCount " +
                 "error=$errorField reason=no_target"
         )
+        onSwitchResult?.invoke(false, null)
         return
     }
     // 独立记账表（不借通知去抖表）：检查+预留在同一临界区，
@@ -631,7 +653,20 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         }
         remaining
     }
-    if (remainingMs > 0L) {
+    if (remainingMs > 0L && recoveryAttempt > 1 && backgroundProbeRecovery) {
+        // 同轮切后验证重试：上一前置刚实测不通，冷却不该挡住
+        // 试下一个（最多 3 个由调用方封顶），原因落日志。
+        synchronized(detourFrontSwitchNextAllowedAtMs) {
+            detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
+                SingBoxService.detourSwitchAttemptNextAllowedAtMs(now)
+        }
+        LogRepository.getInstance().addAlwaysLog(
+            "INFO recovery detour_front_switch_cooldown_bypass group=${plan.groupTag} " +
+                "failed=${plan.failedTag} target=$target failures=$failureCount " +
+                "error=$errorField reason=switch_verify_retry " +
+                "attempt=$recoveryAttempt remaining_ms=$remainingMs"
+        )
+    } else if (remainingMs > 0L) {
         // 冷却绕过判定：回前台探针失败无条件绕过（既有行为）；
         // 后台探活失败/失败计数成串（>=3，如刘日志
         // active_probe_failed 被 remaining 54s→25s 挡住）预算内
@@ -666,6 +701,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                     "failed=${plan.failedTag} target=$target failures=$failureCount " +
                     "error=$errorField reason=cooldown remaining_ms=$remainingMs"
             )
+            onSwitchResult?.invoke(false, target)
             return
         }
     }
@@ -708,20 +744,12 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                                 "note=existing_connections_keep_old_front"
                             }
                     )
+                    onSwitchResult?.invoke(true, target)
                     // 钉住好前置 10m 后回 urltest auto 重新优选，
-                    // 避免永久失去自动低延迟切换。
-                    if (plan.autoTag.isNotBlank()) {
-                        delay(10 * 60_000L)
-                        val back = SelectorManager.switchNode(
-                            plan.groupTag, plan.autoTag,
-                            listOf(plan.autoTag) + plan.memberTags,
-                            confirmationTimeoutMs =
-                                SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS
-                        )
-                        LogRepository.getInstance().addAlwaysLog(
-                            "INFO recovery detour_front_returned_auto group=${plan.groupTag} " +
-                                "auto=${plan.autoTag} result=${back.javaClass.simpleName}"
-                        )
+                    // 避免永久失去自动低延迟切换。切后验证轮次
+                    // 延后到验证通过再排（scheduleReturnToAuto=false）。
+                    if (scheduleReturnToAuto) {
+                        launchDetourReturnToAuto(plan)
                     }
                 }
                 is SelectorManager.SwitchResult.NeedRestart -> {
@@ -746,6 +774,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                     notifyMainNodeFailureIfNeeded(
                         plan.exitTag.ifBlank { plan.failedTag }
                     )
+                    onSwitchResult?.invoke(false, target)
                 }
             }
         } catch (error: CancellationException) {
@@ -757,6 +786,26 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
             }
             throw error
         }
+    }
+}
+
+/** 钉住前置 10m 后回 urltest auto 重新优选。 */
+internal fun SingBoxService.launchDetourReturnToAuto(
+    plan: SingBoxService.Companion.DetourSwitchPlan
+) {
+    if (plan.autoTag.isBlank()) return
+    serviceScope.launch {
+        delay(10 * 60_000L)
+        val back = SelectorManager.switchNode(
+            plan.groupTag, plan.autoTag,
+            listOf(plan.autoTag) + plan.memberTags,
+            confirmationTimeoutMs =
+                SingBoxService.DETOUR_FRONT_SWITCH_CONFIRMATION_TIMEOUT_MS
+        )
+        LogRepository.getInstance().addAlwaysLog(
+            "INFO recovery detour_front_returned_auto group=${plan.groupTag} " +
+                "auto=${plan.autoTag} result=${back.javaClass.simpleName}"
+        )
     }
 }
 
@@ -1525,6 +1574,14 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
 /** 非回前台冷却绕过的同组预算记账（key=groupTag，elapsedRealtime）。 */
 private val lastDetourCooldownBypassAtMs = ConcurrentHashMap<String, Long>()
 
+/** 单发后台探活结果。 */
+private data class BackgroundProbeOutcome(
+    val ok: Boolean,
+    val attempt: Int,
+    val hardTimedOut: Boolean,
+    val probeMs: Long
+)
+
 private val backgroundProbeJobRef =
     java.util.concurrent.atomic.AtomicReference<Job?>(null)
 private val backgroundProbeInFlight =
@@ -1568,25 +1625,26 @@ private const val BACKGROUND_PROBE_ALARM_REQUEST_CODE = 19529
  * 每发落 INFO [BackgroundProbe] always log（保留诊断行，
  * running.log 导出可查）。任何异常只记日志，绝不崩溃/断连。
  */
+/** 当前探活间隔（含连续失败退避，见 BackgroundProbePolicy）。 */
+private fun SingBoxService.currentBackgroundProbeIntervalMs(): Long =
+    BackgroundProbePolicy.probeIntervalMs(
+        backgroundPowerManager.isPowerSaving,
+        backgroundProbeConsecutiveFailures.get()
+    )
+
 internal fun SingBoxService.startBackgroundProbeLoop() {
     if (backgroundProbeJobRef.get()?.isActive == true) return
     backgroundProbeConsecutiveFailures.set(0)
     lastMeaningfulTrafficElapsedMs.set(0L)
     val now = SystemClock.elapsedRealtime()
     lastBackgroundProbeAtMs.set(now)
-    scheduleBackgroundProbeAlarm(
-        now + BackgroundProbePolicy.probeIntervalMs(
-            backgroundPowerManager.isPowerSaving
-        )
-    )
+    scheduleBackgroundProbeAlarm(now + currentBackgroundProbeIntervalMs())
     val job = serviceScope.launch {
         while (isActive) {
             val delayMs = BackgroundProbePolicy.nextProbeDelayMs(
                 lastProbeAtMs = lastBackgroundProbeAtMs.get(),
                 nowMs = SystemClock.elapsedRealtime(),
-                intervalMs = BackgroundProbePolicy.probeIntervalMs(
-                    backgroundPowerManager.isPowerSaving
-                )
+                intervalMs = currentBackgroundProbeIntervalMs()
             )
             if (delayMs > 0L) {
                 delay(delayMs)
@@ -1595,14 +1653,11 @@ internal fun SingBoxService.startBackgroundProbeLoop() {
                 // 探活被门控跳过时 last 未推进，避免忙循环空转。
                 if (BackgroundProbePolicy.nextProbeDelayMs(
                         lastProbeAtMs = lastBackgroundProbeAtMs.get(),
-                        nowMs = SystemClock.elapsedRealtime()
+                        nowMs = SystemClock.elapsedRealtime(),
+                        intervalMs = currentBackgroundProbeIntervalMs()
                     ) == 0L
                 ) {
-                    delay(
-                        BackgroundProbePolicy.probeIntervalMs(
-                            backgroundPowerManager.isPowerSaving
-                        )
-                    )
+                    delay(currentBackgroundProbeIntervalMs())
                 }
             }
         }
@@ -1630,7 +1685,8 @@ internal fun SingBoxService.cancelBackgroundProbeLoop() {
 internal fun SingBoxService.onBackgroundProbeAlarm() {
     if (!BackgroundProbePolicy.isAlarmProbeDue(
             lastProbeAtMs = lastBackgroundProbeAtMs.get(),
-            nowMs = SystemClock.elapsedRealtime()
+            nowMs = SystemClock.elapsedRealtime(),
+            intervalMs = currentBackgroundProbeIntervalMs()
         )
     ) {
         return
@@ -1681,7 +1737,9 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
         val now = SystemClock.elapsedRealtime()
         val lastProbeAtMs = lastBackgroundProbeAtMs.get()
         val due = when (source) {
-            "alarm" -> BackgroundProbePolicy.isAlarmProbeDue(lastProbeAtMs, now)
+            "alarm" -> BackgroundProbePolicy.isAlarmProbeDue(
+                lastProbeAtMs, now, currentBackgroundProbeIntervalMs()
+            )
             // 流量触发已在入口按空闲/去抖门控，这里复核探活年龄
             // 防与周期/alarm 同刻重叠双发。
             "traffic" -> lastProbeAtMs > 0L &&
@@ -1695,7 +1753,8 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
                 powerSaving = backgroundPowerManager.isPowerSaving,
                 appInForeground = isAppInForeground,
                 lastProbeAtMs = lastProbeAtMs,
-                nowMs = now
+                nowMs = now,
+                intervalMs = currentBackgroundProbeIntervalMs()
             )
         }
         val runnable = SingBoxService.isRunning && !SingBoxService.isStarting &&
@@ -1704,11 +1763,7 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
         // 先占这一发的时刻：alarm 与 delay 循环重叠时只跑一发，
         // 下一发/alarm 都从这一发计时。
         lastBackgroundProbeAtMs.set(now)
-        scheduleBackgroundProbeAlarm(
-            now + BackgroundProbePolicy.probeIntervalMs(
-                backgroundPowerManager.isPowerSaving
-            )
-        )
+        scheduleBackgroundProbeAlarm(now + currentBackgroundProbeIntervalMs())
 
         val currentProxyTag = resolveCurrentProxyOutboundTag()
         val staleConnectionIds = currentProxyTag
@@ -1743,94 +1798,158 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
             return
         }
 
-        val probeStartMs = SystemClock.elapsedRealtime()
-        // 整发硬超时 5s（BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS）：
-        // 深睡冻结时 socket 的 3s 超时不跑，刘日志 alarm 探活
-        // probe_ms=191371 挂了 3 分钟。探活放独立 async，外层
-        // 只等 5s；冻结中没有代码能跑，唤醒瞬间硬超时计时
-        // （含睡眠时长）立即到期，放弃挂起请求直接判失败
-        // 切前置，不等它自己返回。迟到结果被丢弃：出口 IP
-        // 缓存只在硬超时内返回时写。串行第二端点确认同样
-        // 受 5s 总预算约束（3s+3s 不再拖到 6s）。
-        val probeDeferred = serviceScope.async {
-            if (source == "traffic") {
-                // 流量触发是用户正在等网的场景：双端点并行确认，
-                // 判死最坏 max(3s, 3s)=3s 而不是串行 6s；任一通
-                // 即链路活。周期探活仍串行，成功只发 1 个请求省电。
-                val (latencyOk, ip) = coroutineScope {
-                    val latencyDeferred = async {
-                        ExitIpFetcher.probeUrlThroughProxy(
-                            url = AppSettings.requireLatencyTestUrl(
-                                settings.latencyTestUrl
-                            ),
-                            proxyPort = proxyPort,
-                            timeoutSeconds =
-                                BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
-                        )
+        // 单发探活执行器（整发硬超时 5s）：深睡冻结时 socket 的
+        // 3s 超时不跑，刘日志 alarm 探活 probe_ms=191371 挂了
+        // 3 分钟。探活放独立 async，外层只等 5s；冻结中没有
+        // 代码能跑，唤醒瞬间硬超时计时（含睡眠时长）立即到期，
+        // 放弃挂起请求。迟到结果被丢弃：出口 IP 缓存只在硬
+        // 超时内返回时写。串行第二端点确认同样受 5s 总预算
+        // 约束（3s+3s 不再拖到 6s）。parallel=true 双端点并行
+        // （流量触发/确认探/切后验证，用户正在等网），周期
+        // 探活串行，成功只发 1 个请求省电。
+        suspend fun executeProbeOnce(parallel: Boolean): BackgroundProbeOutcome {
+            val startMs = SystemClock.elapsedRealtime()
+            val probeDeferred = serviceScope.async {
+                if (parallel) {
+                    val (latencyOk, ip) = coroutineScope {
+                        val latencyDeferred = async {
+                            ExitIpFetcher.probeUrlThroughProxy(
+                                url = AppSettings.requireLatencyTestUrl(
+                                    settings.latencyTestUrl
+                                ),
+                                proxyPort = proxyPort,
+                                timeoutSeconds =
+                                    BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                            )
+                        }
+                        val ipDeferred = async {
+                            ExitIpFetcher.fetchExitIp(
+                                proxyPort = proxyPort,
+                                attemptIndex = 0,
+                                timeoutSecondsOverride =
+                                    BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                            )
+                        }
+                        latencyDeferred.await() to ipDeferred.await()
                     }
-                    val ipDeferred = async {
-                        ExitIpFetcher.fetchExitIp(
+                    Triple(latencyOk || !ip.isNullOrBlank(), ip, 2)
+                } else {
+                    val latencyOk = ExitIpFetcher.probeUrlThroughProxy(
+                        url = AppSettings.requireLatencyTestUrl(
+                            settings.latencyTestUrl
+                        ),
+                        proxyPort = proxyPort,
+                        timeoutSeconds =
+                            BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                    )
+                    if (latencyOk) {
+                        Triple(true, null, 1)
+                    } else {
+                        // 延迟端点单点故障不能误判整条链：出口 IP 再确认。
+                        val ip = ExitIpFetcher.fetchExitIp(
                             proxyPort = proxyPort,
                             attemptIndex = 0,
                             timeoutSecondsOverride =
                                 BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
                         )
+                        Triple(!ip.isNullOrBlank(), ip, 2)
                     }
-                    latencyDeferred.await() to ipDeferred.await()
-                }
-                Triple(latencyOk || !ip.isNullOrBlank(), ip, 2)
-            } else {
-                val latencyOk = ExitIpFetcher.probeUrlThroughProxy(
-                    url = AppSettings.requireLatencyTestUrl(
-                        settings.latencyTestUrl
-                    ),
-                    proxyPort = proxyPort,
-                    timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
-                )
-                if (latencyOk) {
-                    Triple(true, null, 1)
-                } else {
-                    // 延迟端点单点故障不能误判整条链：出口 IP 再确认一次。
-                    val ip = ExitIpFetcher.fetchExitIp(
-                        proxyPort = proxyPort,
-                        attemptIndex = 0,
-                        timeoutSecondsOverride =
-                            BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
-                    )
-                    Triple(!ip.isNullOrBlank(), ip, 2)
                 }
             }
-        }
-        val probeResult = withTimeoutOrNull(
-            BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS
-        ) { probeDeferred.await() }
-        val hardTimedOut = probeResult == null ||
-            BackgroundProbePolicy.isProbeHardTimedOut(
-                probeStartMs = probeStartMs,
-                nowMs = SystemClock.elapsedRealtime()
+            val probeResult = withTimeoutOrNull(
+                BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS
+            ) { probeDeferred.await() }
+            val hardTimedOut = probeResult == null ||
+                BackgroundProbePolicy.isProbeHardTimedOut(
+                    probeStartMs = startMs,
+                    nowMs = SystemClock.elapsedRealtime()
+                )
+            if (hardTimedOut) {
+                // 放弃挂起请求；迟到返回/抛错都不再影响本发结论。
+                probeDeferred.cancel()
+            }
+            val exitIp = if (hardTimedOut) null else probeResult?.second
+            if (!exitIp.isNullOrBlank()) {
+                VpnStateStore.setExitIpCache(
+                    ip = exitIp,
+                    nodeKey = VpnStateStore.getSelectedNodeId(),
+                    anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+                )
+            }
+            return BackgroundProbeOutcome(
+                ok = !hardTimedOut && probeResult?.first == true,
+                attempt = probeResult?.third ?: 0,
+                hardTimedOut = hardTimedOut,
+                probeMs = SystemClock.elapsedRealtime() - startMs
             )
-        if (hardTimedOut) {
-            // 放弃挂起请求；它迟到返回/抛错都不再影响本发结论。
-            probeDeferred.cancel()
         }
-        val attempt = probeResult?.third ?: 0
-        val probeOk = !hardTimedOut && probeResult?.first == true
-        val exitIp = if (hardTimedOut) null else probeResult?.second
-        if (!exitIp.isNullOrBlank()) {
-            VpnStateStore.setExitIpCache(
-                ip = exitIp,
-                nodeKey = VpnStateStore.getSelectedNodeId(),
-                anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+
+        var outcome = executeProbeOnce(parallel = source == "traffic")
+        // 睡眠污染（debug-681 traffic probe_ms=236029/18610）：
+        // 这一发跨了深睡冻结，测的是睡眠不是链路，不算失败、
+        // 不切前置；醒来后立即重探一发，只看醒来后的结果。
+        var sleepContaminated = false
+        if (BackgroundProbePolicy.isSleepContaminatedProbe(
+                outcome.probeMs, outcome.hardTimedOut
             )
+        ) {
+            sleepContaminated = true
+            val awakeOutcome = executeProbeOnce(parallel = true)
+            if (BackgroundProbePolicy.isSleepContaminatedProbe(
+                    awakeOutcome.probeMs, awakeOutcome.hardTimedOut
+                )
+            ) {
+                LogRepository.getInstance().addAlwaysLog(
+                    "INFO [BackgroundProbe] probe_ok=false " +
+                        "probe_ms=${outcome.probeMs} attempt=${outcome.attempt} " +
+                        "source=$source " +
+                        "failures=${backgroundProbeConsecutiveFailures.get()} " +
+                        "hard_timeout=true sleep_contaminated=true " +
+                        "power_saving=$powerSaving " +
+                        "foreground=$isAppInForeground " +
+                        "network=${physicalNetworkTransportLabel(applicationContext)} " +
+                        "stale=${staleConnectionIds.size} " +
+                        "selected=${currentProxyTag.orEmpty()} " +
+                        "action=sleep_inconclusive"
+                )
+                return
+            }
+            outcome = awakeOutcome
         }
-        val probeMs = SystemClock.elapsedRealtime() - probeStartMs
-        val failures = if (probeOk) {
+
+        var failures = if (outcome.ok) {
             backgroundProbeConsecutiveFailures.set(0)
             0
         } else {
             backgroundProbeConsecutiveFailures.incrementAndGet()
         }
-
+        // 单次失败不切：首次失败 2s 后确认探一发，连续 2 次
+        // 失败才处置（debug-681 每发失败都切、failures=5 连切
+        // 打断 YouTube 缓存）。确认探成功清零；确认探睡眠污染
+        // 不计数，等下一发。
+        var confirmProbeMs = -1L
+        if (!outcome.ok &&
+            !BackgroundProbePolicy.shouldSwitchAfterFailures(failures)
+        ) {
+            delay(BackgroundProbePolicy.CONFIRM_PROBE_DELAY_MS)
+            val confirm = executeProbeOnce(parallel = true)
+            confirmProbeMs = confirm.probeMs
+            when {
+                BackgroundProbePolicy.isSleepContaminatedProbe(
+                    confirm.probeMs, confirm.hardTimedOut
+                ) -> Unit
+                confirm.ok -> {
+                    backgroundProbeConsecutiveFailures.set(0)
+                    failures = 0
+                    outcome = confirm
+                }
+                else -> {
+                    failures = backgroundProbeConsecutiveFailures.incrementAndGet()
+                    outcome = confirm
+                }
+            }
+        }
+        val probeOk = outcome.ok
         // 先定处置再落探活行，日志顺序是探活结论在前、切换行在后。
         val config = if (probeOk) null else loadLastRunningConfig()
         val plan = if (config != null && !currentProxyTag.isNullOrBlank()) {
@@ -1840,32 +1959,101 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
         } else {
             null
         }
+        val shouldSwitch =
+            BackgroundProbePolicy.shouldSwitchAfterFailures(failures)
         val action = when {
             probeOk -> "none"
+            !shouldSwitch -> "await_confirmation"
             plan != null -> "detour_switch_attempted"
             staleConnectionIds.isNotEmpty() -> "stale_close_attempted"
             else -> "notify_no_detour_plan"
         }
         LogRepository.getInstance().addAlwaysLog(
-            "INFO [BackgroundProbe] probe_ok=$probeOk probe_ms=$probeMs " +
-                "attempt=$attempt source=$source failures=$failures " +
-                "hard_timeout=$hardTimedOut " +
+            "INFO [BackgroundProbe] probe_ok=$probeOk probe_ms=${outcome.probeMs} " +
+                "attempt=${outcome.attempt} source=$source failures=$failures " +
+                "hard_timeout=${outcome.hardTimedOut} " +
+                "sleep_contaminated=$sleepContaminated " +
+                "confirm_probe_ms=$confirmProbeMs " +
+                "next_interval_ms=${currentBackgroundProbeIntervalMs()} " +
                 "power_saving=$powerSaving foreground=$isAppInForeground " +
                 "network=${physicalNetworkTransportLabel(applicationContext)} " +
                 "stale=${staleConnectionIds.size} " +
                 "selected=${currentProxyTag.orEmpty()} action=$action"
         )
-        if (probeOk) return
+        // 失败计数变了（含退避档位），alarm 按新间隔重排；
+        // loop 侧每轮按当前间隔重算 delay。
+        scheduleBackgroundProbeAlarm(
+            lastBackgroundProbeAtMs.get() + currentBackgroundProbeIntervalMs()
+        )
+        if (probeOk || !shouldSwitch) return
 
-        // 双端点都失败：链路实测坏，后台立即处置，不等用户回来。
         if (plan != null) {
-            attemptDetourFrontSwitch(
-                plan = plan,
-                failureCount = failures,
-                errorKinds = setOf(TransportErrorKind.TIMEOUT),
-                staleConnectionIds = staleConnectionIds,
-                backgroundProbeRecovery = true
-            )
+            // 切后立即探活验证：不通继续切下一个（排除已试），
+            // 最多 3 个；3 个都不通停手退避，不再横跳打断连接。
+            val triedTags = mutableSetOf<String>()
+            var verified = false
+            var attemptIndex = 1
+            while (attemptIndex <=
+                BackgroundProbePolicy.MAX_SWITCH_ATTEMPTS_PER_RECOVERY
+            ) {
+                val (switched, target) = suspendCancellableCoroutine { cont ->
+                    attemptDetourFrontSwitch(
+                        plan = plan,
+                        failureCount = failures,
+                        errorKinds = setOf(TransportErrorKind.TIMEOUT),
+                        staleConnectionIds = staleConnectionIds,
+                        backgroundProbeRecovery = true,
+                        excludedTags = triedTags,
+                        recoveryAttempt = attemptIndex,
+                        scheduleReturnToAuto = false,
+                        onSwitchResult = { success, switchedTarget ->
+                            if (cont.isActive) {
+                                cont.resume(success to switchedTarget)
+                            }
+                        }
+                    )
+                }
+                if (!switched || target.isNullOrBlank()) break
+                triedTags.add(target)
+                val verify = executeProbeOnce(parallel = true)
+                val verifyOk = verify.ok &&
+                    !BackgroundProbePolicy.isSleepContaminatedProbe(
+                        verify.probeMs, verify.hardTimedOut
+                    )
+                LogRepository.getInstance().addAlwaysLog(
+                    "INFO [BackgroundProbe] switch_verify attempt=$attemptIndex " +
+                        "target=$target probe_ok=$verifyOk " +
+                        "probe_ms=${verify.probeMs} " +
+                        "hard_timeout=${verify.hardTimedOut} source=$source"
+                )
+                if (verifyOk) {
+                    verified = true
+                    backgroundProbeConsecutiveFailures.set(0)
+                    launchDetourReturnToAuto(plan)
+                    break
+                }
+                if (!BackgroundProbePolicy.canTryNextFront(attemptIndex)) break
+                attemptIndex++
+            }
+            if (!verified) {
+                // 本轮试完仍不通：失败计数抬到退避档，周期探活
+                // 拉长间隔停手；流量触发仍可即时探（用户等网）。
+                if (backgroundProbeConsecutiveFailures.get() < 3) {
+                    backgroundProbeConsecutiveFailures.set(3)
+                }
+                scheduleBackgroundProbeAlarm(
+                    lastBackgroundProbeAtMs.get() +
+                        currentBackgroundProbeIntervalMs()
+                )
+                LogRepository.getInstance().addAlwaysLog(
+                    "INFO [BackgroundProbe] switch_exhausted " +
+                        "attempts=${triedTags.size} " +
+                        "failures=${backgroundProbeConsecutiveFailures.get()} " +
+                        "next_interval_ms=${currentBackgroundProbeIntervalMs()} " +
+                        "source=$source action=backoff"
+                )
+                notifyMainNodeFailureIfNeeded(currentProxyTag)
+            }
         } else if (staleConnectionIds.isNotEmpty()) {
             val closed = commandManager.closeConnectionsById(staleConnectionIds)
             LogRepository.getInstance().addAlwaysLog(

@@ -305,6 +305,65 @@ class BackgroundProbePolicyTest {
     }
 
     @Test
+    fun singleFailureDoesNotSwitchSecondDoes() {
+        // debug-681：每发失败都切、failures=5 连切打断缓存。
+        assertEquals(2, BackgroundProbePolicy.SWITCH_FAILURE_THRESHOLD)
+        assertFalse(BackgroundProbePolicy.shouldSwitchAfterFailures(0))
+        assertFalse(BackgroundProbePolicy.shouldSwitchAfterFailures(1))
+        assertTrue(BackgroundProbePolicy.shouldSwitchAfterFailures(2))
+        assertTrue(BackgroundProbePolicy.shouldSwitchAfterFailures(5))
+        assertEquals(2_000L, BackgroundProbePolicy.CONFIRM_PROBE_DELAY_MS)
+    }
+
+    @Test
+    fun switchVerificationTriesAtMostThreeFronts() {
+        assertEquals(3, BackgroundProbePolicy.MAX_SWITCH_ATTEMPTS_PER_RECOVERY)
+        assertTrue(BackgroundProbePolicy.canTryNextFront(1))
+        assertTrue(BackgroundProbePolicy.canTryNextFront(2))
+        assertFalse(BackgroundProbePolicy.canTryNextFront(3))
+        assertFalse(BackgroundProbePolicy.canTryNextFront(0))
+    }
+
+    @Test
+    fun consecutiveFailuresBackOffProbeInterval() {
+        // 失败 <3 档位间隔；>=3 翻倍封顶 300s，停手不横跳。
+        assertEquals(60_000L, BackgroundProbePolicy.probeIntervalMs(false, 0))
+        assertEquals(60_000L, BackgroundProbePolicy.probeIntervalMs(false, 2))
+        assertEquals(120_000L, BackgroundProbePolicy.probeIntervalMs(false, 3))
+        assertEquals(240_000L, BackgroundProbePolicy.probeIntervalMs(false, 4))
+        assertEquals(300_000L, BackgroundProbePolicy.probeIntervalMs(false, 5))
+        assertEquals(300_000L, BackgroundProbePolicy.probeIntervalMs(false, 9))
+        assertEquals(120_000L, BackgroundProbePolicy.probeIntervalMs(true, 2))
+        assertEquals(240_000L, BackgroundProbePolicy.probeIntervalMs(true, 3))
+        assertEquals(300_000L, BackgroundProbePolicy.probeIntervalMs(true, 4))
+    }
+
+    @Test
+    fun sleepContaminatedProbeDoesNotCountAsFailure() {
+        // debug-681 traffic probe_ms=236029/18610 跨深睡冻结：
+        // 测的是睡眠不是链路。正常硬超时约 5006ms 是真失败。
+        assertTrue(
+            BackgroundProbePolicy.isSleepContaminatedProbe(236_029L, true)
+        )
+        assertTrue(
+            BackgroundProbePolicy.isSleepContaminatedProbe(18_610L, true)
+        )
+        assertFalse(
+            BackgroundProbePolicy.isSleepContaminatedProbe(5_006L, true)
+        )
+        assertFalse(
+            BackgroundProbePolicy.isSleepContaminatedProbe(10_000L, true)
+        )
+        assertTrue(
+            BackgroundProbePolicy.isSleepContaminatedProbe(10_001L, true)
+        )
+        // 没硬超时的大耗时（如慢成功）不算污染。
+        assertFalse(
+            BackgroundProbePolicy.isSleepContaminatedProbe(236_029L, false)
+        )
+    }
+
+    @Test
     fun backgroundProbeWiredIntoRuntimeLogAndManifest() {
         // 接线核验：策略再对，没挂到 RUNNING/日志保留/manifest
         // 都是假生效（探活不跑、日志被淘汰、深睡 alarm 无 receiver）。
@@ -323,6 +382,17 @@ class BackgroundProbePolicyTest {
         assertTrue(runtime.contains("PROBE_HARD_TIMEOUT_MS"))
         assertTrue(runtime.contains("withTimeoutOrNull("))
         assertTrue(runtime.contains("hard_timeout="))
+        // 四项修复接线：确认探、切后验证、退避、睡眠污染重探，
+        // 缺一就是假生效（debug-681 连切打断缓存）。
+        assertTrue(runtime.contains("CONFIRM_PROBE_DELAY_MS"))
+        assertTrue(runtime.contains("shouldSwitchAfterFailures"))
+        assertTrue(runtime.contains("switch_verify attempt="))
+        assertTrue(runtime.contains("MAX_SWITCH_ATTEMPTS_PER_RECOVERY"))
+        assertTrue(runtime.contains("excludedTags = triedTags"))
+        assertTrue(runtime.contains("switch_exhausted"))
+        assertTrue(runtime.contains("currentBackgroundProbeIntervalMs()"))
+        assertTrue(runtime.contains("isSleepContaminatedProbe"))
+        assertTrue(runtime.contains("sleep_contaminated="))
         val logRepository = File(
             "src/main/java/com/mubox/app/repository/LogRepository.kt"
         ).readText()
