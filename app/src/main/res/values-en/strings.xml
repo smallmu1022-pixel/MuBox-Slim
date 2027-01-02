@@ -247,7 +247,7 @@
     <string name="tun_settings_ip_version_mode">IP Version Mode</string>
     <string name="tun_settings_mtu">MTU</string>
     <string name="tun_settings_mtu_auto">Auto MTU</string>
-    <string name="tun_settings_mtu_auto_subtitle">Reserve tunnel overhead from the current physical link MTU</string>
+    <string name="tun_settings_mtu_auto_subtitle">Reserve tunnel overhead from the physical link MTU; turn off to A/B test 1280 vs 1400 manually</string>
     <string name="tun_settings_auto_route">Auto Route</string>
     <string name="tun_settings_auto_route_subtitle">Automatically configure system routing table</string>
     <string name="tun_settings_strict_route">Strict Route</string>
