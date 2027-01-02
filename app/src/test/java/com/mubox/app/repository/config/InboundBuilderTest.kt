@@ -128,17 +128,17 @@ class InboundBuilderTest {
     }
 
     @Test
-    fun buildTunInboundRespectsAutoRouteAndStrictRouteSettings() {
+    fun buildTunInboundRespectsAutoRouteAndPinsStrictRoute() {
         val inbound = InboundBuilder.build(
             settings = AppSettings(
                 tunEnabled = true,
                 proxyPort = 0,
-                autoRoute = true,
-                strictRoute = true
+                autoRoute = true
             )
         ).single()
 
         assertEquals(true, inbound.autoRoute)
+        // 严格路由开关已删除（安卓不生效），配置固定 true 与旧默认一致
         assertEquals(true, inbound.strictRoute)
     }
 
