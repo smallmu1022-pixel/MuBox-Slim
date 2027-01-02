@@ -154,7 +154,8 @@ class SystemStackStabilityRoundTest {
             val big = buildString {
                 appendLine("# MuBox log generation: 1")
                 appendLine("INFO [Foreground] preserved-diagnostic")
-                repeat(40000) { appendLine("ordinary line $it padding padding padding") }
+                // 80000 行约 3.5MB，必须真超 2MB 上限（40000 行只有约 1.75MB）
+                repeat(80000) { appendLine("ordinary line $it padding padding padding") }
             }
             file.writeText(big)
             assertTrue(file.length() > MAX_LOG_FILE_BYTES)
