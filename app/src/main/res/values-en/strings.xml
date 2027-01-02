@@ -250,8 +250,6 @@
     <string name="tun_settings_mtu_auto_subtitle">Reserve tunnel overhead from the physical link MTU; turn off to A/B test 1280 vs 1400 manually</string>
     <string name="tun_settings_auto_route">Auto Route</string>
     <string name="tun_settings_auto_route_subtitle">Automatically configure system routing table</string>
-    <string name="tun_settings_strict_route">Strict Route</string>
-    <string name="tun_settings_strict_route_subtitle">No effect on Android (system VPN owns routing); leak protection comes from global route, DNS hijack, and no bypass</string>
     <string name="tun_settings_route_mode">Route Mode</string>
     <string name="tun_settings_route_cidrs">Route CIDRs</string>
     <plurals name="tun_settings_route_cidrs_configured">

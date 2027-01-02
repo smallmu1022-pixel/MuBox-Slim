@@ -974,7 +974,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             val tunSettingsChanged = VpnStateStore.hasTunSettingsChanged(
                 tunMtu = settings.tunMtu,
                 autoRoute = settings.autoRoute,
-                strictRoute = settings.strictRoute,
+                strictRoute = true,
                 proxyPort = settings.proxyPort
             )
 

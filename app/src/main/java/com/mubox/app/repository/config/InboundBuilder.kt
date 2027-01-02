@@ -53,7 +53,7 @@ object InboundBuilder {
         addressRaw = VpnTunAddressPlanner.build(settings.ipVersionMode).cidrAddresses,
         mtu = settings.tunMtu,
         autoRoute = settings.autoRoute,
-        strictRoute = settings.strictRoute,
+        strictRoute = true, // 安卓不生效且无开关，固定 true 与旧默认一致
         // 显式钉 system 栈，防上游改默认漂移；精简内核不带 gVisor。
         // 显式写死防上游默认漂移；诊断页 TUN stack 行可核验真生效。
         stack = "system",

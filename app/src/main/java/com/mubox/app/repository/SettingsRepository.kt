@@ -187,9 +187,6 @@ class SettingsRepository(context: Context) {
         updateSettingsAndNotifyRestart { it.copy(autoRoute = value) }
     }
 
-    suspend fun setStrictRoute(value: Boolean) {
-        updateSettingsAndNotifyRestart { it.copy(strictRoute = value) }
-    }
 
     suspend fun setVpnRouteMode(value: VpnRouteMode) {
         updateSettingsAndNotifyRestart { it.copy(vpnRouteMode = value) }

@@ -430,9 +430,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setAutoRoute(value) }
     }
 
-    fun setStrictRoute(value: Boolean) {
-        viewModelScope.launch { repository.setStrictRoute(value) }
-    }
 
     fun setVpnRouteMode(value: VpnRouteMode) {
         viewModelScope.launch { repository.setVpnRouteMode(value) }

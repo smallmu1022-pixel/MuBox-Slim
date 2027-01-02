@@ -42,7 +42,6 @@ data class AppSettings(
     // Note: For existing installs, Gson may deserialize missing boolean fields as false.
     @SerializedName("tunMtuAuto") val tunMtuAuto: Boolean = true,
     @SerializedName("autoRoute") val autoRoute: Boolean = false,
-    @SerializedName("strictRoute") val strictRoute: Boolean = true,
     @SerializedName("vpnRouteMode") val vpnRouteMode: VpnRouteMode = VpnRouteMode.GLOBAL,
     @SerializedName("vpnRouteIncludeCidrs") val vpnRouteIncludeCidrs: String = "",
     // 自动判定：勾直连进排除列表、未勾代理，模式固定 BLOCKLIST。

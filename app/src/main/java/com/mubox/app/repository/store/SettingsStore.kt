@@ -150,9 +150,9 @@ class SettingsStore private constructor(context: Context) {
                     }
                 )
             }
-            if (version < AUTO_ROUTE_MIGRATION_VERSION && result.strictRoute && !result.autoRoute) {
+            if (version < AUTO_ROUTE_MIGRATION_VERSION && !result.autoRoute) {
                 result = result.copy(autoRoute = true)
-                Log.i(TAG, "Migrating legacy tun settings to enable autoRoute when strictRoute is enabled")
+                Log.i(TAG, "Migrating legacy tun settings to enable autoRoute for legacy tun settings")
             }
             return result
         }
