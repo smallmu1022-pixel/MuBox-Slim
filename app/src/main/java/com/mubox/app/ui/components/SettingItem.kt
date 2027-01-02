@@ -207,7 +207,10 @@ fun SettingSwitchItem(
         enabled = enabled,
         onClick = { if (enabled) onCheckedChange(!checked) },
         trailing = {
+            val switchInteraction = rememberPressInteractionSource()
             Switch(
+                modifier = Modifier.pressScaleFeedback(switchInteraction),
+                interactionSource = switchInteraction,
                 checked = checked,
                 enabled = enabled,
                 onCheckedChange = { if (enabled) onCheckedChange(it) },

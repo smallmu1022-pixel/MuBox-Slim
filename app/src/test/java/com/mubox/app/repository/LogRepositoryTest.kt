@@ -74,6 +74,11 @@ class LogRepositoryTest {
         assertTrue(LogRepository.isPreservedDiagnosticLine("INFO [HOT_SWITCH] outcome=success"))
         assertTrue(LogRepository.isPreservedDiagnosticLine("WARN [COMMAND_LOG] disconnected"))
         assertTrue(LogRepository.isPreservedDiagnosticLine("WARN diagnosis=remote_dns_timeout"))
+        assertTrue(
+            LogRepository.isPreservedDiagnosticLine(
+                "INFO [BackgroundProbe] probe_ok=false failures=1 action=detour_switch_attempted"
+            )
+        )
         assertFalse(LogRepository.isPreservedDiagnosticLine("INFO [IPC] state update"))
     }
 

@@ -426,17 +426,13 @@ internal fun SelectedPulseIndicator(
         } else {
             AnimatedVisibility(
                 visible = selected,
-                enter = fadeIn(
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-                ) + scaleIn(
+                enter = fadeIn(animationSpec = motionSpring()) + scaleIn(
                     initialScale = 0.55f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    animationSpec = motionSpring()
                 ),
-                exit = fadeOut(
-                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-                ) + scaleOut(
+                exit = fadeOut(animationSpec = motionSpring()) + scaleOut(
                     targetScale = 0.55f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    animationSpec = motionSpring()
                 )
             ) {
                 BreathingDot(animationLabel = animationLabel, color = indicatorColor)
