@@ -95,9 +95,11 @@ class BackgroundProbePolicyTest {
                 nowMs = now
             )
         )
+        // 边界前 1ms 未到期：已过 interval - tolerance - 1。
         assertFalse(
             BackgroundProbePolicy.isAlarmProbeDue(
-                lastProbeAtMs = now - 60_000L,
+                lastProbeAtMs = now - interval +
+                    BackgroundProbePolicy.ALARM_EARLY_TOLERANCE_MS + 1,
                 nowMs = now
             )
         )
