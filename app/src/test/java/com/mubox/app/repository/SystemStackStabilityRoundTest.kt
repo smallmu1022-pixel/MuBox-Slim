@@ -147,7 +147,7 @@ class SystemStackStabilityRoundTest {
 
     @Test
     fun runningLogAppendRotatesWhenOverCap() {
-        val dir = createTempDir("logcap")
+        val dir = kotlin.io.path.createTempDirectory("logcap").toFile()
         try {
             val file = File(dir, "running.log")
             // 先写一份超上限的日志（诊断行 + 大量普通行）
