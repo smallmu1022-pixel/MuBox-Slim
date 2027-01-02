@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mubox.app.R
 import com.mubox.app.model.ClashConnection
-import com.mubox.app.ui.components.RollingNumberText
 import com.mubox.app.ui.theme.isLiquidGlassTheme
 import java.util.Locale
 
@@ -225,17 +224,15 @@ internal fun ConnectionItemCardContent(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RollingNumberText(
+            Text(
                 text = "↑ ${formatTraffic(connection.upload)}",
-                value = connection.upload,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.width(12.dp))
-            RollingNumberText(
+            Text(
                 text = "↓ ${formatTraffic(connection.download)}",
-                value = connection.download,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.secondary

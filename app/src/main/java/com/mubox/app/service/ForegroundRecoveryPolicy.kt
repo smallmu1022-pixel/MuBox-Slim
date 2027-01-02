@@ -6,9 +6,8 @@ package com.mubox.app.service
  * 背景（2026-12-25 日志）：长后台后前置反复超时，自动切换只在两个
  * 前置间来回且被 60s 冷却挡住，存量连接钉在坏前置上等超时；
  * 状态校准固定等待、出口 IP 每次冷拉、HeadersFp 刷屏挤掉诊断行。
- * 本策略只决定“回前台那一刻”的一次性动作：回前台探针只在
- * 用户返回事件触发，60s 去抖，前置 urltest 仍 10m。后台
- * 60/120s 探活 + 流量触发见 BackgroundProbePolicy。
+ * 本策略只决定“回前台那一刻”的一次性动作，不引入任何后台轮询：
+ * 探针只在用户返回事件触发，60s 去抖，前置 urltest 仍 10m。
  */
 internal object ForegroundRecoveryPolicy {
 
