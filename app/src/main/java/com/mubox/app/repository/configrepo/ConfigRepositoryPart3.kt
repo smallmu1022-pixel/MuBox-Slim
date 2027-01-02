@@ -425,6 +425,7 @@ internal fun ConfigRepository.createNodeUi(
         group = group,
         latencyMs = savedLatencyMs(id),
         latencyTestMethod = savedLatencyMethod(id),
+        latencyTestedAt = savedLatencyTestedAt(id),
         isFavorite = false,
         sourceProfileId = profileId,
         trafficUsed = trafficRepo.getMonthlyTotal(id),

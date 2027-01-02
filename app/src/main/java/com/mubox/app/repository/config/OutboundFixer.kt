@@ -84,7 +84,10 @@ object OutboundFixer {
 
         // 统一旧别名并补齐 urltest 运行所需的最小字段
         if (result.type == "urltest" || result.type == "url-test") {
-            val fixedInterval = normalizeDuration(result.interval) ?: "3m"
+            // 订阅组 interval 下限 180s：机场写 1-10s 会后台每秒全组
+            // 拨测耗电，写 0 可能被内核拒绝整份失效。自建组 10m/30m 不受影响。
+            val rawInterval = normalizeDuration(result.interval) ?: "3m"
+            val fixedInterval = if (durationSeconds(rawInterval) < 180L) "3m" else rawInterval
             val fixedIdle = normalizeDuration(result.idleTimeout)
             // sing-box 要求 interval <= idle_timeout；缺省 idle 时默认 3 倍 interval
             val idleTimeout = if (

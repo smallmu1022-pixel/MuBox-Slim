@@ -43,6 +43,10 @@
     <string name="common_copy">Copy</string>
     <string name="common_latency">Latency</string>
     <string name="common_timeout">Timeout</string>
+    <string name="latency_age_just_now">just now</string>
+    <string name="latency_age_minutes">%1$dm ago</string>
+    <string name="latency_age_hours">%1$dh ago</string>
+    <string name="latency_age_days">%1$dd ago</string>
     <string name="common_dns_failed">DNS failed</string>
     <string name="common_refused">Refused</string>
     <string name="common_ipv6_only">IPv6 only</string>
@@ -247,7 +251,7 @@
     <string name="tun_settings_auto_route">Auto Route</string>
     <string name="tun_settings_auto_route_subtitle">Automatically configure system routing table</string>
     <string name="tun_settings_strict_route">Strict Route</string>
-    <string name="tun_settings_strict_route_subtitle">Limits route bypass; DNS safety still depends on TUN, hijack rules, and system VPN policy</string>
+    <string name="tun_settings_strict_route_subtitle">No effect on Android (system VPN owns routing); leak protection comes from global route, DNS hijack, and no bypass</string>
     <string name="tun_settings_route_mode">Route Mode</string>
     <string name="tun_settings_route_cidrs">Route CIDRs</string>
     <plurals name="tun_settings_route_cidrs_configured">

@@ -30,7 +30,7 @@ class InboundBuilderTest {
     }
 
     @Test
-    fun buildTunInboundOmitsStackToUseSingTunStack() {
+    fun buildTunInboundUsesSystemStackAndShortUdpTimeout() {
         val inbound = InboundBuilder.build(
             settings = AppSettings(
                 tunEnabled = true,
@@ -39,8 +39,10 @@ class InboundBuilderTest {
         ).single()
 
         assertEquals("tun-in", inbound.tag)
-        assertNull(inbound.stack)
-        assertFalse(Gson().toJson(inbound).contains("\"stack\""))
+        assertEquals("system", inbound.stack)
+        assertEquals("120s", inbound.udpTimeout)
+        assertTrue(Gson().toJson(inbound).contains("\"stack\":\"system\""))
+        assertTrue(Gson().toJson(inbound).contains("\"udp_timeout\":\"120s\""))
     }
 
     @Test

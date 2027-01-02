@@ -463,7 +463,7 @@ internal suspend fun ConfigRepository.loadProfileNodesWithLatency(profileId: Str
     return nodes.map { node ->
         val latency = savedLatencyMs(node.id)
         if (latency != null) {
-            node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id))
+            node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id), latencyTestedAt = savedLatencyTestedAt(node.id))
         } else {
             node
         }
@@ -471,12 +471,17 @@ internal suspend fun ConfigRepository.loadProfileNodesWithLatency(profileId: Str
 }
 
 internal fun ConfigRepository.loadConfig(profileId: String): SingBoxConfig? {
-    configCache[profileId]?.let {
-        configCacheAccessTimes[profileId] = System.currentTimeMillis()
-        return it
+    val configFile = File(configDir, "$profileId.json")
+    configCache[profileId]?.let { cached ->
+        val stamp = configFileStamp(configFile)
+        if (stamp != null && stamp == configCacheFileStamps[profileId]) {
+            configCacheAccessTimes[profileId] = System.currentTimeMillis()
+            return cached
+        }
+        // 文件被另一进程改写（或已删除）：缓存失效，重读。
+        removeCachedConfig(profileId)
     }
 
-    val configFile = File(configDir, "$profileId.json")
     if (!configFile.exists()) return null
 
     return try {
@@ -491,14 +496,24 @@ internal fun ConfigRepository.loadConfig(profileId: String): SingBoxConfig? {
     }
 }
 
+internal fun ConfigRepository.configFileStamp(file: File): Long? =
+    if (file.exists()) file.lastModified() * 31L + file.length() else null
+
 internal fun ConfigRepository.cacheConfig(profileId: String, config: SingBoxConfig) {
     configCache[profileId] = config
     configCacheAccessTimes[profileId] = System.currentTimeMillis()
+    val stamp = configFileStamp(File(configDir, "$profileId.json"))
+    if (stamp != null) {
+        configCacheFileStamps[profileId] = stamp
+    } else {
+        configCacheFileStamps.remove(profileId)
+    }
 }
 
 internal fun ConfigRepository.removeCachedConfig(profileId: String) {
     configCache.remove(profileId)
     configCacheAccessTimes.remove(profileId)
+    configCacheFileStamps.remove(profileId)
 }
 
 internal fun ConfigRepository.startConfigCacheCleanup() {
@@ -714,7 +729,7 @@ internal fun ConfigRepository.setAllNodesUiActive(active: Boolean) {
                     val nodesWithLatency = nodes.map { node ->
                         val latency = savedLatencyMs(node.id)
                         if (latency != null) {
-                            node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id))
+                            node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id), latencyTestedAt = savedLatencyTestedAt(node.id))
                         } else {
                             node
                         }
@@ -755,7 +770,7 @@ internal suspend fun ConfigRepository.updateLatencyInAllNodes(
     savedNodeLatencies[nodeId] = SavedNodeLatency(latencyValue, testedAt, actualMethod)
     _allNodes.update { list ->
         list.map {
-            if (it.id == nodeId) it.copy(latencyMs = latencyValue, latencyTestMethod = actualMethod) else it
+            if (it.id == nodeId) it.copy(latencyMs = latencyValue, latencyTestMethod = actualMethod, latencyTestedAt = testedAt) else it
         }
     }
     try {
@@ -810,6 +825,9 @@ internal fun ConfigRepository.savedLatencyMs(nodeId: String): Long? = savedNodeL
 
 internal fun ConfigRepository.savedLatencyMethod(nodeId: String): LatencyTestMethod? =
     savedNodeLatencies[nodeId]?.testMethod
+
+internal fun ConfigRepository.savedLatencyTestedAt(nodeId: String): Long? =
+    savedNodeLatencies[nodeId]?.testedAt?.takeIf { it > 0L }
 
 internal suspend fun ConfigRepository.applyLatencyResults(results: Map<String, SavedNodeLatency>) {
     if (results.isEmpty()) return

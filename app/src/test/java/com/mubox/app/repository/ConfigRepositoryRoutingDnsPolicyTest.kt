@@ -655,10 +655,10 @@ class ConfigRepositoryRoutingDnsPolicyTest {
             )
         )
 
-        assertTrue(sanitized[0].outbounds.isNullOrEmpty())
-        assertNull(sanitized[0].default)
-        assertTrue(sanitized[1].outbounds.isNullOrEmpty())
-        assertNull(sanitized[1].default)
+        // D1: invalid groups are pruned entirely (empty group would fail
+        // whole-config validation); they must not turn into direct.
+        assertEquals(listOf("direct"), sanitized.map { it.tag })
+        assertTrue(sanitized.none { it.tag == "invalid-selector" || it.tag == "invalid-urltest" })
     }
 
     @Test

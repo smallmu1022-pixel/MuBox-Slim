@@ -43,6 +43,10 @@
     <string name="common_copy">复制</string>
     <string name="common_latency">延迟</string>
     <string name="common_timeout">超时</string>
+    <string name="latency_age_just_now">刚刚</string>
+    <string name="latency_age_minutes">%1$d分钟前</string>
+    <string name="latency_age_hours">%1$d小时前</string>
+    <string name="latency_age_days">%1$d天前</string>
     <string name="common_dns_failed">解析失败</string>
     <string name="common_refused">连接被拒</string>
     <string name="common_ipv6_only">仅IPv6可用</string>
@@ -249,7 +253,7 @@
     <string name="tun_settings_auto_route">自动路由</string>
     <string name="tun_settings_auto_route_subtitle">自动配置系统路由表</string>
     <string name="tun_settings_strict_route">严格路由</string>
-    <string name="tun_settings_strict_route_subtitle">限制系统路由绕过；DNS 安全仍依赖 TUN、劫持规则和系统 VPN 策略</string>
+    <string name="tun_settings_strict_route_subtitle">安卓上不生效（路由由系统 VPN 接管）；防泄漏靠全局路由、DNS 劫持与不允许绕过</string>
     <string name="tun_settings_route_mode">接管模式</string>
     <string name="tun_settings_route_cidrs">接管网段</string>
     <plurals name="tun_settings_route_cidrs_configured">

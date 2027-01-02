@@ -103,6 +103,7 @@ data class NodeUi(
     @SerializedName("group") val group: String,
     @SerializedName("latencyMs") val latencyMs: Long? = null, // null means not tested
     @SerializedName("latencyTestMethod") val latencyTestMethod: LatencyTestMethod? = null,
+    @SerializedName("latencyTestedAt") val latencyTestedAt: Long? = null,
     @SerializedName("isFavorite") val isFavorite: Boolean = false,
     @SerializedName("sourceProfileId") val sourceProfileId: String,
     @SerializedName("tags") val tags: List<String> = emptyList(),
@@ -157,3 +158,22 @@ data class SavedProfilesData(
     @SerializedName("activeNodeId") val activeNodeId: String?,
     @SerializedName("nodeLatencies") val nodeLatencies: Map<String, Long> = emptyMap()
 )
+
+/** 延迟年龄分桶：前置选择器显示「x 分钟前」，不自动重测。 */
+sealed interface LatencyAge {
+    data object JustNow : LatencyAge
+    data class Minutes(val value: Long) : LatencyAge
+    data class Hours(val value: Long) : LatencyAge
+    data class Days(val value: Long) : LatencyAge
+}
+
+fun latencyAge(testedAt: Long?, nowMs: Long): LatencyAge? {
+    if (testedAt == null || testedAt <= 0L) return null
+    val diffMin = (nowMs - testedAt) / 60_000L
+    return when {
+        diffMin < 1L -> LatencyAge.JustNow
+        diffMin < 60L -> LatencyAge.Minutes(diffMin)
+        diffMin < 60L * 24L -> LatencyAge.Hours(diffMin / 60L)
+        else -> LatencyAge.Days(diffMin / (60L * 24L))
+    }
+}

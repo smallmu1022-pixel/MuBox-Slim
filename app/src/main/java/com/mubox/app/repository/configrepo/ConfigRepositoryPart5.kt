@@ -316,17 +316,17 @@ internal suspend fun ConfigRepository.clearAllNodesLatency() = withContext(Dispa
     nodeLatencyDao.deleteAll()
 
     _nodes.update { list ->
-        list.map { it.copy(latencyMs = null, latencyTestMethod = null) }
+        list.map { it.copy(latencyMs = null, latencyTestMethod = null, latencyTestedAt = null) }
     }
 
     // Update profileNodes map
     profileNodes.keys.forEach { profileId ->
         profileNodes[profileId] = profileNodes[profileId]?.map {
-            it.copy(latencyMs = null, latencyTestMethod = null)
+            it.copy(latencyMs = null, latencyTestMethod = null, latencyTestedAt = null)
         } ?: emptyList()
     }
     _allNodes.update { list ->
-        list.map { it.copy(latencyMs = null, latencyTestMethod = null) }
+        list.map { it.copy(latencyMs = null, latencyTestMethod = null, latencyTestedAt = null) }
     }
 }
 
@@ -578,7 +578,10 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
         val addedNodes = newNodeNames - oldNodeNames
         val removedNodes = oldNodeNames - newNodeNames
         val removedNodeItems = oldNodes.filter { it.name in removedNodes }
-        val removedNodeIds = removedNodeItems.mapTo(mutableSetOf(), NodeUi::id)
+        // 改名节点（指纹不变）不是删除：id 仍在新节点中，不能进删除清理，
+        // 否则路由引用/自动选择/保护状态会被误清，detour 引用靠改名迁移保住。
+        val newNodeIds = newNodes.mapTo(mutableSetOf(), NodeUi::id)
+        val removedNodeIds = removedNodeItems.mapTo(mutableSetOf(), NodeUi::id) - newNodeIds
         val allNodesBeforeUpdate = _allNodes.value.takeIf { it.isNotEmpty() } ?: loadAllNodesSnapshot()
         val remainingNodes = allNodesBeforeUpdate.filter { it.sourceProfileId != profile.id } + newNodes
         // 同名但端点指纹变化：旧延迟记录失效删除，新节点显示未测，
@@ -603,6 +606,12 @@ internal suspend fun ConfigRepository.importFromSubscriptionUpdate(
         writeConfigFileOrThrow(profile.id, deduplicatedConfig)
 
         cacheConfig(profile.id, deduplicatedConfig)
+        migrateDetourRefsAfterSubscriptionRename(
+            profileId = profile.id,
+            oldNodes = oldNodes,
+            newNodes = newNodes,
+            allNodesBeforeUpdate = allNodesBeforeUpdate
+        )
         if (staleLatencyIds.isNotEmpty()) {
             // 先快照后删除：后续任一步失败时 catch 里把延迟记录写回（内存 + Room）。
             removedLatencySnapshot = staleLatencyIds.mapNotNull { nodeId ->
