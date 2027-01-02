@@ -58,6 +58,30 @@ internal object BackgroundProbePolicy {
     /** 单发探针超时预算（秒）：与回前台探针一致，不等 DNS 长超时。 */
     const val PROBE_TIMEOUT_SECONDS = 3L
 
+    /**
+     * 整发探活硬超时：5s。单端点 3s 超时挡不住深睡冻结——
+     * 刘日志 2027-01-02 alarm 探活 probe_ms=191371：进程被
+     * 系统冻结时 socket 超时不跑，醒来才返回，链路死活
+     * 3 分钟没人知道。整发（含串行第二端点确认）超过 5s
+     * 直接判失败切前置，不等挂起的请求自己返回；冻结中
+     * 没有代码能跑，判定时点是唤醒瞬间（硬超时计时含
+     * 睡眠时长，醒来立即到期），不再多等 socket 超时。
+     */
+    const val PROBE_HARD_TIMEOUT_MS = 5_000L
+
+    /**
+     * 整发探活是否已硬超时。probeStartMs 未知（<=0）不判
+     * 超时，避免未知时刻误杀；恰好 5s 算超时。
+     */
+    fun isProbeHardTimedOut(
+        probeStartMs: Long,
+        nowMs: Long,
+        hardTimeoutMs: Long = PROBE_HARD_TIMEOUT_MS
+    ): Boolean {
+        if (probeStartMs <= 0L) return false
+        return nowMs - probeStartMs >= hardTimeoutMs
+    }
+
     /** 失败计数达到此值视为“连续/成串失败”，可申请绕过冷却。 */
     const val COOLDOWN_BYPASS_FAILURE_THRESHOLD = 3
 

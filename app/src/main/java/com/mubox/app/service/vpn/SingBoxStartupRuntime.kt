@@ -1549,8 +1549,9 @@ private const val BACKGROUND_PROBE_ALARM_REQUEST_CODE = 19529
  * 探活不挡 TUN 流量、打开即通（0 额外等待）；失效靠三层：
  * ①周期轻探：连接后正常 60s/省电 120s 一发（延迟 URL，
  * 失败再用出口 IP 确认排除单端点误判；成功只发 1 个小请求，
- * 单发 3s 预算），省电降档/切后台不暂停，失效最迟一个
- * 间隔内被发现并切前置，用户之后打开软件已是好链路；
+ * 单端点 3s、整发硬超时 5s 判失败切前置），省电降档/
+ * 切后台不暂停，失效最迟一个间隔内被发现并切前置，
+ * 用户之后打开软件已是好链路；
  * ②流量触发：深睡时周期探活被系统推迟，用户打开别的软件
  * 的流量一到（空闲 >=60s 后流量再现）立即双端点并行探，
  * 判死 <=3s、随即发切换命令（内核立即应用，GROUP 确认
@@ -1743,65 +1744,84 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
         }
 
         val probeStartMs = SystemClock.elapsedRealtime()
-        var attempt = 1
-        var probeOk: Boolean
-        if (source == "traffic") {
-            // 流量触发是用户正在等网的场景：双端点并行确认，
-            // 判死最坏 max(3s, 3s)=3s 而不是串行 6s；任一通
-            // 即链路活。周期探活仍串行，成功只发 1 个请求省电。
-            attempt = 2
-            val (latencyOk, ip) = coroutineScope {
-                val latencyDeferred = async {
-                    ExitIpFetcher.probeUrlThroughProxy(
-                        url = AppSettings.requireLatencyTestUrl(
-                            settings.latencyTestUrl
-                        ),
-                        proxyPort = proxyPort,
-                        timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
-                    )
+        // 整发硬超时 5s（BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS）：
+        // 深睡冻结时 socket 的 3s 超时不跑，刘日志 alarm 探活
+        // probe_ms=191371 挂了 3 分钟。探活放独立 async，外层
+        // 只等 5s；冻结中没有代码能跑，唤醒瞬间硬超时计时
+        // （含睡眠时长）立即到期，放弃挂起请求直接判失败
+        // 切前置，不等它自己返回。迟到结果被丢弃：出口 IP
+        // 缓存只在硬超时内返回时写。串行第二端点确认同样
+        // 受 5s 总预算约束（3s+3s 不再拖到 6s）。
+        val probeDeferred = serviceScope.async {
+            if (source == "traffic") {
+                // 流量触发是用户正在等网的场景：双端点并行确认，
+                // 判死最坏 max(3s, 3s)=3s 而不是串行 6s；任一通
+                // 即链路活。周期探活仍串行，成功只发 1 个请求省电。
+                val (latencyOk, ip) = coroutineScope {
+                    val latencyDeferred = async {
+                        ExitIpFetcher.probeUrlThroughProxy(
+                            url = AppSettings.requireLatencyTestUrl(
+                                settings.latencyTestUrl
+                            ),
+                            proxyPort = proxyPort,
+                            timeoutSeconds =
+                                BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                        )
+                    }
+                    val ipDeferred = async {
+                        ExitIpFetcher.fetchExitIp(
+                            proxyPort = proxyPort,
+                            attemptIndex = 0,
+                            timeoutSecondsOverride =
+                                BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                        )
+                    }
+                    latencyDeferred.await() to ipDeferred.await()
                 }
-                val ipDeferred = async {
-                    ExitIpFetcher.fetchExitIp(
+                Triple(latencyOk || !ip.isNullOrBlank(), ip, 2)
+            } else {
+                val latencyOk = ExitIpFetcher.probeUrlThroughProxy(
+                    url = AppSettings.requireLatencyTestUrl(
+                        settings.latencyTestUrl
+                    ),
+                    proxyPort = proxyPort,
+                    timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                )
+                if (latencyOk) {
+                    Triple(true, null, 1)
+                } else {
+                    // 延迟端点单点故障不能误判整条链：出口 IP 再确认一次。
+                    val ip = ExitIpFetcher.fetchExitIp(
                         proxyPort = proxyPort,
                         attemptIndex = 0,
                         timeoutSecondsOverride =
                             BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
                     )
+                    Triple(!ip.isNullOrBlank(), ip, 2)
                 }
-                latencyDeferred.await() to ipDeferred.await()
             }
-            probeOk = latencyOk || !ip.isNullOrBlank()
-            if (!ip.isNullOrBlank()) {
-                VpnStateStore.setExitIpCache(
-                    ip = ip,
-                    nodeKey = VpnStateStore.getSelectedNodeId(),
-                    anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
-                )
-            }
-        } else {
-            probeOk = ExitIpFetcher.probeUrlThroughProxy(
-                url = AppSettings.requireLatencyTestUrl(settings.latencyTestUrl),
-                proxyPort = proxyPort,
-                timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+        }
+        val probeResult = withTimeoutOrNull(
+            BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS
+        ) { probeDeferred.await() }
+        val hardTimedOut = probeResult == null ||
+            BackgroundProbePolicy.isProbeHardTimedOut(
+                probeStartMs = probeStartMs,
+                nowMs = SystemClock.elapsedRealtime()
             )
-            if (!probeOk) {
-                // 延迟端点单点故障不能误判整条链：出口 IP 再确认一次。
-                attempt = 2
-                val ip = ExitIpFetcher.fetchExitIp(
-                    proxyPort = proxyPort,
-                    attemptIndex = 0,
-                    timeoutSecondsOverride =
-                        BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
-                )
-                if (!ip.isNullOrBlank()) {
-                    probeOk = true
-                    VpnStateStore.setExitIpCache(
-                        ip = ip,
-                        nodeKey = VpnStateStore.getSelectedNodeId(),
-                        anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
-                    )
-                }
-            }
+        if (hardTimedOut) {
+            // 放弃挂起请求；它迟到返回/抛错都不再影响本发结论。
+            probeDeferred.cancel()
+        }
+        val attempt = probeResult?.third ?: 0
+        val probeOk = !hardTimedOut && probeResult?.first == true
+        val exitIp = if (hardTimedOut) null else probeResult?.second
+        if (!exitIp.isNullOrBlank()) {
+            VpnStateStore.setExitIpCache(
+                ip = exitIp,
+                nodeKey = VpnStateStore.getSelectedNodeId(),
+                anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+            )
         }
         val probeMs = SystemClock.elapsedRealtime() - probeStartMs
         val failures = if (probeOk) {
@@ -1829,6 +1849,7 @@ internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
         LogRepository.getInstance().addAlwaysLog(
             "INFO [BackgroundProbe] probe_ok=$probeOk probe_ms=$probeMs " +
                 "attempt=$attempt source=$source failures=$failures " +
+                "hard_timeout=$hardTimedOut " +
                 "power_saving=$powerSaving foreground=$isAppInForeground " +
                 "network=${physicalNetworkTransportLabel(applicationContext)} " +
                 "stale=${staleConnectionIds.size} " +

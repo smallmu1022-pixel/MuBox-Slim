@@ -273,6 +273,38 @@ class BackgroundProbePolicyTest {
     }
 
     @Test
+    fun probeHardTimeoutIsFiveSecondsWithBoundary() {
+        // 刘日志：alarm 探活 probe_ms=191371，深睡冻结让
+        // socket 3s 超时挂了 3 分钟；整发硬超时 5s 判失败。
+        assertEquals(5_000L, BackgroundProbePolicy.PROBE_HARD_TIMEOUT_MS)
+        assertFalse(
+            BackgroundProbePolicy.isProbeHardTimedOut(
+                probeStartMs = now - 4_999L,
+                nowMs = now
+            )
+        )
+        assertTrue(
+            BackgroundProbePolicy.isProbeHardTimedOut(
+                probeStartMs = now - 5_000L,
+                nowMs = now
+            )
+        )
+        assertTrue(
+            BackgroundProbePolicy.isProbeHardTimedOut(
+                probeStartMs = now - 191_371L,
+                nowMs = now
+            )
+        )
+        // 未知起始时刻不误判超时。
+        assertFalse(
+            BackgroundProbePolicy.isProbeHardTimedOut(
+                probeStartMs = 0L,
+                nowMs = now
+            )
+        )
+    }
+
+    @Test
     fun backgroundProbeWiredIntoRuntimeLogAndManifest() {
         // 接线核验：策略再对，没挂到 RUNNING/日志保留/manifest
         // 都是假生效（探活不跑、日志被淘汰、深睡 alarm 无 receiver）。
@@ -286,6 +318,11 @@ class BackgroundProbePolicyTest {
         assertTrue(runtime.contains("runBackgroundProbeOnce(source = \"traffic\")"))
         assertTrue(runtime.contains("shouldTriggerTrafficProbe"))
         assertTrue(runtime.contains("class BackgroundProbeAlarmReceiver"))
+        // 硬超时接线：整发探活必须真套 5s 上限并落日志字段，
+        // 否则深睡挂起又要等 socket 自己返回（probe_ms=191371）。
+        assertTrue(runtime.contains("PROBE_HARD_TIMEOUT_MS"))
+        assertTrue(runtime.contains("withTimeoutOrNull("))
+        assertTrue(runtime.contains("hard_timeout="))
         val logRepository = File(
             "src/main/java/com/mubox/app/repository/LogRepository.kt"
         ).readText()
