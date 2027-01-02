@@ -229,6 +229,10 @@ class ConfigRepository(context: Context) {
 
     internal val configCacheAccessTimes = ConcurrentHashMap<String, Long>()
 
+    // 跨进程缓存失效：缓存项对应的配置文件 lastModified+length，
+    // 另一进程改写文件后本进程命中缓存时比对，不一致重读。
+    internal val configCacheFileStamps = ConcurrentHashMap<String, Long>()
+
     internal val profileNodes = ConcurrentHashMap<String, List<NodeUi>>()
 
     internal val profileResetJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()

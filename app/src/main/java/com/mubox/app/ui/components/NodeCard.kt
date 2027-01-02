@@ -1,6 +1,8 @@
 package com.mubox.app.ui.components
 
 import com.mubox.app.R
+import com.mubox.app.model.LatencyAge
+import com.mubox.app.model.latencyAge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,6 +76,7 @@ fun NodeCard(
     modifier: Modifier = Modifier,
     latency: Long? = null,
     latencyTestMethod: LatencyTestMethod? = null,
+    latencyTestedAt: Long? = null,
     hasDetour: Boolean = false,
     isSwitching: Boolean = false,
     isTesting: Boolean = false,
@@ -176,9 +179,11 @@ fun NodeCard(
                             val ipv6OnlyText = stringResource(R.string.common_ipv6_only)
                             val dnsFailedText = stringResource(R.string.common_dns_failed)
                             val refusedText = stringResource(R.string.common_refused)
+                            val ageSuffix = latencyAgeSuffix(latencyTestedAt)
                             val latencyText = remember(
                                 showLatency,
                                 latency,
+                                ageSuffix,
                                 timeoutText,
                                 ipv6OnlyText,
                                 dnsFailedText,
@@ -191,7 +196,7 @@ fun NodeCard(
                                     latency == com.mubox.app.model.PingResultCode.DNS_FAILED -> dnsFailedText
                                     latency == com.mubox.app.model.PingResultCode.REFUSED -> refusedText
                                     latency < 0 -> timeoutText
-                                    else -> "${latency}ms"
+                                    else -> "${latency}ms$ageSuffix"
                                 }
                             }
                             val latencyWeight = if (latency == null) FontWeight.Normal else FontWeight.Bold
@@ -455,6 +460,7 @@ fun NodeGridCard(
     modifier: Modifier = Modifier,
     latency: Long? = null,
     latencyTestMethod: LatencyTestMethod? = null,
+    latencyTestedAt: Long? = null,
     hasDetour: Boolean = false,
     isSwitching: Boolean = false,
     isTesting: Boolean = false,
@@ -574,13 +580,14 @@ fun NodeGridCard(
                     }
                     val timeoutText = stringResource(R.string.common_timeout)
                     val ipv6OnlyText = stringResource(R.string.common_ipv6_only)
-                    val latencyText = remember(showLatency, latency, timeoutText, ipv6OnlyText) {
+                    val ageSuffix = latencyAgeSuffix(latencyTestedAt)
+                    val latencyText = remember(showLatency, latency, timeoutText, ipv6OnlyText, ageSuffix) {
                         when {
                             !showLatency -> ""
                             latency == null -> "---"
                             latency == com.mubox.app.model.PingResultCode.IPV6_ONLY -> ipv6OnlyText
                             latency < 0 -> timeoutText
-                            else -> "${latency}ms"
+                            else -> "${latency}ms$ageSuffix"
                         }
                     }
                     Text(
@@ -689,4 +696,16 @@ fun NodeGridCard(
             }
         }
     }
+}
+
+@Composable
+private fun latencyAgeSuffix(testedAt: Long?): String {
+    val age = latencyAge(testedAt, System.currentTimeMillis()) ?: return ""
+    val text = when (age) {
+        LatencyAge.JustNow -> stringResource(R.string.latency_age_just_now)
+        is LatencyAge.Minutes -> stringResource(R.string.latency_age_minutes, age.value)
+        is LatencyAge.Hours -> stringResource(R.string.latency_age_hours, age.value)
+        is LatencyAge.Days -> stringResource(R.string.latency_age_days, age.value)
+    }
+    return " · $text"
 }

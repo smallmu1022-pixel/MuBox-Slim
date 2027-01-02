@@ -35,6 +35,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal const val LOG_TIMESTAMP_PATTERN = "yyyy-MM-dd HH:mm:ss.SSS"
 
+/** running.log 封顶：append 超过此大小改走 bounded rewrite 轮转。 */
+internal const val MAX_LOG_FILE_BYTES = 2L * 1024 * 1024
+
 internal data class LogPersistenceBatch(
     val lines: List<String>,
     val rewriteAll: Boolean,
@@ -175,6 +178,15 @@ internal fun writeLogBatchIfCurrent(
     if (batch.generation != currentGeneration) return false
 
     if (batch.rewriteAll || !fileHasGenerationMarker(file, currentGeneration)) {
+        val persistedLines = readPersistedLogLines(file, currentGeneration, maxLines)
+        writeLogLinesAtomically(
+            file,
+            currentGeneration,
+            mergeLogLinesForRewrite(persistedLines, batch.lines, maxLines)
+        )
+    } else if (file.length() > MAX_LOG_FILE_BYTES) {
+        // 封顶轮转：append 路径此前无界增长。超上限改走 bounded
+        // rewrite，retention 规则（HeadersFp 先淘汰、诊断行保留）不变。
         val persistedLines = readPersistedLogLines(file, currentGeneration, maxLines)
         writeLogLinesAtomically(
             file,

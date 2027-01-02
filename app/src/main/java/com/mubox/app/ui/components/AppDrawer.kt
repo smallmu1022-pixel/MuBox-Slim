@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.BatterySaver
-import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dashboard
@@ -38,7 +37,6 @@ import androidx.compose.material3.DrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,7 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -61,11 +59,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.mubox.app.R
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.ui.navigation.Screen
 import com.mubox.app.ui.navigation.getTabForRoute
-import com.mubox.app.ui.theme.liquidGlassSwitchColors
 import com.mubox.app.ui.theme.appBackgroundBrush
 import com.mubox.app.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
@@ -76,9 +72,7 @@ private data class DrawerEntry(
     val icon: ImageVector,
     val topLevel: Boolean,
     val action: (() -> Unit)? = null,
-    val value: String? = null,
-    val switchChecked: Boolean? = null,
-    val onSwitchChange: ((Boolean) -> Unit)? = null
+    val value: String? = null
 )
 
 @Composable
@@ -144,23 +138,8 @@ fun AppDrawer(
         DrawerEntry(Screen.TrafficStats.route, stringResource(R.string.traffic_stats_title), Icons.Rounded.Analytics, topLevel = false)
     )
 
+    // 主题固定跟随系统深浅，抽屉不再提供跟随系统开关。
     val settingsEntries = buildList {
-        add(
-            DrawerEntry(
-                route = "",
-                label = stringResource(R.string.theme_system),
-                icon = Icons.Rounded.Brightness6,
-                topLevel = false,
-                // 跟随系统开关：开 = SYSTEM 深/浅随系统；
-                // 关 = LIGHT 默认亮色，系统变暗也不跟。
-                switchChecked = settings.appTheme == AppThemeMode.SYSTEM,
-                onSwitchChange = { follow ->
-                    viewModel.setAppTheme(
-                        if (follow) AppThemeMode.SYSTEM else AppThemeMode.LIGHT
-                    )
-                }
-            )
-        )
         add(
             DrawerEntry(
                 route = "",
@@ -209,27 +188,28 @@ fun AppDrawer(
         topLevel = false
     )
 
-    // Click handling: switches toggle in place without closing the drawer;
-    // everything else closes the drawer first, then runs its action or navigates.
+    // Click handling: close the drawer first, then run the entry's
+    // action or navigate.
     fun onEntryClick(entry: DrawerEntry) {
-        if (entry.switchChecked != null) {
-            entry.onSwitchChange?.invoke(!entry.switchChecked)
-            return
-        }
         scope.launch {
             drawerState.close()
             entry.action?.invoke() ?: navigateEntry(navController, entry)
         }
     }
 
+    // 左侧贴边直角，右侧上下圆角。内层渐变背景必须 clip 到同一
+    // shape，否则矩形背景会盖住 ModalDrawerSheet 的圆角。
+    val drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
     ModalDrawerSheet(
         modifier = modifier.width(300.dp),
+        drawerShape = drawerShape,
         drawerContainerColor = androidx.compose.ui.graphics.Color.Transparent,
         drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .clip(drawerShape)
                 .background(appBackgroundBrush())
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 16.dp)
@@ -361,26 +341,12 @@ private fun DrawerRow(
             )
             Spacer(Modifier.width(8.dp))
         }
-        if (entry.switchChecked != null) {
-            Switch(
-                checked = entry.switchChecked,
-                onCheckedChange = { entry.onSwitchChange?.invoke(it) },
-                colors = liquidGlassSwitchColors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-                    uncheckedBorderColor = Color.Transparent
-                )
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

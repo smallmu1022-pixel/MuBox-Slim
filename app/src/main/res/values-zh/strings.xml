@@ -43,6 +43,10 @@
     <string name="common_copy">复制</string>
     <string name="common_latency">延迟</string>
     <string name="common_timeout">超时</string>
+    <string name="latency_age_just_now">刚刚</string>
+    <string name="latency_age_minutes">%1$d分钟前</string>
+    <string name="latency_age_hours">%1$d小时前</string>
+    <string name="latency_age_days">%1$d天前</string>
     <string name="common_dns_failed">解析失败</string>
     <string name="common_refused">连接被拒</string>
     <string name="common_ipv6_only">仅IPv6可用</string>
@@ -210,11 +214,9 @@
     <string name="tun_settings_ip_version_mode">IP 版本模式</string>
     <string name="tun_settings_mtu">MTU</string>
     <string name="tun_settings_mtu_auto">自动 MTU</string>
-    <string name="tun_settings_mtu_auto_subtitle">按当前物理链路 MTU 自动预留隧道封装空间</string>
+    <string name="tun_settings_mtu_auto_subtitle">按当前物理链路 MTU 自动预留隧道封装空间；关掉后可手动填 1280/1400 做吞吐 A/B 对比</string>
     <string name="tun_settings_auto_route">自动路由</string>
     <string name="tun_settings_auto_route_subtitle">自动配置系统路由表</string>
-    <string name="tun_settings_strict_route">严格路由</string>
-    <string name="tun_settings_strict_route_subtitle">限制系统路由绕过；DNS 安全仍依赖 TUN、劫持规则和系统 VPN 策略</string>
     <string name="tun_settings_route_mode">接管模式</string>
     <string name="tun_settings_route_cidrs">接管网段</string>
     <plurals name="tun_settings_route_cidrs_configured">
@@ -685,10 +687,6 @@
     <string name="default_rule_proxy">代理</string>
     <string name="default_rule_block">拦截</string>
 
-    <!-- Enum: AppThemeMode -->
-    <string name="theme_system">跟随系统</string>
-    <string name="theme_light">亮色模式</string>
-    <string name="theme_dark">暗色模式</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">跟随系统</string>
     <string name="language_chinese">简体中文</string>
@@ -767,6 +765,7 @@
     <string name="update_status_complete">更新完成</string>
 
     <!-- Enum: BackgroundPowerSavingDelay -->
+    <string name="power_saving_delay_immediate">立即（后台隐藏即降档）</string>
     <string name="power_saving_delay_5min">5 分钟</string>
     <string name="power_saving_delay_15min">15 分钟</string>
     <string name="power_saving_delay_30min">30 分钟</string>

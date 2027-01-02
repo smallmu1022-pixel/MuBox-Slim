@@ -222,6 +222,31 @@ class DiagnosticsViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun physicalLinkProperties(): List<android.net.LinkProperties> {
+        val cm = getApplication<Application>()
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return emptyList()
+        return cm.allNetworks.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            cm.getLinkProperties(network)
+        }
+    }
+
+    private fun physicalNetworkHasGlobalIpv6(): Boolean =
+        physicalLinkProperties().any { props ->
+            props.linkAddresses.any { address ->
+                val inet = address.address
+                inet is java.net.Inet6Address &&
+                    !inet.isLinkLocalAddress && !inet.isLoopbackAddress &&
+                    !inet.isSiteLocalAddress
+            }
+        }
+
+    private fun privateDnsStrictModeActive(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            physicalLinkProperties().any { it.isPrivateDnsActive }
+
     private fun resolveEffectiveMtu(settings: AppSettings, networkType: String): Int {
         if (!settings.tunMtuAuto) return settings.tunMtu
         val recommended = when (networkType) {
@@ -271,6 +296,16 @@ class DiagnosticsViewModel(application: Application) : AndroidViewModel(applicat
             appendLine("MTU effective: $effectiveMtu")
             appendLine("MTU in running_config tun inbound: ${tunInboundMtu ?: "(null)"}")
             appendLine("QUIC blocked: ${settings.blockQuic}")
+            // IPv6 未接管提示：IPv4-only 时物理网有全局 v6，App 可能 v6 直连绕过。
+            if (settings.ipVersionMode == com.mubox.app.model.IpVersionMode.IPV4_ONLY &&
+                physicalNetworkHasGlobalIpv6()
+            ) {
+                appendLine("WARNING: IPv6 not captured (IPv4-only mode, physical network has global IPv6; apps may bypass VPN over IPv6)")
+            }
+            // Private DNS 严格模式：解析不走 53 劫持，可能绕过分流 DNS 规则。
+            if (privateDnsStrictModeActive()) {
+                appendLine("WARNING: System Private DNS is active; DNS may bypass split-routing DNS rules")
+            }
             appendLine("find_process (route): ${findProcess ?: "auto (kernel)"}")
             appendLine("sniff enabled (inbound): $hasInboundSniff")
             appendLine("sniff enabled (route rule): $hasSniffRule")

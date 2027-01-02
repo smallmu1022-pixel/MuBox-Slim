@@ -644,9 +644,22 @@ class RuleSetRepository(context: Context) {
                     val downloadTempFile = createDownloadTempFile(targetFile)
                     tempFile = downloadTempFile
 
+                    // 大小上限 64 MiB：源站返回超大/无限流时中止，
+                    // 防后台自动更新填满磁盘。正常 .srs 远小于此。
+                    val maxBytes = 64L * 1024 * 1024
+                    var downloaded = 0L
                     body.byteStream().use { input ->
                         downloadTempFile.outputStream().use { output ->
-                            input.copyTo(output)
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                downloaded += read
+                                check(downloaded <= maxBytes) {
+                                    "Rule set download exceeds $maxBytes bytes"
+                                }
+                                output.write(buffer, 0, read)
+                            }
                         }
                     }
 

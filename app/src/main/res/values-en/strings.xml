@@ -43,6 +43,10 @@
     <string name="common_copy">Copy</string>
     <string name="common_latency">Latency</string>
     <string name="common_timeout">Timeout</string>
+    <string name="latency_age_just_now">just now</string>
+    <string name="latency_age_minutes">%1$dm ago</string>
+    <string name="latency_age_hours">%1$dh ago</string>
+    <string name="latency_age_days">%1$dd ago</string>
     <string name="common_dns_failed">DNS failed</string>
     <string name="common_refused">Refused</string>
     <string name="common_ipv6_only">IPv6 only</string>
@@ -243,11 +247,9 @@
     <string name="tun_settings_ip_version_mode">IP Version Mode</string>
     <string name="tun_settings_mtu">MTU</string>
     <string name="tun_settings_mtu_auto">Auto MTU</string>
-    <string name="tun_settings_mtu_auto_subtitle">Reserve tunnel overhead from the current physical link MTU</string>
+    <string name="tun_settings_mtu_auto_subtitle">Reserve tunnel overhead from the physical link MTU; turn off to A/B test 1280 vs 1400 manually</string>
     <string name="tun_settings_auto_route">Auto Route</string>
     <string name="tun_settings_auto_route_subtitle">Automatically configure system routing table</string>
-    <string name="tun_settings_strict_route">Strict Route</string>
-    <string name="tun_settings_strict_route_subtitle">Limits route bypass; DNS safety still depends on TUN, hijack rules, and system VPN policy</string>
     <string name="tun_settings_route_mode">Route Mode</string>
     <string name="tun_settings_route_cidrs">Route CIDRs</string>
     <plurals name="tun_settings_route_cidrs_configured">
@@ -727,10 +729,6 @@
     <string name="default_rule_proxy">Proxy</string>
     <string name="default_rule_block">Block</string>
 
-    <!-- Enum: AppThemeMode -->
-    <string name="theme_system">Follow System</string>
-    <string name="theme_light">Light Mode</string>
-    <string name="theme_dark">Dark Mode</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">Follow System</string>
     <string name="language_chinese">简体中文</string>
@@ -810,6 +808,7 @@
     <string name="update_status_complete">Update complete</string>
 
     <!-- Enum: BackgroundPowerSavingDelay -->
+    <string name="power_saving_delay_immediate">Immediately when backgrounded</string>
     <string name="power_saving_delay_5min">5 minutes</string>
     <string name="power_saving_delay_15min">15 minutes</string>
     <string name="power_saving_delay_30min">30 minutes</string>

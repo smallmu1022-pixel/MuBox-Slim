@@ -385,7 +385,7 @@ internal fun ConfigRepository.Companion.applyLatencyResultsToNodes(
     if (results.isEmpty()) return nodes
     return nodes.map { node ->
         val latency = results[node.id] ?: return@map node
-        node.copy(latencyMs = latency.latencyMs, latencyTestMethod = latency.testMethod)
+        node.copy(latencyMs = latency.latencyMs, latencyTestMethod = latency.testMethod, latencyTestedAt = latency.testedAt.takeIf { it > 0L })
     }
 }
 
@@ -877,13 +877,30 @@ internal fun ConfigRepository.Companion.sanitizeSelectorSafeOutbounds(
     outbounds: List<Outbound>,
     additionalTags: Set<String> = emptySet()
 ): List<Outbound> {
-    val allOutboundTags = outbounds.map { it.tag }.toSet() + additionalTags
-    return outbounds.map { outbound ->
-        if (outbound.type == "selector" || outbound.type == "urltest" || outbound.type == "url-test") {
-            sanitizeSelectorLikeOutbound(outbound, allOutboundTags)
-        } else {
-            outbound
+    // 迭代剔除：成员全被过滤变空、或只引用自身的分组整组删除，
+    // 否则空组进内核校验会让整份配置生成失败。删组可能让上层组
+    // 也变空，重复到不动点。
+    var current = outbounds
+    while (true) {
+        val allOutboundTags = current.map { it.tag }.toSet() + additionalTags
+        val sanitized = current.mapNotNull { outbound ->
+            if (outbound.type == "selector" || outbound.type == "urltest" || outbound.type == "url-test") {
+                val cleaned = sanitizeSelectorLikeOutbound(
+                    outbound,
+                    allOutboundTags - outbound.tag
+                )
+                if (cleaned.outbounds.isNullOrEmpty()) {
+                    Log.w(TAG, "Dropping empty group outbound: ${outbound.tag}")
+                    null
+                } else {
+                    cleaned
+                }
+            } else {
+                outbound
+            }
         }
+        if (sanitized.size == current.size) return sanitized
+        current = sanitized
     }
 }
 

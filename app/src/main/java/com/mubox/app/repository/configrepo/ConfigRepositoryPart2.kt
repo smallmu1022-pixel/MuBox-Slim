@@ -130,7 +130,7 @@ internal suspend fun ConfigRepository.loadActiveProfileNodes(activeProfileId: St
         val nodesWithLatency = nodes.map { node ->
             val latency = savedLatencyMs(node.id)
             if (latency != null) {
-                node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id))
+                node.copy(latencyMs = latency, latencyTestMethod = savedLatencyMethod(node.id), latencyTestedAt = savedLatencyTestedAt(node.id))
             } else {
                 node
             }
@@ -367,7 +367,7 @@ internal fun ConfigRepository.logHtmlSubscriptionPage(userAgent: String, respons
         Log.i(
             ConfigRepository.TAG,
             "Subscription endpoint returned HTML info page with UA '$userAgent', " +
-                "embedded subscription URL: $extractedUrl"
+                "embedded subscription URL present (redacted, length=${extractedUrl.length})"
         )
     } else {
         Log.w(ConfigRepository.TAG, "Subscription endpoint returned HTML info page with UA '$userAgent'")

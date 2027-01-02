@@ -498,7 +498,7 @@ class StartupManager(
                     when {
                         inbound.type == "tun" -> inbound.copy(
                             autoRoute = settings.autoRoute,
-                            strictRoute = settings.strictRoute
+                            strictRoute = true
                         )
                         restrictLanListen -> LocalNetworkPermission.restrictInboundListen(inbound)
                         else -> inbound

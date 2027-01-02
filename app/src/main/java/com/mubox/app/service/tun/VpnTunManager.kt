@@ -395,7 +395,7 @@ class VpnTunManager(
         VpnStateStore.saveTunSettings(
             tunMtu = settings?.tunMtu ?: 1400,
             autoRoute = settings?.autoRoute ?: false,
-            strictRoute = settings?.strictRoute ?: true,
+            strictRoute = true,
             proxyPort = settings?.proxyPort ?: 2080
         )
 

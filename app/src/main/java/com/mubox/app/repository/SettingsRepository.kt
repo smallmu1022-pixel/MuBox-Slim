@@ -17,7 +17,6 @@ import com.mubox.app.model.VpnAppMode
 import com.mubox.app.model.VpnRouteMode
 import com.mubox.app.model.GhProxyMirror
 import com.mubox.app.model.IpVersionMode
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.AppThemeStyle
 import com.mubox.app.model.AppLanguage
 import com.mubox.app.model.NodeSortType
@@ -140,14 +139,6 @@ class SettingsRepository(context: Context) {
         settingsStore.updateSettingsAndWait { it.copy(excludeFromRecent = value) }
     }
 
-    suspend fun setAppTheme(value: AppThemeMode) {
-        // UI-only setting: no restart notification, the settings flow
-        // recomposes the theme live. SYSTEM = follow-system switch on,
-        // LIGHT = switch off (default light).
-        settingsStore.updateSettingsAndWait { it.copy(appTheme = value) }
-    }
-
-
     suspend fun setAppLanguage(value: AppLanguage) {
         if (settingsStore.updateSettingsAndWait { it.copy(appLanguage = value) }) {
             LocaleHelper.saveLanguageCache(context, value)
@@ -187,9 +178,6 @@ class SettingsRepository(context: Context) {
         updateSettingsAndNotifyRestart { it.copy(autoRoute = value) }
     }
 
-    suspend fun setStrictRoute(value: Boolean) {
-        updateSettingsAndNotifyRestart { it.copy(strictRoute = value) }
-    }
 
     suspend fun setVpnRouteMode(value: VpnRouteMode) {
         updateSettingsAndNotifyRestart { it.copy(vpnRouteMode = value) }

@@ -53,7 +53,13 @@ object InboundBuilder {
         addressRaw = VpnTunAddressPlanner.build(settings.ipVersionMode).cidrAddresses,
         mtu = settings.tunMtu,
         autoRoute = settings.autoRoute,
-        strictRoute = settings.strictRoute,
+        strictRoute = true, // 安卓不生效且无开关，固定 true 与旧默认一致
+        // 显式钉 system 栈，防上游改默认漂移；精简内核不带 gVisor。
+        // 显式写死防上游默认漂移；诊断页 TUN stack 行可核验真生效。
+        stack = "system",
+        // UDP NAT 回收 5m -> 120s：省电省内存；QUIC 默认屏蔽，
+        // 通话/游戏长连接真机验证不断流才保留。
+        udpTimeout = "120s",
         gso = null
     )
 

@@ -43,7 +43,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mubox.app.repository.SettingsRepository
 import com.mubox.app.viewmodel.DashboardViewModel
-import com.mubox.app.model.AppThemeMode
 import com.mubox.app.model.ConnectionState
 import com.mubox.app.utils.LocaleHelper
 import com.mubox.app.utils.DeepLinkHandler
@@ -288,10 +287,9 @@ fun SingBoxApp() {
         }
     }
 
+    // 主题固定跟随系统深浅，无手动开关。
     SingBoxTheme(
-        gradientTheme = settings.appGradientTheme,
-        // 跟随系统开关：SYSTEM=开随系统，LIGHT=关默认亮色。
-        followSystemTheme = settings.appTheme == AppThemeMode.SYSTEM
+        gradientTheme = settings.appGradientTheme
     ) {
         val navController = rememberNavController()
         val drawerState = rememberDrawerState(DrawerValue.Closed)

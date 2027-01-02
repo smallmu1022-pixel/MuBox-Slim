@@ -209,14 +209,6 @@ fun TunSettingsScreen(
                         enabled = isVpnMode,
                         onCheckedChange = { settingsViewModel.setAutoRoute(it) }
                     )
-                    SettingSwitchItem(
-                        title = stringResource(R.string.tun_settings_strict_route),
-                        subtitle = vpnOnlySubtitle
-                            ?: stringResource(R.string.tun_settings_strict_route_subtitle),
-                        checked = settings.strictRoute,
-                        enabled = isVpnMode,
-                        onCheckedChange = { settingsViewModel.setStrictRoute(it) }
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

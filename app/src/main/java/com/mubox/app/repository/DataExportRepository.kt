@@ -26,6 +26,23 @@ class DataExportRepository(context: Context) {
         private const val CURRENT_VERSION = 1
         private const val MAX_IMPORT_JSON_BYTES = 15 * 1024 * 1024
         private const val MAX_IMPORT_PROFILE_COUNT = 64
+        internal const val ROLLBACK_SNAPSHOT_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** 回滚快照文件名时间戳解析；非快照文件返回 null（纯函数，单测覆盖）。 */
+        internal fun rollbackSnapshotTimestamp(fileName: String): Long? =
+            fileName.removePrefix("rollback-").removeSuffix(".json")
+                .takeIf { fileName.startsWith("rollback-") && fileName.endsWith(".json") }
+                ?.toLongOrNull()
+
+        /** 应删除的过期快照：超过保留期才删，最新一份永远保留（纯函数）。 */
+        internal fun expiredRollbackSnapshots(fileNames: List<String>, nowMs: Long): List<String> {
+            val snapshots = fileNames.mapNotNull { name ->
+                rollbackSnapshotTimestamp(name)?.let { name to it }
+            }.sortedByDescending { it.second }
+            return snapshots.drop(1)
+                .filter { nowMs - it.second > ROLLBACK_SNAPSHOT_RETENTION_MS }
+                .map { it.first }
+        }
 
         internal fun isSafeProfileId(profileId: String): Boolean =
             profileId.matches(Regex("[A-Za-z0-9._-]+")) && !profileId.contains("..")
@@ -99,6 +116,9 @@ class DataExportRepository(context: Context) {
 
     suspend fun exportAllData(): Result<String> = withContext(Dispatchers.IO) {
         try {
+            // 冷启动快速导出时 profiles 可能还没加载完，直接读会导出
+            // 空备份且完整性校验同源必然通过；先等初始加载完成。
+            configRepository.awaitInitialProfilesLoaded()
 
             val profiles = configRepository.profiles.value.filter { isBackupProfile(it) }
             val activeProfileId = configRepository.activeProfileId.value
@@ -234,6 +254,7 @@ class DataExportRepository(context: Context) {
     }
 
     suspend fun importData(jsonData: String, options: ImportOptions = ImportOptions()): Result<ImportResult> = withContext(Dispatchers.IO) {
+        var importSnapshot: ExportData? = null
         try {
             val validateResult = validateImportData(jsonData)
             if (validateResult.isFailure) {
@@ -242,10 +263,17 @@ class DataExportRepository(context: Context) {
                 return@withContext Result.failure(error)
             }
             val exportData = validateResult.getOrThrow()
-            val snapshot = createImportSnapshot(options)
+            val snapshot = createImportSnapshot(options).also { importSnapshot = it }
                 ?: return@withContext Result.success(
                     ImportResult.Failed("Import aborted: failed to create rollback snapshot")
                 )
+            // 落盘回滚快照（保留 7 天）：导入中途进程被杀/断电时，
+            // 内存快照随进程消失，落盘副本是唯一退路；落盘失败不阻断
+            // 导入（内存回滚仍在），只记日志。
+            if (options.importProfiles) {
+                runCatching { persistRollbackSnapshot(snapshot) }
+                    .onFailure { Log.w(TAG, "Failed to persist rollback snapshot", it) }
+            }
 
             var profilesImported = 0
             var nodesImported = 0
@@ -258,6 +286,8 @@ class DataExportRepository(context: Context) {
                         val nodeCount = importProfile(profileData, options.overwriteExisting)
                         profilesImported++
                         nodesImported += nodeCount
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to import profile: ${profileData.profile.name}", e)
                         errors.add("Profile '${profileData.profile.name}' import failed: ${e.message}")
@@ -307,6 +337,15 @@ class DataExportRepository(context: Context) {
             )
 
             Result.success(result)
+        } catch (e: CancellationException) {
+            // 取消真中断：回滚已导入部分后继续抛取消，不吞。
+            // 回滚本身不能被已取消的协程打断，用 NonCancellable。
+            importSnapshot?.let { snapshot ->
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    restoreSnapshot(snapshot, options)
+                }
+            }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Import failed", e)
             Result.failure(e)
@@ -434,6 +473,18 @@ class DataExportRepository(context: Context) {
 
             output.toString(Charsets.UTF_8.name())
         } ?: throw IllegalStateException("Could not read file")
+    }
+
+    private fun persistRollbackSnapshot(snapshot: ExportData) {
+        val dir = File(context.filesDir, "backup-rollback").also { it.mkdirs() }
+        val target = File(dir, "rollback-${System.currentTimeMillis()}.json")
+        val temp = File(dir, target.name + ".tmp")
+        temp.writeText(gson.toJson(snapshot), Charsets.UTF_8)
+        check(temp.renameTo(target)) { "Failed to move rollback snapshot into place" }
+        val now = System.currentTimeMillis()
+        expiredRollbackSnapshots(dir.list()?.toList().orEmpty(), now)
+            .forEach { File(dir, it).delete() }
+        Log.i(TAG, "Rollback snapshot persisted: ${target.name}")
     }
 
     private suspend fun createImportSnapshot(options: ImportOptions): ExportData? {

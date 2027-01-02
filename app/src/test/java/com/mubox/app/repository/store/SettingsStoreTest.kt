@@ -162,11 +162,10 @@ class SettingsStoreTest {
     fun testMigrateSettingsEnablesAutoRouteForLegacyTunSettings() {
         val migrated = SettingsStore.migrateSettings(
             version = 5,
-            settings = AppSettings(autoRoute = false, strictRoute = true)
+            settings = AppSettings(autoRoute = false)
         )
 
         assertTrue(migrated.autoRoute)
-        assertTrue(migrated.strictRoute)
     }
 
     @Test
