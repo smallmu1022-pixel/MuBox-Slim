@@ -187,6 +187,12 @@
             android:name=".service.manager.PowerSavingAlarmReceiver"
             android:exported="false"
             android:process=":bg" />
+
+        <!-- 后台探活深睡兜底：只唤醒 :bg 补探，不拉起主进程 -->
+        <receiver
+            android:name=".service.BackgroundProbeAlarmReceiver"
+            android:exported="false"
+            android:process=":bg" />
     </application>
 
 </manifest>

@@ -681,6 +681,7 @@ class LogRepository private constructor() {
             return line.contains(PRESERVED_DIAGNOSTIC_MARKER) ||
                 line.contains(LIFECYCLE_DIAGNOSTIC_MARKER) ||
                 line.contains("[Foreground]") ||
+                line.contains("[BackgroundProbe]") ||
                 line.contains("[NodeDns]") ||
                 line.contains("[Dashboard]") ||
                 line.contains("[METERED_GUARD]") ||

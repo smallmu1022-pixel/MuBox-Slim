@@ -2,6 +2,10 @@
 
 package com.mubox.app.service
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.net.NetworkCapabilities
 import android.os.Process
@@ -44,6 +48,7 @@ import com.mubox.app.utils.perf.ResourceGuardOwner
 import com.mubox.app.utils.perf.isResourceRecoveryBudgetError
 import io.nekohasekai.libbox.*
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -87,6 +92,13 @@ internal fun SingBoxService.updateServiceState(state: ServiceState) {
     }
     if (state == ServiceState.RUNNING) {
         startResourceGuard()
+        // 连接后后台低频探活：省电降档/切后台不暂停，假连接
+        // 不再等用户切回 App 才发现（见 BackgroundProbePolicy）。
+        startBackgroundProbeLoop()
+    } else if (state == ServiceState.STARTING || state == ServiceState.STOPPING ||
+        state == ServiceState.STOPPED
+    ) {
+        cancelBackgroundProbeLoop()
     }
     requestRemoteStateUpdate(force = true)
 }
@@ -98,6 +110,7 @@ internal fun SingBoxService.forceStopProcess(reason: String) {
     Log.e(SingBoxService.TAG, "Force stopping VPN process reason=$reason manuallyStopped=$manuallyStopped")
     runCatching {
         cancelResourceGuard()
+        cancelBackgroundProbeLoop()
         SingBoxService.isRunning = false
         SingBoxService.isStarting = false
         NetworkClient.onVpnStateChanged(false)
@@ -362,10 +375,38 @@ internal fun SingBoxService.handleDefaultNetworkChanged() {
 
 internal fun SingBoxService.handleTrafficUpdateForAutoFailover(snapshot: TrafficMonitor.TrafficSnapshot) {
     val totalSpeed = snapshot.uploadSpeed + snapshot.downloadSpeed
+    val nowElapsedMs = SystemClock.elapsedRealtime()
+    // 流量触发即时探活（硬目标：后台多久打开别的软件立马能上网）：
+    // 空闲 >=60s 后流量再现（打开别的软件，链路已死时只有上行
+    // 小包增量也算）且距上次探活 >=30s，立即双端点并行探一发，
+    // 不等周期探活。判定必须在刷新有意义流量时刻之前做，
+    // 否则本发流量先把空闲间隔清零、永远触发不了。
+    if (BackgroundProbePolicy.shouldTriggerTrafficProbe(
+            hasTrafficDelta = snapshot.uploadDelta + snapshot.downloadDelta > 0L,
+            serviceRunning = SingBoxService.isRunning,
+            serviceStarting = SingBoxService.isStarting,
+            stopping = isStopping,
+            manuallyStopped = SingBoxService.isManuallyStopped,
+            lastMeaningfulTrafficAtMs = lastMeaningfulTrafficElapsedMs.get(),
+            lastProbeAtMs = lastBackgroundProbeAtMs.get(),
+            nowMs = nowElapsedMs
+        )
+    ) {
+        serviceScope.launch { runBackgroundProbeOnce(source = "traffic") }
+    }
     if (!SingBoxService.shouldRecordMeaningfulTrafficForAutoFailover(totalSpeed)) {
         return
     }
     lastMeaningfulTrafficAtMs = System.currentTimeMillis()
+    // 探活自身的小流量不刷新空闲时钟：探活后 8s 内的小速率
+    // 快照多半是探针字节，算进去会让空闲间隔永远凑不满 60s、
+    // 流量触发失效；用户真流量速率大得多，不受此排除影响。
+    val lastProbeAtMs = lastBackgroundProbeAtMs.get()
+    if (lastProbeAtMs <= 0L || nowElapsedMs - lastProbeAtMs > 8_000L ||
+        totalSpeed >= 8_192L
+    ) {
+        lastMeaningfulTrafficElapsedMs.set(nowElapsedMs)
+    }
 }
 
 internal fun SingBoxService.handleKernelLogForHealthSignal(message: String) {
@@ -510,13 +551,16 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
     plan: SingBoxService.Companion.DetourSwitchPlan,
     failureCount: Int,
     errorKinds: Set<TransportErrorKind> = emptySet(),
-    // 回前台恢复专用：探针刚实测链路坏，绕过后台冷却立即切；
-    // staleConnectionIds 是回前台触发时刻的存量连接快照，切换
-    // 成功后只关这些（钉在坏前置上的死连接），回前台后新建的
-    // 连接不在快照内，正常下载不受影响。后台信号走默认参数，
-    // 行为与改前完全一致（守冷却、不关连接）。
+    // 回前台/后台探活恢复专用：探针刚实测链路坏，绕过冷却立即切
+    // （后台探活绕过有 5 分钟预算，见 BackgroundProbePolicy）；
+    // staleConnectionIds 是探针触发时刻的存量连接快照，切换
+    // 成功后只关这些（钉在坏前置上的死连接），探针后新建的
+    // 连接不在快照内，正常下载不受影响。内核健康信号走默认
+    // 参数：失败计数成串（>=3）时同样可预算内绕过冷却，
+    // 零星失败仍守冷却、不关连接。
     foregroundRecovery: Boolean = false,
-    staleConnectionIds: Set<String> = emptySet()
+    staleConnectionIds: Set<String> = emptySet(),
+    backgroundProbeRecovery: Boolean = false
 ) {
     val errorField = HealthSignalAggregator.formatErrorKinds(errorKinds)
     val selectorSelected = commandManager.getSelectedOutbound(plan.groupTag)
@@ -544,7 +588,7 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         // 回前台恢复时前置虽已切好，存量连接仍钉在旧前置上：
         // 只关触发时刻快照的存量，让浏览器在新前置上重试。
         if (ForegroundRecoveryPolicy.shouldCloseStaleConnections(
-                foregroundRecovery = foregroundRecovery,
+                foregroundRecovery = foregroundRecovery || backgroundProbeRecovery,
                 probeFailed = true,
                 staleConnectionCount = staleConnectionIds.size
             )
@@ -554,7 +598,11 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                 LogRepository.getInstance().addAlwaysLog(
                     "INFO recovery detour_front_stale_closed group=${plan.groupTag} " +
                         "stale=${staleConnectionIds.size} closed=${closed.size} " +
-                        "reason=foreground_already_switched"
+                        "reason=${if (backgroundProbeRecovery) {
+                            "background_already_switched"
+                        } else {
+                            "foreground_already_switched"
+                        }}"
                 )
             }
         }
@@ -584,14 +632,23 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
         remaining
     }
     if (remainingMs > 0L) {
-        if (ForegroundRecoveryPolicy.shouldBypassDetourCooldown(
-                foregroundRecovery = foregroundRecovery,
-                probeFailed = true
-            )
-        ) {
-            // 回前台探针刚实测失败：后台冷却不该挡住用户眼前的
-            // 恢复。绕过并重记冷却（探针自身 60s 去抖，不会连环切），
-            // 绕过原因落日志，不静默。
+        // 冷却绕过判定：回前台探针失败无条件绕过（既有行为）；
+        // 后台探活失败/失败计数成串（>=3，如刘日志
+        // active_probe_failed 被 remaining 54s→25s 挡住）预算内
+        // 绕过，同组 5 分钟只绕一次防横跳。绕过并重记冷却，
+        // 原因区分落日志，不静默。
+        val bypass = BackgroundProbePolicy.detourCooldownBypass(
+            foregroundRecovery = foregroundRecovery,
+            backgroundProbeRecovery = backgroundProbeRecovery,
+            probeFailed = foregroundRecovery || backgroundProbeRecovery,
+            failureCount = failureCount,
+            lastBypassAtMs = lastDetourCooldownBypassAtMs[plan.groupTag] ?: 0L,
+            nowMs = now
+        )
+        if (bypass != BackgroundProbePolicy.CooldownBypass.NONE) {
+            if (bypass != BackgroundProbePolicy.CooldownBypass.FOREGROUND_PROBE_FAILED) {
+                lastDetourCooldownBypassAtMs[plan.groupTag] = now
+            }
             synchronized(detourFrontSwitchNextAllowedAtMs) {
                 detourFrontSwitchNextAllowedAtMs[plan.groupTag] =
                     SingBoxService.detourSwitchAttemptNextAllowedAtMs(now)
@@ -599,7 +656,9 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
             LogRepository.getInstance().addAlwaysLog(
                 "INFO recovery detour_front_switch_cooldown_bypass group=${plan.groupTag} " +
                     "failed=${plan.failedTag} target=$target failures=$failureCount " +
-                    "error=$errorField reason=foreground_probe_failed remaining_ms=$remainingMs"
+                    "error=$errorField " +
+                    "reason=${BackgroundProbePolicy.bypassReasonLogValue(bypass)} " +
+                    "remaining_ms=$remainingMs"
             )
         } else {
             LogRepository.getInstance().addAlwaysLog(
@@ -621,11 +680,11 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
             )
             when (result) {
                 is SelectorManager.SwitchResult.Success -> {
-                    // 回前台恢复：关掉触发时刻的存量连接（钉坏前置
-                    // 等超时的死连接），新连接走新前置；后台切换
-                    // 保持原样不关连接，避免打断正常使用中的下载。
+                    // 回前台/后台探活恢复：关掉探针时刻的存量连接
+                    // （钉坏前置等超时的死连接），新连接走新前置；
+                    // 内核信号触发的切换不关连接，避免打断下载。
                     val closeStale = ForegroundRecoveryPolicy.shouldCloseStaleConnections(
-                        foregroundRecovery = foregroundRecovery,
+                        foregroundRecovery = foregroundRecovery || backgroundProbeRecovery,
                         probeFailed = true,
                         staleConnectionCount = staleConnectionIds.size
                     )
@@ -640,7 +699,11 @@ internal fun SingBoxService.attemptDetourFrontSwitch(
                             "error=$errorField " +
                             if (closeStale) {
                                 "note=stale_connections_closed stale=${staleConnectionIds.size} " +
-                                    "closed=$closedStale reason=foreground_probe_failed"
+                                    "closed=$closedStale reason=${if (backgroundProbeRecovery) {
+                                    "background_probe_failed"
+                                } else {
+                                    "foreground_probe_failed"
+                                }}"
                             } else {
                                 "note=existing_connections_keep_old_front"
                             }
@@ -1233,7 +1296,8 @@ private val lastForegroundProbeAtMs = java.util.concurrent.atomic.AtomicLong(0L)
  *
  * 触发：BackgroundPowerManager.onUserReturned（回前台/亮屏解锁），
  * 门控见 ForegroundRecoveryPolicy——离开达到省电阈值或刚退出
- * 省电才探，60s 去抖，只在返回事件跑一次，无后台轮询、不费电；
+ * 省电才探，60s 去抖，只在返回事件跑一次；后台另有
+ * 60/120s 低频探活 + 流量触发（BackgroundProbePolicy）；
  * 前置 urltest 仍 10m 不变。
  *
  * 探针本体：经本地混合代理发一次真实出口 IP 请求（3s 预算，
@@ -1455,5 +1519,363 @@ internal fun SingBoxService.scheduleForegroundRecoveryProbe(
                     "reason=no_detour_plan stale=${staleConnectionIds.size}"
             )
         }
+    }
+}
+
+/** 非回前台冷却绕过的同组预算记账（key=groupTag，elapsedRealtime）。 */
+private val lastDetourCooldownBypassAtMs = ConcurrentHashMap<String, Long>()
+
+private val backgroundProbeJobRef =
+    java.util.concurrent.atomic.AtomicReference<Job?>(null)
+private val backgroundProbeInFlight =
+    java.util.concurrent.atomic.AtomicBoolean(false)
+private val backgroundProbeConsecutiveFailures =
+    java.util.concurrent.atomic.AtomicInteger(0)
+private val lastBackgroundProbeAtMs =
+    java.util.concurrent.atomic.AtomicLong(0L)
+
+/** 上次有意义流量的 elapsedRealtime（流量触发探活的空闲判定）。 */
+private val lastMeaningfulTrafficElapsedMs =
+    java.util.concurrent.atomic.AtomicLong(0L)
+
+/** 与省电 alarm requestCode 19528、主进程 kill alarm 19527 分离。 */
+private const val BACKGROUND_PROBE_ALARM_REQUEST_CODE = 19529
+
+/**
+ * 后台低频探活（2027-01-02 刘日志：离开 12 分钟省电中链路已坏，
+ * 回前台才发现、切换还被冷却挡住）。
+ *
+ * 硬目标：不管后台多久，打开别的软件立马能上网。正常链路
+ * 探活不挡 TUN 流量、打开即通（0 额外等待）；失效靠三层：
+ * ①周期轻探：连接后正常 60s/省电 120s 一发（延迟 URL，
+ * 失败再用出口 IP 确认排除单端点误判；成功只发 1 个小请求，
+ * 单发 3s 预算），省电降档/切后台不暂停，失效最迟一个
+ * 间隔内被发现并切前置，用户之后打开软件已是好链路；
+ * ②流量触发：深睡时周期探活被系统推迟，用户打开别的软件
+ * 的流量一到（空闲 >=60s 后流量再现）立即双端点并行探，
+ * 判死 <=3s、随即发切换命令（内核立即应用，GROUP 确认
+ * 观察最长 6.5s 不挡流量），存量死连接同批关闭让软件重试；
+ * ③冷却绕过：探活失败/失败成串预算内绕过 60s 冷却。
+ * 耗电：周期探活正常 60 发/小时、省电 30 发/小时，每发
+ * 一个小请求 + 一次短唤醒；alarm 深睡兜底同频排程，Doze
+ * 下系统节流（约 9 分钟起）不宣称准时，靠②兜底。首发在
+ * 连接后一个间隔，不打扰启动；流量触发可在 30s 后提前。
+ *
+ * 失败处置不等用户切回 App：有 detour 组立即切前置（预算内
+ * 绕冷却、关探针时刻存量连接），无组关存量强制重拨并通知。
+ * 物理网络不存在时只记日志不处置（断网不是前置的错）。
+ * 每发落 INFO [BackgroundProbe] always log（保留诊断行，
+ * running.log 导出可查）。任何异常只记日志，绝不崩溃/断连。
+ */
+internal fun SingBoxService.startBackgroundProbeLoop() {
+    if (backgroundProbeJobRef.get()?.isActive == true) return
+    backgroundProbeConsecutiveFailures.set(0)
+    lastMeaningfulTrafficElapsedMs.set(0L)
+    val now = SystemClock.elapsedRealtime()
+    lastBackgroundProbeAtMs.set(now)
+    scheduleBackgroundProbeAlarm(
+        now + BackgroundProbePolicy.probeIntervalMs(
+            backgroundPowerManager.isPowerSaving
+        )
+    )
+    val job = serviceScope.launch {
+        while (isActive) {
+            val delayMs = BackgroundProbePolicy.nextProbeDelayMs(
+                lastProbeAtMs = lastBackgroundProbeAtMs.get(),
+                nowMs = SystemClock.elapsedRealtime(),
+                intervalMs = BackgroundProbePolicy.probeIntervalMs(
+                    backgroundPowerManager.isPowerSaving
+                )
+            )
+            if (delayMs > 0L) {
+                delay(delayMs)
+            } else {
+                runBackgroundProbeOnce(source = "loop")
+                // 探活被门控跳过时 last 未推进，避免忙循环空转。
+                if (BackgroundProbePolicy.nextProbeDelayMs(
+                        lastProbeAtMs = lastBackgroundProbeAtMs.get(),
+                        nowMs = SystemClock.elapsedRealtime()
+                    ) == 0L
+                ) {
+                    delay(
+                        BackgroundProbePolicy.probeIntervalMs(
+                            backgroundPowerManager.isPowerSaving
+                        )
+                    )
+                }
+            }
+        }
+    }
+    backgroundProbeJobRef.set(job)
+    LogRepository.getInstance().addAlwaysLog(
+        "INFO [BackgroundProbe] loop_started interval_ms=" +
+            "${BackgroundProbePolicy.PROBE_INTERVAL_MS} " +
+            "power_saving_interval_ms=" +
+            "${BackgroundProbePolicy.POWER_SAVING_PROBE_INTERVAL_MS} " +
+            "power_saving=${backgroundPowerManager.isPowerSaving}"
+    )
+}
+
+internal fun SingBoxService.cancelBackgroundProbeLoop() {
+    val job = backgroundProbeJobRef.getAndSet(null)
+    if (job == null && lastBackgroundProbeAtMs.get() == 0L) return
+    job?.cancel()
+    scheduleBackgroundProbeAlarm(null)
+    backgroundProbeConsecutiveFailures.set(0)
+    lastBackgroundProbeAtMs.set(0L)
+}
+
+/** alarm 深睡唤醒补探：未到期（与 delay 循环重叠）直接丢弃。 */
+internal fun SingBoxService.onBackgroundProbeAlarm() {
+    if (!BackgroundProbePolicy.isAlarmProbeDue(
+            lastProbeAtMs = lastBackgroundProbeAtMs.get(),
+            nowMs = SystemClock.elapsedRealtime()
+        )
+    ) {
+        return
+    }
+    serviceScope.launch { runBackgroundProbeOnce(source = "alarm") }
+}
+
+private fun SingBoxService.scheduleBackgroundProbeAlarm(triggerAtMs: Long?) {
+    runCatching {
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return
+        val intent = Intent(this, BackgroundProbeAlarmReceiver::class.java).apply {
+            action = BackgroundProbePolicy.ACTION_BACKGROUND_PROBE
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            BACKGROUND_PROBE_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (triggerAtMs == null) {
+            alarmManager.cancel(pendingIntent)
+        } else {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAtMs,
+                pendingIntent
+            )
+        }
+    }.onFailure { e ->
+        Log.w(SingBoxService.TAG, "[BackgroundProbe] alarm schedule failed: ${e.message}")
+    }
+}
+
+/** 物理网络存在（不要求 VALIDATED，国内校验常被墙会误杀恢复）。 */
+private fun SingBoxService.hasPhysicalNetworkForProbe(): Boolean {
+    val network = getCurrentPhysicalNetwork() ?: return false
+    val capabilities = connectivityManager?.getNetworkCapabilities(network)
+        ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+}
+
+@Suppress("CognitiveComplexMethod", "LongMethod")
+internal suspend fun SingBoxService.runBackgroundProbeOnce(source: String) {
+    if (!backgroundProbeInFlight.compareAndSet(false, true)) return
+    try {
+        val now = SystemClock.elapsedRealtime()
+        val lastProbeAtMs = lastBackgroundProbeAtMs.get()
+        val due = when (source) {
+            "alarm" -> BackgroundProbePolicy.isAlarmProbeDue(lastProbeAtMs, now)
+            // 流量触发已在入口按空闲/去抖门控，这里复核探活年龄
+            // 防与周期/alarm 同刻重叠双发。
+            "traffic" -> lastProbeAtMs > 0L &&
+                now - lastProbeAtMs >=
+                BackgroundProbePolicy.TRAFFIC_PROBE_MIN_PROBE_AGE_MS
+            else -> BackgroundProbePolicy.shouldRunBackgroundProbe(
+                serviceRunning = SingBoxService.isRunning,
+                serviceStarting = SingBoxService.isStarting,
+                stopping = isStopping,
+                manuallyStopped = SingBoxService.isManuallyStopped,
+                powerSaving = backgroundPowerManager.isPowerSaving,
+                appInForeground = isAppInForeground,
+                lastProbeAtMs = lastProbeAtMs,
+                nowMs = now
+            )
+        }
+        val runnable = SingBoxService.isRunning && !SingBoxService.isStarting &&
+            !isStopping && !SingBoxService.isManuallyStopped
+        if (!due || !runnable) return
+        // 先占这一发的时刻：alarm 与 delay 循环重叠时只跑一发，
+        // 下一发/alarm 都从这一发计时。
+        lastBackgroundProbeAtMs.set(now)
+        scheduleBackgroundProbeAlarm(
+            now + BackgroundProbePolicy.probeIntervalMs(
+                backgroundPowerManager.isPowerSaving
+            )
+        )
+
+        val currentProxyTag = resolveCurrentProxyOutboundTag()
+        val staleConnectionIds = currentProxyTag
+            ?.let { commandManager.connectionIdsForOutboundTag(it) }
+            .orEmpty()
+        val powerSaving = backgroundPowerManager.isPowerSaving
+
+        if (!hasPhysicalNetworkForProbe()) {
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO [BackgroundProbe] probe_ok=false source=$source " +
+                    "failures=${backgroundProbeConsecutiveFailures.get()} " +
+                    "power_saving=$powerSaving foreground=$isAppInForeground " +
+                    "network=${physicalNetworkTransportLabel(applicationContext)} " +
+                    "stale=${staleConnectionIds.size} " +
+                    "selected=${currentProxyTag.orEmpty()} " +
+                    "action=skipped_no_physical_network"
+            )
+            return
+        }
+
+        val settings = SettingsRepository.getInstance(applicationContext).settings.value
+        val proxyPort = settings.proxyPort
+        if (proxyPort <= 0) {
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO [BackgroundProbe] probe_ok=false source=$source " +
+                    "failures=${backgroundProbeConsecutiveFailures.get()} " +
+                    "power_saving=$powerSaving foreground=$isAppInForeground " +
+                    "stale=${staleConnectionIds.size} " +
+                    "selected=${currentProxyTag.orEmpty()} " +
+                    "action=skipped_no_proxy_port"
+            )
+            return
+        }
+
+        val probeStartMs = SystemClock.elapsedRealtime()
+        var attempt = 1
+        var probeOk: Boolean
+        if (source == "traffic") {
+            // 流量触发是用户正在等网的场景：双端点并行确认，
+            // 判死最坏 max(3s, 3s)=3s 而不是串行 6s；任一通
+            // 即链路活。周期探活仍串行，成功只发 1 个请求省电。
+            attempt = 2
+            val (latencyOk, ip) = coroutineScope {
+                val latencyDeferred = async {
+                    ExitIpFetcher.probeUrlThroughProxy(
+                        url = AppSettings.requireLatencyTestUrl(
+                            settings.latencyTestUrl
+                        ),
+                        proxyPort = proxyPort,
+                        timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                    )
+                }
+                val ipDeferred = async {
+                    ExitIpFetcher.fetchExitIp(
+                        proxyPort = proxyPort,
+                        attemptIndex = 0,
+                        timeoutSecondsOverride =
+                            BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                    )
+                }
+                latencyDeferred.await() to ipDeferred.await()
+            }
+            probeOk = latencyOk || !ip.isNullOrBlank()
+            if (!ip.isNullOrBlank()) {
+                VpnStateStore.setExitIpCache(
+                    ip = ip,
+                    nodeKey = VpnStateStore.getSelectedNodeId(),
+                    anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+                )
+            }
+        } else {
+            probeOk = ExitIpFetcher.probeUrlThroughProxy(
+                url = AppSettings.requireLatencyTestUrl(settings.latencyTestUrl),
+                proxyPort = proxyPort,
+                timeoutSeconds = BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+            )
+            if (!probeOk) {
+                // 延迟端点单点故障不能误判整条链：出口 IP 再确认一次。
+                attempt = 2
+                val ip = ExitIpFetcher.fetchExitIp(
+                    proxyPort = proxyPort,
+                    attemptIndex = 0,
+                    timeoutSecondsOverride =
+                        BackgroundProbePolicy.PROBE_TIMEOUT_SECONDS
+                )
+                if (!ip.isNullOrBlank()) {
+                    probeOk = true
+                    VpnStateStore.setExitIpCache(
+                        ip = ip,
+                        nodeKey = VpnStateStore.getSelectedNodeId(),
+                        anchorMs = VpnStateStore.getConnectedSinceElapsedMs()
+                    )
+                }
+            }
+        }
+        val probeMs = SystemClock.elapsedRealtime() - probeStartMs
+        val failures = if (probeOk) {
+            backgroundProbeConsecutiveFailures.set(0)
+            0
+        } else {
+            backgroundProbeConsecutiveFailures.incrementAndGet()
+        }
+
+        // 先定处置再落探活行，日志顺序是探活结论在前、切换行在后。
+        val config = if (probeOk) null else loadLastRunningConfig()
+        val plan = if (config != null && !currentProxyTag.isNullOrBlank()) {
+            SingBoxService.resolveDetourSwitchPlan(
+                currentProxyTag, currentProxyTag, config
+            )
+        } else {
+            null
+        }
+        val action = when {
+            probeOk -> "none"
+            plan != null -> "detour_switch_attempted"
+            staleConnectionIds.isNotEmpty() -> "stale_close_attempted"
+            else -> "notify_no_detour_plan"
+        }
+        LogRepository.getInstance().addAlwaysLog(
+            "INFO [BackgroundProbe] probe_ok=$probeOk probe_ms=$probeMs " +
+                "attempt=$attempt source=$source failures=$failures " +
+                "power_saving=$powerSaving foreground=$isAppInForeground " +
+                "network=${physicalNetworkTransportLabel(applicationContext)} " +
+                "stale=${staleConnectionIds.size} " +
+                "selected=${currentProxyTag.orEmpty()} action=$action"
+        )
+        if (probeOk) return
+
+        // 双端点都失败：链路实测坏，后台立即处置，不等用户回来。
+        if (plan != null) {
+            attemptDetourFrontSwitch(
+                plan = plan,
+                failureCount = failures,
+                errorKinds = setOf(TransportErrorKind.TIMEOUT),
+                staleConnectionIds = staleConnectionIds,
+                backgroundProbeRecovery = true
+            )
+        } else if (staleConnectionIds.isNotEmpty()) {
+            val closed = commandManager.closeConnectionsById(staleConnectionIds)
+            LogRepository.getInstance().addAlwaysLog(
+                "INFO recovery background_stale_closed " +
+                    "selected=${currentProxyTag.orEmpty()} " +
+                    "stale=${staleConnectionIds.size} closed=${closed.size} " +
+                    "reason=background_probe_failed_no_detour_plan"
+            )
+            notifyMainNodeFailureIfNeeded(currentProxyTag)
+        } else {
+            notifyMainNodeFailureIfNeeded(currentProxyTag)
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        LogRepository.getInstance().addAlwaysLog(
+            "WARN [BackgroundProbe] probe_error=${error.javaClass.simpleName} " +
+                "source=$source failures=${backgroundProbeConsecutiveFailures.get()}"
+        )
+    } finally {
+        backgroundProbeInFlight.set(false)
+    }
+}
+
+/**
+ * 后台探活 alarm 接收器，manifest 声明 android:process=":bg"，
+ * 只唤醒 :bg 补探，不拉起主进程（与省电 alarm 分离）。
+ */
+class BackgroundProbeAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action != BackgroundProbePolicy.ACTION_BACKGROUND_PROBE) return
+        SingBoxService.instance?.onBackgroundProbeAlarm()
     }
 }
