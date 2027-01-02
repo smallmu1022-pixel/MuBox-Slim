@@ -254,6 +254,7 @@ class DataExportRepository(context: Context) {
     }
 
     suspend fun importData(jsonData: String, options: ImportOptions = ImportOptions()): Result<ImportResult> = withContext(Dispatchers.IO) {
+        var importSnapshot: ExportData? = null
         try {
             val validateResult = validateImportData(jsonData)
             if (validateResult.isFailure) {
@@ -262,7 +263,7 @@ class DataExportRepository(context: Context) {
                 return@withContext Result.failure(error)
             }
             val exportData = validateResult.getOrThrow()
-            val snapshot = createImportSnapshot(options)
+            val snapshot = createImportSnapshot(options).also { importSnapshot = it }
                 ?: return@withContext Result.success(
                     ImportResult.Failed("Import aborted: failed to create rollback snapshot")
                 )
@@ -285,6 +286,8 @@ class DataExportRepository(context: Context) {
                         val nodeCount = importProfile(profileData, options.overwriteExisting)
                         profilesImported++
                         nodesImported += nodeCount
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to import profile: ${profileData.profile.name}", e)
                         errors.add("Profile '${profileData.profile.name}' import failed: ${e.message}")
@@ -334,6 +337,15 @@ class DataExportRepository(context: Context) {
             )
 
             Result.success(result)
+        } catch (e: CancellationException) {
+            // 取消真中断：回滚已导入部分后继续抛取消，不吞。
+            // 回滚本身不能被已取消的协程打断，用 NonCancellable。
+            importSnapshot?.let { snapshot ->
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    restoreSnapshot(snapshot, options)
+                }
+            }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Import failed", e)
             Result.failure(e)

@@ -477,13 +477,61 @@ class SettingsStore private constructor(context: Context) {
 
     private suspend fun updateSettingsLocked(update: (AppSettings) -> AppSettings): Boolean {
         return writeMutex.withLock {
-            refreshFromDatabaseIfChangedLocked()
-            val previousSettings = _settings.value
-            val newSettings = normalizeExclusiveAppAssignments(migrateLegacyAppRules(update(previousSettings)))
-            _settings.value = newSettings
-            val persisted = saveSettingsLocked(newSettings)
+            // 跨进程 CAS 重试：写前刷新基底后，落盘用条件更新校验
+            // 基底未被另一进程改动；冲突则以新基底重新应用 update，
+            // 旧值永不覆盖新值。最多重试 3 次。
+            var persisted = false
+            var previousSettings = _settings.value
+            var newSettings = previousSettings
+            for (attempt in 1..3) {
+                refreshFromDatabaseIfChangedLocked()
+                previousSettings = _settings.value
+                newSettings = normalizeExclusiveAppAssignments(
+                    migrateLegacyAppRules(update(previousSettings))
+                )
+                _settings.value = newSettings
+                when (saveSettingsCasLocked(newSettings)) {
+                    CasResult.SAVED -> { persisted = true; break }
+                    CasResult.CONFLICT -> continue
+                    CasResult.FAILED -> { persisted = false; break }
+                }
+            }
             _settings.value = resolveSettingsAfterPersistence(previousSettings, newSettings, persisted)
             persisted
+        }
+    }
+
+    private enum class CasResult { SAVED, CONFLICT, FAILED }
+
+    private suspend fun saveSettingsCasLocked(settings: AppSettings): CasResult {
+        if (loadFailed) return CasResult.FAILED
+        return try {
+            val json = gson.toJson(settings)
+            val expected = lastKnownPersistedJson
+            if (expected == null) {
+                // 尚无落盘基底（首写）：走普通保存
+                if (saveSettingsLocked(settings)) CasResult.SAVED else CasResult.FAILED
+            } else {
+                val rows = settingsDao.saveSettingsIfUnchanged(
+                    version = SettingsEntity.CURRENT_VERSION,
+                    data = json,
+                    updatedAt = System.currentTimeMillis(),
+                    expectedData = expected
+                )
+                if (rows > 0) {
+                    lastKnownPersistedJson = json
+                    CasResult.SAVED
+                } else if (settingsDao.getSettings() == null) {
+                    // 行被删：普通保存重建
+                    if (saveSettingsLocked(settings)) CasResult.SAVED else CasResult.FAILED
+                } else {
+                    Log.w(TAG, "Settings CAS conflict, retrying on fresh base")
+                    CasResult.CONFLICT
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save settings (CAS)", e)
+            CasResult.FAILED
         }
     }
 

@@ -1,6 +1,9 @@
 package com.mubox.app.repository
 
 import com.mubox.app.model.AppSettings
+import com.mubox.app.model.BackgroundPowerSavingDelay
+import com.mubox.app.service.manager.BackgroundPowerManager
+import java.io.File
 import com.mubox.app.model.LatencyAge
 import com.mubox.app.model.NodeUi
 import com.mubox.app.model.Outbound
@@ -140,5 +143,47 @@ class SystemStackStabilityRoundTest {
             Outbound(type = "urltest", tag = "g", outbounds = listOf("a"), interval = "10m")
         )
         assertEquals("10m", normal.interval)
+    }
+
+    @Test
+    fun runningLogAppendRotatesWhenOverCap() {
+        val dir = createTempDir("logcap")
+        try {
+            val file = File(dir, "running.log")
+            // 先写一份超上限的日志（诊断行 + 大量普通行）
+            val big = buildString {
+                appendLine("# MuBox log generation: 1")
+                appendLine("INFO [Foreground] preserved-diagnostic")
+                repeat(40000) { appendLine("ordinary line $it padding padding padding") }
+            }
+            file.writeText(big)
+            assertTrue(file.length() > MAX_LOG_FILE_BYTES)
+            val batch = LogPersistenceBatch(
+                lines = listOf("INFO [NodeDns] new-diagnostic"),
+                rewriteAll = false, generation = 1L, queueGeneration = 1L
+            )
+            assertTrue(writeLogBatchIfCurrent(file, 1L, batch, maxLines = 2000))
+            // 轮转后封顶：行数 bounded，诊断行保留
+            val lines = file.readLines()
+            assertTrue(lines.size <= 2001)
+            assertTrue(lines.any { it.contains("preserved-diagnostic") })
+            assertTrue(lines.any { it.contains("new-diagnostic") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backgroundPowerSavingImmediateEntersNow() {
+        assertEquals(0L, BackgroundPowerSavingDelay.IMMEDIATE.delayMs)
+        assertEquals(
+            BackgroundPowerSavingDelay.IMMEDIATE,
+            AppSettings().backgroundPowerSavingDelay
+        )
+        assertTrue(
+            BackgroundPowerManager.shouldEnterPowerSavingNow(
+                thresholdMs = 0L, userAwayAtMs = 1000L, nowMs = 1000L
+            )
+        )
     }
 }

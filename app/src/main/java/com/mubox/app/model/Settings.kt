@@ -129,7 +129,7 @@ data class AppSettings(
 
     @SerializedName("autoCheckUpdate") val autoCheckUpdate: Boolean = true,
 
-    @SerializedName("backgroundPowerSavingDelay") val backgroundPowerSavingDelay: BackgroundPowerSavingDelay = BackgroundPowerSavingDelay.MINUTES_15,
+    @SerializedName("backgroundPowerSavingDelay") val backgroundPowerSavingDelay: BackgroundPowerSavingDelay = BackgroundPowerSavingDelay.IMMEDIATE,
 
     @SerializedName("nodeColumnCount") val nodeColumnCount: Int = 1
 ) {
@@ -500,6 +500,7 @@ enum class GhProxyMirror(val url: String, @StringRes val displayNameRes: Int) {
 }
 
 enum class BackgroundPowerSavingDelay(val delayMs: Long, @StringRes val displayNameRes: Int) {
+    @SerializedName("IMMEDIATE") IMMEDIATE(0L, R.string.power_saving_delay_immediate),
     @SerializedName("MINUTES_5") MINUTES_5(5 * 60 * 1000L, R.string.power_saving_delay_5min),
     @SerializedName("MINUTES_15") MINUTES_15(15 * 60 * 1000L, R.string.power_saving_delay_15min),
     @SerializedName("MINUTES_30") MINUTES_30(30 * 60 * 1000L, R.string.power_saving_delay_30min),

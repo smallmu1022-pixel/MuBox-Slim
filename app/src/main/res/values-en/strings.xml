@@ -814,6 +814,7 @@
     <string name="update_status_complete">Update complete</string>
 
     <!-- Enum: BackgroundPowerSavingDelay -->
+    <string name="power_saving_delay_immediate">Immediately when backgrounded</string>
     <string name="power_saving_delay_5min">5 minutes</string>
     <string name="power_saving_delay_15min">15 minutes</string>
     <string name="power_saving_delay_30min">30 minutes</string>
