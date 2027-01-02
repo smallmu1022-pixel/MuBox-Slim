@@ -12,11 +12,9 @@ data class AppSettings(
     @SerializedName("networkAutoSwitchEnabled") val networkAutoSwitchEnabled: Boolean = false,
     @SerializedName("trustedWifiSsids") val trustedWifiSsids: String = "",
     @SerializedName("excludeFromRecent") val excludeFromRecent: Boolean = false,
-    // 主题“跟随系统”开关：SYSTEM = 开（深/浅随系统），LIGHT = 关
-    // （默认亮色，不随系统变暗）。无手动暗色选项；旧备份的 DARK
-    // 在 normalized() 归一化为 SYSTEM。默认 SYSTEM（开关开），与
-    // 此前版本一直跟随系统的行为一致，升级不改变外观。
-    @SerializedName("appTheme") val appTheme: AppThemeMode = AppThemeMode.SYSTEM,
+    // 主题固定跟随系统深浅，无设置项。旧存档/备份里的 appTheme
+    // 字段（SYSTEM/LIGHT/DARK）无对应属性，Gson 解析时直接忽略，
+    // 行为一律跟随系统，其余设置不受影响。
     // Legacy backup compatibility; active UI always uses AppThemeStyle.DEFAULT.
     @SerializedName("appThemeStyle") val appThemeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
     // Default glass theme only; legacy gradient values read as GLASS
@@ -151,7 +149,6 @@ data class AppSettings(
      * the cases where a missing Boolean must mean true.
      */
     fun normalized(): AppSettings {
-        val appThemeOrNull: AppThemeMode? = appTheme
         val appThemeStyleOrNull: AppThemeStyle? = appThemeStyle
         val appGradientThemeOrNull: AppGradientTheme? = appGradientTheme
         val appLanguageOrNull: AppLanguage? = appLanguage
@@ -185,14 +182,6 @@ data class AppSettings(
         val nodeFilterOrNull: NodeFilter? = nodeFilter
         val resolvedMode = resolvedTrafficCaptureMode()
         return copy(
-            // 跟随系统开关：LIGHT（关，默认亮色）保留；SYSTEM（开）
-            // 保留；旧备份的 DARK 与缺失值（null）归一化为 SYSTEM，
-            // 不提供手动暗色。
-            appTheme = if (appThemeOrNull == AppThemeMode.LIGHT) {
-                AppThemeMode.LIGHT
-            } else {
-                AppThemeMode.SYSTEM
-            },
             appThemeStyle = appThemeStyleOrNull ?: AppThemeStyle.DEFAULT,
             appGradientTheme = appGradientThemeOrNull ?: AppGradientTheme.GLASS,
             appLanguage = appLanguageOrNull ?: AppLanguage.SYSTEM,
@@ -440,15 +429,6 @@ enum class DefaultRule(@StringRes val displayNameRes: Int) {
     @SerializedName("DIRECT") DIRECT(R.string.default_rule_direct),
     @SerializedName("PROXY") PROXY(R.string.default_rule_proxy),
     @SerializedName("BLOCK") BLOCK(R.string.default_rule_block);
-
-    companion object {
-    }
-}
-
-enum class AppThemeMode(@StringRes val displayNameRes: Int) {
-    @SerializedName("SYSTEM") SYSTEM(R.string.theme_system),
-    @SerializedName("LIGHT") LIGHT(R.string.theme_light),
-    @SerializedName("DARK") DARK(R.string.theme_dark);
 
     companion object {
     }

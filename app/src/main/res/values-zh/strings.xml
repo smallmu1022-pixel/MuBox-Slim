@@ -687,10 +687,6 @@
     <string name="default_rule_proxy">代理</string>
     <string name="default_rule_block">拦截</string>
 
-    <!-- Enum: AppThemeMode -->
-    <string name="theme_system">跟随系统</string>
-    <string name="theme_light">亮色模式</string>
-    <string name="theme_dark">暗色模式</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">跟随系统</string>
     <string name="language_chinese">简体中文</string>

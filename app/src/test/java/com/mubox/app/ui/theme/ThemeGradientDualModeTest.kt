@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.mubox.app.model.AppGradientTheme
 import com.mubox.app.model.AppSettings
-import com.mubox.app.model.AppThemeMode
+import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,24 +30,21 @@ class ThemeGradientDualModeTest {
     }
 
     @Test
-    fun followSystemSwitchOffKeepsLightOnKeepsSystem() {
-        // 跟随系统开关：开 = SYSTEM（默认，升级不改变外观），
-        // 关 = LIGHT 默认亮色且必须穿过 normalized() 保留下来，
-        // 否则关掉开关重启又变回跟随。旧备份 DARK 无手动暗色，
-        // 归一化为 SYSTEM。
-        assertEquals(AppThemeMode.SYSTEM, AppSettings().appTheme)
-        assertEquals(
-            AppThemeMode.SYSTEM,
-            AppSettings(appTheme = AppThemeMode.SYSTEM).normalized().appTheme
-        )
-        assertEquals(
-            AppThemeMode.LIGHT,
-            AppSettings(appTheme = AppThemeMode.LIGHT).normalized().appTheme
-        )
-        assertEquals(
-            AppThemeMode.SYSTEM,
-            AppSettings(appTheme = AppThemeMode.DARK).normalized().appTheme
-        )
+    fun legacyAppThemeFieldIsIgnored() {
+        // 主题固定跟随系统深浅，无设置项：旧存档/备份里的
+        // appTheme=LIGHT/DARK/SYSTEM 无对应字段，Gson 忽略未知
+        // 字段，解析不失败、其余设置原样保留（LIGHT 不再锁定亮色）。
+        for (legacy in listOf("LIGHT", "DARK", "SYSTEM")) {
+            val decoded = Gson().fromJson(
+                """{"appTheme":"$legacy","autoConnect":true}""",
+                AppSettings::class.java
+            )
+            assertTrue("$legacy autoConnect", decoded.autoConnect)
+            assertEquals(
+                AppGradientTheme.GLASS,
+                decoded.normalized().appGradientTheme
+            )
+        }
     }
 
     @Test

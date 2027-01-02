@@ -729,10 +729,6 @@
     <string name="default_rule_proxy">Proxy</string>
     <string name="default_rule_block">Block</string>
 
-    <!-- Enum: AppThemeMode -->
-    <string name="theme_system">Follow System</string>
-    <string name="theme_light">Light Mode</string>
-    <string name="theme_dark">Dark Mode</string>
     <!-- Enum: AppLanguage -->
     <string name="language_system">Follow System</string>
     <string name="language_chinese">简体中文</string>
